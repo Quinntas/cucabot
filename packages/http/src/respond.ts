@@ -17,6 +17,7 @@ const STATUS_BY_TAG: Readonly<Record<string, number>> = {
   CredentialError: 400,
   InvalidRepoConfigError: 400,
   HttpServerError: 400,
+  LlmError: 502,
 };
 
 const messageOf = (error: unknown): string =>

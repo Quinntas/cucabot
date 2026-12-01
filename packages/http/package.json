@@ -9,6 +9,8 @@
   "dependencies": {
     "@cucabot/auth": "workspace:*",
     "@cucabot/automations": "workspace:*",
+    "@cucabot/code-graph": "workspace:*",
+    "@cucabot/config": "workspace:*",
     "@cucabot/contract": "workspace:*",
     "@cucabot/core": "workspace:*",
     "@cucabot/credentials": "workspace:*",
@@ -16,7 +18,10 @@
     "@cucabot/guidelines": "workspace:*",
     "@cucabot/insights": "workspace:*",
     "@cucabot/jobs": "workspace:*",
+    "@cucabot/llm": "workspace:*",
     "@cucabot/memory": "workspace:*",
+    "@cucabot/review": "workspace:*",
+    "@cucabot/security": "workspace:*",
     "@cucabot/tenancy": "workspace:*",
     "effect": "catalog:"
   }

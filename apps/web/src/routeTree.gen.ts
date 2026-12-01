@@ -14,11 +14,14 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppInstallationIdRouteImport } from './routes/_app/$installationId'
 import { Route as ApiSplatRouteImport } from './routes/api/$'
+import { Route as CliAuthRouteImport } from './routes/cli/auth'
 import { Route as WebhooksSplatRouteImport } from './routes/webhooks/$'
 import { Route as AppInstallationIdIndexRouteImport } from './routes/_app/$installationId/index'
 import { Route as AppInstallationIdActivityRouteImport } from './routes/_app/$installationId/activity'
+import { Route as AppInstallationIdCliRouteImport } from './routes/_app/$installationId/cli'
 import { Route as AppInstallationIdGuidelinesRouteImport } from './routes/_app/$installationId/guidelines'
 import { Route as AppInstallationIdIntegrationsRouteImport } from './routes/_app/$installationId/integrations'
+import { Route as AppInstallationIdMembersRouteImport } from './routes/_app/$installationId/members'
 import { Route as AppInstallationIdMemoryRouteImport } from './routes/_app/$installationId/memory'
 import { Route as AppInstallationIdModelsRouteImport } from './routes/_app/$installationId/models'
 import { Route as AppInstallationIdRepositoriesRouteImport } from './routes/_app/$installationId/repositories'
@@ -48,6 +51,11 @@ const ApiSplatRoute = ApiSplatRouteImport.update({
   path: '/api/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const CliAuthRoute = CliAuthRouteImport.update({
+  id: '/cli/auth',
+  path: '/cli/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const WebhooksSplatRoute = WebhooksSplatRouteImport.update({
   id: '/webhooks/$',
   path: '/webhooks/$',
@@ -64,6 +72,11 @@ const AppInstallationIdActivityRoute =
     path: '/activity',
     getParentRoute: () => AppInstallationIdRoute,
   } as any)
+const AppInstallationIdCliRoute = AppInstallationIdCliRouteImport.update({
+  id: '/cli',
+  path: '/cli',
+  getParentRoute: () => AppInstallationIdRoute,
+} as any)
 const AppInstallationIdGuidelinesRoute =
   AppInstallationIdGuidelinesRouteImport.update({
     id: '/guidelines',
@@ -74,6 +87,12 @@ const AppInstallationIdIntegrationsRoute =
   AppInstallationIdIntegrationsRouteImport.update({
     id: '/integrations',
     path: '/integrations',
+    getParentRoute: () => AppInstallationIdRoute,
+  } as any)
+const AppInstallationIdMembersRoute =
+  AppInstallationIdMembersRouteImport.update({
+    id: '/members',
+    path: '/members',
     getParentRoute: () => AppInstallationIdRoute,
   } as any)
 const AppInstallationIdMemoryRoute = AppInstallationIdMemoryRouteImport.update({
@@ -104,10 +123,13 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/$installationId': typeof AppInstallationIdRouteWithChildren
   '/api/$': typeof ApiSplatRoute
+  '/cli/auth': typeof CliAuthRoute
   '/webhooks/$': typeof WebhooksSplatRoute
   '/$installationId/activity': typeof AppInstallationIdActivityRoute
+  '/$installationId/cli': typeof AppInstallationIdCliRoute
   '/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
   '/$installationId/integrations': typeof AppInstallationIdIntegrationsRoute
+  '/$installationId/members': typeof AppInstallationIdMembersRoute
   '/$installationId/memory': typeof AppInstallationIdMemoryRoute
   '/$installationId/models': typeof AppInstallationIdModelsRoute
   '/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
@@ -117,11 +139,14 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/api/$': typeof ApiSplatRoute
+  '/cli/auth': typeof CliAuthRoute
   '/webhooks/$': typeof WebhooksSplatRoute
   '/': typeof AppIndexRoute
   '/$installationId/activity': typeof AppInstallationIdActivityRoute
+  '/$installationId/cli': typeof AppInstallationIdCliRoute
   '/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
   '/$installationId/integrations': typeof AppInstallationIdIntegrationsRoute
+  '/$installationId/members': typeof AppInstallationIdMembersRoute
   '/$installationId/memory': typeof AppInstallationIdMemoryRoute
   '/$installationId/models': typeof AppInstallationIdModelsRoute
   '/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
@@ -134,11 +159,14 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/_app/$installationId': typeof AppInstallationIdRouteWithChildren
   '/api/$': typeof ApiSplatRoute
+  '/cli/auth': typeof CliAuthRoute
   '/webhooks/$': typeof WebhooksSplatRoute
   '/_app/': typeof AppIndexRoute
   '/_app/$installationId/activity': typeof AppInstallationIdActivityRoute
+  '/_app/$installationId/cli': typeof AppInstallationIdCliRoute
   '/_app/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
   '/_app/$installationId/integrations': typeof AppInstallationIdIntegrationsRoute
+  '/_app/$installationId/members': typeof AppInstallationIdMembersRoute
   '/_app/$installationId/memory': typeof AppInstallationIdMemoryRoute
   '/_app/$installationId/models': typeof AppInstallationIdModelsRoute
   '/_app/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
@@ -152,10 +180,13 @@ export interface FileRouteTypes {
     | '/login'
     | '/$installationId'
     | '/api/$'
+    | '/cli/auth'
     | '/webhooks/$'
     | '/$installationId/activity'
+    | '/$installationId/cli'
     | '/$installationId/guidelines'
     | '/$installationId/integrations'
+    | '/$installationId/members'
     | '/$installationId/memory'
     | '/$installationId/models'
     | '/$installationId/repositories'
@@ -165,11 +196,14 @@ export interface FileRouteTypes {
   to:
     | '/login'
     | '/api/$'
+    | '/cli/auth'
     | '/webhooks/$'
     | '/'
     | '/$installationId/activity'
+    | '/$installationId/cli'
     | '/$installationId/guidelines'
     | '/$installationId/integrations'
+    | '/$installationId/members'
     | '/$installationId/memory'
     | '/$installationId/models'
     | '/$installationId/repositories'
@@ -181,11 +215,14 @@ export interface FileRouteTypes {
     | '/login'
     | '/_app/$installationId'
     | '/api/$'
+    | '/cli/auth'
     | '/webhooks/$'
     | '/_app/'
     | '/_app/$installationId/activity'
+    | '/_app/$installationId/cli'
     | '/_app/$installationId/guidelines'
     | '/_app/$installationId/integrations'
+    | '/_app/$installationId/members'
     | '/_app/$installationId/memory'
     | '/_app/$installationId/models'
     | '/_app/$installationId/repositories'
@@ -197,6 +234,7 @@ export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   LoginRoute: typeof LoginRoute
   ApiSplatRoute: typeof ApiSplatRoute
+  CliAuthRoute: typeof CliAuthRoute
   WebhooksSplatRoute: typeof WebhooksSplatRoute
 }
 
@@ -237,6 +275,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/cli/auth': {
+      id: '/cli/auth'
+      path: '/cli/auth'
+      fullPath: '/cli/auth'
+      preLoaderRoute: typeof CliAuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/webhooks/$': {
       id: '/webhooks/$'
       path: '/webhooks/$'
@@ -258,6 +303,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInstallationIdActivityRouteImport
       parentRoute: typeof AppInstallationIdRoute
     }
+    '/_app/$installationId/cli': {
+      id: '/_app/$installationId/cli'
+      path: '/cli'
+      fullPath: '/$installationId/cli'
+      preLoaderRoute: typeof AppInstallationIdCliRouteImport
+      parentRoute: typeof AppInstallationIdRoute
+    }
     '/_app/$installationId/guidelines': {
       id: '/_app/$installationId/guidelines'
       path: '/guidelines'
@@ -270,6 +322,13 @@ declare module '@tanstack/react-router' {
       path: '/integrations'
       fullPath: '/$installationId/integrations'
       preLoaderRoute: typeof AppInstallationIdIntegrationsRouteImport
+      parentRoute: typeof AppInstallationIdRoute
+    }
+    '/_app/$installationId/members': {
+      id: '/_app/$installationId/members'
+      path: '/members'
+      fullPath: '/$installationId/members'
+      preLoaderRoute: typeof AppInstallationIdMembersRouteImport
       parentRoute: typeof AppInstallationIdRoute
     }
     '/_app/$installationId/memory': {
@@ -305,8 +364,10 @@ declare module '@tanstack/react-router' {
 
 interface AppInstallationIdRouteChildren {
   AppInstallationIdActivityRoute: typeof AppInstallationIdActivityRoute
+  AppInstallationIdCliRoute: typeof AppInstallationIdCliRoute
   AppInstallationIdGuidelinesRoute: typeof AppInstallationIdGuidelinesRoute
   AppInstallationIdIntegrationsRoute: typeof AppInstallationIdIntegrationsRoute
+  AppInstallationIdMembersRoute: typeof AppInstallationIdMembersRoute
   AppInstallationIdMemoryRoute: typeof AppInstallationIdMemoryRoute
   AppInstallationIdModelsRoute: typeof AppInstallationIdModelsRoute
   AppInstallationIdRepositoriesRoute: typeof AppInstallationIdRepositoriesRoute
@@ -316,8 +377,10 @@ interface AppInstallationIdRouteChildren {
 
 const AppInstallationIdRouteChildren: AppInstallationIdRouteChildren = {
   AppInstallationIdActivityRoute: AppInstallationIdActivityRoute,
+  AppInstallationIdCliRoute: AppInstallationIdCliRoute,
   AppInstallationIdGuidelinesRoute: AppInstallationIdGuidelinesRoute,
   AppInstallationIdIntegrationsRoute: AppInstallationIdIntegrationsRoute,
+  AppInstallationIdMembersRoute: AppInstallationIdMembersRoute,
   AppInstallationIdMemoryRoute: AppInstallationIdMemoryRoute,
   AppInstallationIdModelsRoute: AppInstallationIdModelsRoute,
   AppInstallationIdRepositoriesRoute: AppInstallationIdRepositoriesRoute,
@@ -344,6 +407,7 @@ const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   LoginRoute: LoginRoute,
   ApiSplatRoute: ApiSplatRoute,
+  CliAuthRoute: CliAuthRoute,
   WebhooksSplatRoute: WebhooksSplatRoute,
 }
 export const routeTree = rootRouteImport

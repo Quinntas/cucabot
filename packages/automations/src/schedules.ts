@@ -39,7 +39,9 @@ export const makeSchedules = Effect.gen(function* () {
             { _tag: "SendDigest", installationId: installation.id },
             { dedupeKey: `digest:${installation.id}:${week}`, once: true },
           );
-          const repositories = yield* tenancy.listRepositories(installation.id);
+          const repositories = (yield* tenancy.listRepositories(installation.id)).filter(
+            (repository) => repository.enabled,
+          );
           yield* Effect.forEach(
             repositories,
             (repository) =>

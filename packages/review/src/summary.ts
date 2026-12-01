@@ -1,14 +1,36 @@
 import type { SummaryLevel } from "@cucabot/config";
+import { BRAND } from "@cucabot/contract";
 import { truncate } from "@cucabot/core";
 import { type ChangedFile, renderNumberedDiff, withMarker } from "@cucabot/github";
 import type { Llm, LlmError } from "@cucabot/llm";
-import { type Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
+
+const withDefault =
+  <S extends Schema.Top>(value: S["Encoded"]) =>
+  (self: S) =>
+    self.pipe(Schema.withDecodingDefaultKey(Effect.succeed(value)));
+
+const Bullet = Schema.Struct({
+  kind: Schema.Literals(["Adds", "Updates", "Fixes", "Removes"]),
+  text: Schema.String,
+});
+
+const Bullets = Schema.Array(Bullet);
+const Strings = Schema.Array(Schema.String);
 
 export const PullRequestSummary = Schema.Struct({
-  overview: Schema.String.annotate({ description: "Two or three sentences: what changed and why" }),
+  overview: Schema.String.annotate({
+    description: "One or two punchy sentences summarizing the PR intent",
+  }),
+  bullets: Bullets.pipe(withDefault<typeof Bullets>([])).annotate({
+    description: "3-5 crisp high-level bullets grouped by Adds / Updates / Fixes / Removes",
+  }),
+  envVars: Strings.pipe(withDefault<typeof Strings>([])).annotate({
+    description: "Names of any new environment variables introduced or read by this PR, else []",
+  }),
   changes: Schema.Array(
     Schema.Struct({ area: Schema.String, description: Schema.String }),
-  ).annotate({ description: "Grouped walkthrough of the changes" }),
+  ).annotate({ description: "Grouped walkthrough of the changes for reviewers" }),
   risks: Schema.Array(Schema.String).annotate({
     description: "Risk areas reviewers should look at",
   }),
@@ -17,7 +39,8 @@ export const PullRequestSummary = Schema.Struct({
 });
 export type PullRequestSummary = typeof PullRequestSummary.Type;
 
-const SYSTEM = `You write concise, accurate pull request summaries for reviewers.
+const SYSTEM = `You write concise, high-signal pull request summaries for reviewers.
+Lead with a single crisp overview sentence, followed by short action bullets (Adds / Updates / Fixes / Removes).
 Explain intent and impact, not line-by-line edits. Never invent behaviour that is not in the diff.`;
 
 export interface SummaryInput {
@@ -25,6 +48,11 @@ export interface SummaryInput {
   readonly description: string;
   readonly files: ReadonlyArray<ChangedFile>;
   readonly context: string;
+}
+
+export interface SummaryRenderMeta {
+  readonly headSha?: string;
+  readonly appSlug?: string;
 }
 
 export const generateSummary = (
@@ -45,37 +73,63 @@ export const generateSummary = (
       .join("\n\n"),
   });
 
-/** Pure: sticky summary comment body. */
+/** Pure: sticky summary comment body styled cleanly after Optibot. */
 export const renderSummary = (
   summary: PullRequestSummary,
   level: SummaryLevel,
   files: ReadonlyArray<ChangedFile>,
+  meta: SummaryRenderMeta = {},
 ): string => {
-  const walkthrough =
-    level === "basic"
+  const bullets =
+    summary.bullets.length > 0
+      ? summary.bullets.map((bullet) => `- **${bullet.kind}:** ${bullet.text}`).join("\n")
+      : summary.changes
+          .slice(0, 5)
+          .map((change) => `- **${change.area}:** ${change.description.replaceAll("\n", " ")}`)
+          .join("\n");
+
+  const envLine =
+    summary.envVars.length === 0
       ? ""
-      : `### Walkthrough\n| Area | Change |\n| --- | --- |\n${summary.changes
+      : `**New environment variables read:** ${summary.envVars.map((name) => `\`${name}\``).join(", ")}`;
+
+  const detailBlocks = [
+    level === "basic" || summary.changes.length === 0
+      ? ""
+      : `#### Walkthrough\n| Area | Change |\n| --- | --- |\n${summary.changes
           .map((change) => `| ${change.area} | ${change.description.replaceAll("\n", " ")} |`)
-          .join("\n")}`;
-  const changedFiles =
-    level === "basic"
+          .join("\n")}`,
+    summary.risks.length === 0
       ? ""
-      : `<details>\n<summary>Changed files (${files.length})</summary>\n\n${files
+      : `#### Risk areas\n${summary.risks.map((risk) => `- ${risk}`).join("\n")}`,
+    summary.architecturalImpact === "" || summary.architecturalImpact.toLowerCase() === "none"
+      ? ""
+      : `#### Architectural impact\n${summary.architecturalImpact}`,
+    level === "basic" || summary.testing === "" ? "" : `#### Testing\n${summary.testing}`,
+    files.length === 0
+      ? ""
+      : `#### Changed files (${files.length})\n${files
           .map((file) => `- \`${file.path}\` (+${file.additions} / -${file.deletions})`)
-          .join("\n")}\n</details>`;
+          .join("\n")}`,
+  ].filter((block) => block !== "");
+
+  const details =
+    detailBlocks.length === 0
+      ? ""
+      : `<details>\n<summary>Details for reviewers</summary>\n\n${detailBlocks.join("\n\n")}\n</details>`;
+
+  const shortSha = meta.headSha?.slice(0, 7);
+  const slug = meta.appSlug ?? BRAND.botAlias;
+  const footerParts = [
+    shortSha === undefined ? "Summary" : `Summary of \`${shortSha}\``,
+    "React 👍 or 👎 on my comments to tune what I raise",
+    `\`#${slug} help\``,
+  ];
+  const footer = `---\n<sub>${footerParts.join(" · ")}</sub>`;
+
   return withMarker(
     "summary",
-    [
-      "## Summary",
-      summary.overview,
-      walkthrough,
-      summary.risks.length === 0
-        ? ""
-        : `### Risk areas\n${summary.risks.map((risk) => `- ${risk}`).join("\n")}`,
-      `### Architectural impact\n${summary.architecturalImpact}`,
-      level === "basic" ? "" : `### Testing\n${summary.testing}`,
-      changedFiles,
-    ]
+    ["## Summary", summary.overview, bullets, envLine, details, footer]
       .filter((section) => section !== "")
       .join("\n\n"),
   );

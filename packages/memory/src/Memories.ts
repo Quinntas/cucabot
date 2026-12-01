@@ -1,3 +1,4 @@
+import { NotFoundError } from "@cucabot/core";
 import { Db, dbError, type DbError, memories } from "@cucabot/db";
 import type { Llm, LlmError } from "@cucabot/llm";
 import { and, eq, isNull, or } from "drizzle-orm";
@@ -72,6 +73,16 @@ export class Memories extends Context.Service<
     ): Effect.Effect<ReadonlyArray<Memory>, DbError>;
     list(installationId: number, repoId?: number): Effect.Effect<ReadonlyArray<Memory>, DbError>;
     update(installationId: number, id: string, patch: MemoryPatch): Effect.Effect<void, DbError>;
+    copy(
+      installationId: number,
+      id: string,
+      targetRepoId: number | null,
+    ): Effect.Effect<string, DbError | NotFoundError>;
+    copyAll(
+      installationId: number,
+      sourceRepoId: number | null,
+      targetRepoId: number | null,
+    ): Effect.Effect<number, DbError>;
     maintain(
       installationId: number,
     ): Effect.Effect<{ readonly updated: number; readonly norms: number }, DbError>;
@@ -180,6 +191,90 @@ export class Memories extends Context.Service<
           .pipe(Effect.asVoid, Effect.mapError(dbError));
       };
 
+      const copy = (installationId: number, id: string, targetRepoId: number | null) =>
+        Effect.gen(function* () {
+          const [source] = yield* db
+            .select()
+            .from(memories)
+            .where(and(eq(memories.installationId, installationId), eq(memories.id, id)))
+            .limit(1)
+            .pipe(Effect.mapError(dbError));
+          if (source === undefined) {
+            return yield* new NotFoundError({ entity: "memory", id });
+          }
+          const [inserted] = yield* db
+            .insert(memories)
+            .values({
+              installationId,
+              repoId: targetRepoId,
+              category: source.category,
+              pattern: source.pattern,
+              rationale: source.rationale,
+              pathGlob: source.pathGlob,
+              confidence: source.confidence,
+              observations: source.observations,
+              state: source.state === "archived" ? "active" : source.state,
+              pinned: source.pinned,
+              edited: source.edited,
+              disabled: source.disabled,
+              source: `copied from ${source.source}`,
+              lastSeenAt: new Date(),
+            })
+            .returning({ id: memories.id })
+            .pipe(Effect.mapError(dbError));
+          return inserted?.id ?? "";
+        });
+
+      const copyAll = (
+        installationId: number,
+        sourceRepoId: number | null,
+        targetRepoId: number | null,
+      ) =>
+        Effect.gen(function* () {
+          if (sourceRepoId === targetRepoId) {
+            return 0;
+          }
+          const rows = yield* db
+            .select()
+            .from(memories)
+            .where(
+              sourceRepoId === null
+                ? and(eq(memories.installationId, installationId), isNull(memories.repoId))
+                : and(
+                    eq(memories.installationId, installationId),
+                    eq(memories.repoId, sourceRepoId),
+                  ),
+            )
+            .pipe(Effect.mapError(dbError));
+          const active = rows.filter((row) => row.state !== "archived");
+          if (active.length === 0) {
+            return 0;
+          }
+          const now = new Date();
+          yield* db
+            .insert(memories)
+            .values(
+              active.map((source) => ({
+                installationId,
+                repoId: targetRepoId,
+                category: source.category,
+                pattern: source.pattern,
+                rationale: source.rationale,
+                pathGlob: source.pathGlob,
+                confidence: source.confidence,
+                observations: source.observations,
+                state: source.state,
+                pinned: source.pinned,
+                edited: source.edited,
+                disabled: source.disabled,
+                source: `copied from ${source.source}`,
+                lastSeenAt: now,
+              })),
+            )
+            .pipe(Effect.mapError(dbError));
+          return active.length;
+        });
+
       const maintain = Effect.fn("Memories.maintain")(function* (installationId: number) {
         const all = yield* scoped(installationId, undefined);
         const now = yield* Clock.currentTimeMillis;
@@ -214,7 +309,7 @@ export class Memories extends Context.Service<
         return { updated: transitions.length, norms: norms.length };
       });
 
-      return Memories.of({ learn, relevant, list, update, maintain });
+      return Memories.of({ learn, relevant, list, update, copy, copyAll, maintain });
     }),
   );
 }

@@ -1,9 +1,10 @@
-import { type Command, parseCommand } from "@cucabot/commands";
-import type {
-  PullRequest,
-  ReactionContent,
-  RepositorySummary,
-  WebhookEvent,
+import { type Command, hasCheckedRereviewBox, parseCommand } from "@cucabot/commands";
+import {
+  hasMarker,
+  type PullRequest,
+  type ReactionContent,
+  type RepositorySummary,
+  type WebhookEvent,
 } from "@cucabot/github";
 import type { EnqueueOptions, Job } from "@cucabot/jobs";
 import type { InstallationInput, RepositoryInput } from "@cucabot/tenancy";
@@ -256,14 +257,28 @@ export const routeWebhook = (
     }
     case "IssueComment": {
       const { action, issue, comment, repository, installation } = event.payload;
-      if (
-        action !== "created" ||
-        issue.pull_request === undefined ||
-        isBot(comment.user.login, comment.user.type, context)
-      ) {
+      if (issue.pull_request === undefined) {
         return [];
       }
       const ref = refOf(installation.id, repository);
+      if (
+        action === "edited" &&
+        hasMarker("review", comment.body) &&
+        hasCheckedRereviewBox(comment.body)
+      ) {
+        return [
+          enqueue({
+            _tag: "ReviewPullRequest",
+            ...ref,
+            number: issue.number,
+            mode: "full",
+            trigger: "command",
+          }),
+        ];
+      }
+      if (action !== "created" || isBot(comment.user.login, comment.user.type, context)) {
+        return [];
+      }
       return Option.match(parseCommand(comment.body, context.appSlug), {
         onNone: () => [],
         onSome: (command) =>
@@ -275,6 +290,27 @@ export const routeWebhook = (
             helpText,
           ),
       });
+    }
+    case "PullRequestReview": {
+      const { action, review, pull_request, repository, installation } = event.payload;
+      if (
+        action !== "edited" ||
+        review.body === null ||
+        !hasMarker("review", review.body) ||
+        !hasCheckedRereviewBox(review.body)
+      ) {
+        return [];
+      }
+      const ref = refOf(installation.id, repository);
+      return [
+        enqueue({
+          _tag: "ReviewPullRequest",
+          ...ref,
+          number: pull_request.number,
+          mode: "full",
+          trigger: "command",
+        }),
+      ];
     }
     case "ReviewComment": {
       const { action, comment, pull_request, repository, installation } = event.payload;

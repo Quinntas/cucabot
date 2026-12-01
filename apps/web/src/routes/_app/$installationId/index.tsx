@@ -39,14 +39,22 @@ import { DAY_RANGES, OverviewSearch } from "#lib/search";
 
 export const Route = createFileRoute("/_app/$installationId/")({
   validateSearch: OverviewSearch,
-  loaderDeps: ({ search }) => ({ days: search.days }),
+  loaderDeps: ({ search }) => ({ days: search.days, repo: search.repo }),
   loader: ({ context, params, deps }) =>
-    context.queryClient.ensureQueryData(context.queries.insights(params.installationId, deps.days)),
+    context.queryClient.ensureQueryData(
+      context.queries.insights(params.installationId, deps.days, deps.repo),
+    ),
   head: () => ({ meta: [{ title: "Overview · cucabot" }] }),
   component: OverviewPage,
 });
 
-function PeriodFilter({ days }: { readonly days: number }) {
+function PeriodFilter({
+  days,
+  repo,
+}: {
+  readonly days: number;
+  readonly repo: number | undefined;
+}) {
   const navigate = useNavigate({ from: Route.fullPath });
   return (
     <ToggleGroup
@@ -57,7 +65,7 @@ function PeriodFilter({ days }: { readonly days: number }) {
       onValueChange={(value) => {
         const range = DAY_RANGES.find((candidate) => String(candidate) === value);
         if (range !== undefined) {
-          void navigate({ search: { days: range } });
+          void navigate({ search: repo === undefined ? { days: range } : { days: range, repo } });
         }
       }}
       aria-label="Period"
@@ -96,16 +104,23 @@ function ChartCard({
 
 function OverviewPage() {
   const { installationId } = Route.useParams();
-  const { days } = Route.useSearch();
-  const { data } = useSuspenseQuery(Route.useRouteContext().queries.insights(installationId, days));
+  const { days, repo } = Route.useSearch();
+  const { queries } = Route.useRouteContext();
+  const { data } = useSuspenseQuery(queries.insights(installationId, days, repo));
+  const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
+  const activeRepo = repositories.find((candidate) => candidate.id === repo);
   const { cycleTime, findings, pulls } = data;
 
   return (
     <Page>
       <PageHeader
         title="Overview"
-        description={`Review activity across your repositories in the last ${days} days.`}
-        actions={<PeriodFilter days={days} />}
+        description={
+          activeRepo === undefined
+            ? `Review activity across all repositories in the last ${days} days.`
+            : `Review activity for ${activeRepo.owner}/${activeRepo.name} in the last ${days} days.`
+        }
+        actions={<PeriodFilter days={days} repo={repo} />}
       />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <KpiCard
@@ -188,7 +203,7 @@ function OverviewPage() {
         <EmptyState
           icon={TrendingUp}
           title={`No activity in the last ${days} days`}
-          description="Open a pull request on an installed repository and cucabot will review it."
+          description="Enable a repository in Repositories and open a pull request to see cucabot in action."
         />
       )}
     </Page>

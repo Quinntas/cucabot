@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@cucabot/config": "workspace:*",
+    "@cucabot/contract": "workspace:*",
     "@cucabot/db": "workspace:*",
     "better-auth": "catalog:",
     "drizzle-orm": "catalog:",

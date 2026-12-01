@@ -1,7 +1,7 @@
 import { Auth, type AuthError, Vault, type VaultError } from "@cucabot/auth";
 import { AppConfig } from "@cucabot/config";
 import { Db, dbError, type DbError, modelCredentials } from "@cucabot/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { Context, Effect, Layer, Option, type Redacted, Schema } from "effect";
 import {
   type AccountProviderId,
@@ -18,6 +18,7 @@ export class CredentialError extends Schema.TaggedError<CredentialError>()("Cred
 
 export interface CredentialSummary {
   readonly id: string;
+  readonly repoId: number | null;
   readonly provider: ProviderId;
   readonly kind: "api_key" | "account";
   readonly label: string;
@@ -41,6 +42,7 @@ export interface ResolvedCredential {
 
 interface Common {
   readonly installationId: number;
+  readonly repoId?: number | null;
   readonly label: string;
   readonly reviewModel: string;
   readonly fastModel?: string;
@@ -65,6 +67,11 @@ const FALLBACK_ID = "env";
 
 const decodeProvider = Schema.decodeUnknownOption(ProviderId);
 
+const scopeFilter = (installationId: number, repoId: number | null) =>
+  repoId === null
+    ? and(eq(modelCredentials.installationId, installationId), isNull(modelCredentials.repoId))
+    : and(eq(modelCredentials.installationId, installationId), eq(modelCredentials.repoId, repoId));
+
 /** Splits `provider:model` (e.g. `openai:gpt-5`), falling back to a bare model name. */
 export const parseModelSpec = (
   spec: string,
@@ -84,16 +91,20 @@ export class Credentials extends Context.Service<
   {
     addApiKey(input: ApiKeyInput): Effect.Effect<string, CredentialFailure>;
     addAccount(input: AccountInput): Effect.Effect<string, CredentialFailure>;
-    list(installationId: number): Effect.Effect<ReadonlyArray<CredentialSummary>, DbError>;
+    list(
+      installationId: number,
+      repoId?: number,
+    ): Effect.Effect<ReadonlyArray<CredentialSummary>, DbError>;
     remove(installationId: number, id: string): Effect.Effect<void, DbError>;
     setDefault(installationId: number, id: string): Effect.Effect<void, DbError>;
     /**
-     * Resolves the credential to use: a credential of `provider` when given,
-     * otherwise the installation default, otherwise the env fallback.
+     * Resolves the credential to use: repo-scoped credentials first (when `repoId` is given),
+     * then org-wide credentials, then the env fallback.
      */
     resolve(
       installationId: number,
       provider?: ProviderId,
+      repoId?: number,
     ): Effect.Effect<ResolvedCredential, CredentialFailure>;
   }
 >()("@cucabot/credentials/Credentials") {
@@ -105,17 +116,17 @@ export class Credentials extends Context.Service<
       const auth = yield* Auth;
       const config = yield* AppConfig;
 
-      const clearDefault = (installationId: number) =>
+      const clearDefault = (installationId: number, repoId: number | null) =>
         db
           .update(modelCredentials)
           .set({ isDefault: false })
-          .where(eq(modelCredentials.installationId, installationId));
+          .where(scopeFilter(installationId, repoId));
 
-      const hasAny = (installationId: number) =>
+      const hasAny = (installationId: number, repoId: number | null) =>
         db
           .select({ id: modelCredentials.id })
           .from(modelCredentials)
-          .where(eq(modelCredentials.installationId, installationId))
+          .where(scopeFilter(installationId, repoId))
           .limit(1)
           .pipe(Effect.map((rows) => rows.length > 0));
 
@@ -124,13 +135,15 @@ export class Credentials extends Context.Service<
         makeDefault: boolean | undefined,
       ) =>
         Effect.gen(function* () {
-          const isDefault = makeDefault === true || !(yield* hasAny(values.installationId));
+          const scopeRepo = values.repoId ?? null;
+          const isDefault =
+            makeDefault === true || !(yield* hasAny(values.installationId, scopeRepo));
           if (isDefault) {
-            yield* clearDefault(values.installationId);
+            yield* clearDefault(values.installationId, scopeRepo);
           }
           const [row] = yield* db
             .insert(modelCredentials)
-            .values({ ...values, isDefault })
+            .values({ ...values, repoId: scopeRepo, isDefault })
             .returning({ id: modelCredentials.id });
           return row?.id ?? "";
         }).pipe(Effect.mapError(dbError));
@@ -146,6 +159,7 @@ export class Credentials extends Context.Service<
         return yield* insert(
           {
             installationId: input.installationId,
+            repoId: input.repoId ?? null,
             provider: input.provider,
             kind: "api_key",
             label: input.label,
@@ -175,6 +189,7 @@ export class Credentials extends Context.Service<
         return yield* insert(
           {
             installationId: input.installationId,
+            repoId: input.repoId ?? null,
             provider: input.provider,
             kind: "account",
             label: input.label,
@@ -188,11 +203,21 @@ export class Credentials extends Context.Service<
         );
       });
 
-      const list = (installationId: number) =>
+      const list = (installationId: number, repoId?: number) =>
         db
           .select()
           .from(modelCredentials)
-          .where(eq(modelCredentials.installationId, installationId))
+          .where(
+            repoId === undefined
+              ? and(
+                  eq(modelCredentials.installationId, installationId),
+                  isNull(modelCredentials.repoId),
+                )
+              : and(
+                  eq(modelCredentials.installationId, installationId),
+                  or(eq(modelCredentials.repoId, repoId), isNull(modelCredentials.repoId)),
+                ),
+          )
           .pipe(
             Effect.map((rows) =>
               rows.flatMap((row): ReadonlyArray<CredentialSummary> => {
@@ -202,6 +227,7 @@ export class Credentials extends Context.Service<
                   : [
                       {
                         id: row.id,
+                        repoId: row.repoId,
                         provider: provider.value,
                         kind: row.kind,
                         label: row.label,
@@ -227,29 +253,32 @@ export class Credentials extends Context.Service<
           .pipe(Effect.asVoid, Effect.mapError(dbError));
 
       const setDefault = (installationId: number, id: string) =>
-        clearDefault(installationId).pipe(
-          Effect.andThen(
-            db
-              .update(modelCredentials)
-              .set({ isDefault: true })
-              .where(
-                and(
-                  eq(modelCredentials.installationId, installationId),
-                  eq(modelCredentials.id, id),
-                ),
-              ),
-          ),
-          Effect.asVoid,
-          Effect.mapError(dbError),
-        );
+        Effect.gen(function* () {
+          const [target] = yield* db
+            .select({ repoId: modelCredentials.repoId })
+            .from(modelCredentials)
+            .where(
+              and(eq(modelCredentials.installationId, installationId), eq(modelCredentials.id, id)),
+            )
+            .limit(1);
+          if (target === undefined) {
+            return;
+          }
+          yield* clearDefault(installationId, target.repoId);
+          yield* db
+            .update(modelCredentials)
+            .set({ isDefault: true })
+            .where(
+              and(eq(modelCredentials.installationId, installationId), eq(modelCredentials.id, id)),
+            );
+        }).pipe(Effect.asVoid, Effect.mapError(dbError));
 
       const fallback = (): Effect.Effect<ResolvedCredential, CredentialError> =>
         Option.match(config.fallbackModel, {
           onNone: () =>
             Effect.fail(
               new CredentialError({
-                message:
-                  "No model credential configured. Add one via the API or set CUCABOT_MODEL.",
+                message: "No model credential configured. Add one in Models or set CUCABOT_MODEL.",
               }),
             ),
           onSome: (settings) => {
@@ -302,15 +331,33 @@ export class Credentials extends Context.Service<
       const resolve = Effect.fn("Credentials.resolve")(function* (
         installationId: number,
         provider?: ProviderId,
+        repoId?: number,
       ) {
         const rows = yield* db
           .select()
           .from(modelCredentials)
-          .where(eq(modelCredentials.installationId, installationId))
+          .where(
+            repoId === undefined
+              ? and(
+                  eq(modelCredentials.installationId, installationId),
+                  isNull(modelCredentials.repoId),
+                )
+              : and(
+                  eq(modelCredentials.installationId, installationId),
+                  or(eq(modelCredentials.repoId, repoId), isNull(modelCredentials.repoId)),
+                ),
+          )
           .pipe(Effect.mapError(dbError));
         const candidates = rows
           .filter((row) => provider === undefined || row.provider === provider)
-          .toSorted((left, right) => Number(right.isDefault) - Number(left.isDefault));
+          .toSorted((left, right) => {
+            const leftRepoSpecific = Number(repoId !== undefined && left.repoId === repoId);
+            const rightRepoSpecific = Number(repoId !== undefined && right.repoId === repoId);
+            if (rightRepoSpecific !== leftRepoSpecific) {
+              return rightRepoSpecific - leftRepoSpecific;
+            }
+            return Number(right.isDefault) - Number(left.isDefault);
+          });
         const [chosen] = candidates;
         const chosenProvider =
           chosen === undefined ? Option.none() : decodeProvider(chosen.provider);

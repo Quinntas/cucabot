@@ -1,0 +1,7 @@
+{
+  "name": "cucabot",
+  "version": "0.1.0",
+  "description": "cucabot CLI skill — Self-hosted AI code review that knows your codebase.",
+  "repository": "https://github.com/Quinntas/cucabot",
+  "skills": "./skills/cucabot"
+}

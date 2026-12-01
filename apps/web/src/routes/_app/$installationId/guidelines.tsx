@@ -1,5 +1,13 @@
-import { queryKeys } from "@cucabot/client";
-import type { InstallationSettings, SharedRuleMode, SharedRuleView } from "@cucabot/contract";
+import { formatTimestamp, queryKeys } from "@cucabot/client";
+import type {
+  GuidelineView,
+  InstallationSettings,
+  RepositoryView,
+  SharedRuleMode,
+  SharedRuleView,
+} from "@cucabot/contract";
+import { Badge } from "@cucabot/ui/components/badge";
+import { Button } from "@cucabot/ui/components/button";
 import {
   Card,
   CardContent,
@@ -8,6 +16,21 @@ import {
   CardHeader,
   CardTitle,
 } from "@cucabot/ui/components/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@cucabot/ui/components/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@cucabot/ui/components/dropdown-menu";
 import { FieldGroup } from "@cucabot/ui/components/field";
 import {
   Select,
@@ -16,23 +39,31 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@cucabot/ui/components/select";
+import { Switch } from "@cucabot/ui/components/switch";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { createFileRoute } from "@tanstack/react-router";
 import { Schema } from "effect";
-import { BookText, RefreshCw } from "lucide-react";
-import { useMemo } from "react";
+import { BookText, Copy, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
+import { CopyScopeDialog } from "#components/copy-scope-dialog";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { useAppForm } from "#components/form";
 import { Page, PageHeader } from "#components/page";
 import { EmptyState } from "#components/states";
+import { ScopeSearch } from "#lib/search";
 
 export const Route = createFileRoute("/_app/$installationId/guidelines")({
-  loader: ({ context, params }) =>
+  validateSearch: ScopeSearch,
+  loaderDeps: ({ search }) => ({ repo: search.repo }),
+  loader: ({ context, params, deps }) =>
     Promise.all([
       context.queryClient.ensureQueryData(context.queries.settings(params.installationId)),
+      context.queryClient.ensureQueryData(
+        context.queries.guidelines(params.installationId, deps.repo),
+      ),
       context.queryClient.ensureQueryData(context.queries.sharedRules(params.installationId)),
     ]),
   head: () => ({ meta: [{ title: "Guidelines · cucabot" }] }),
@@ -48,7 +79,154 @@ const MODES: ReadonlyArray<{ readonly value: SharedRuleMode; readonly label: str
 function useInvalidate() {
   const { installationId } = Route.useParams();
   const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: queryKeys.installation(installationId) });
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.guidelinesAll(installationId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.sharedRules(installationId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.settingsAll(installationId) }),
+    ]);
+}
+
+const GuidelineSchema = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    title: Schema.NonEmptyString,
+    pathGlob: Schema.String,
+    content: Schema.NonEmptyString,
+  }),
+);
+
+function GuidelineDialog({
+  editing,
+  repoId,
+  repoName,
+  onClose,
+}: {
+  readonly editing: GuidelineView | null;
+  readonly repoId: number | undefined;
+  readonly repoName: string | undefined;
+  readonly onClose: () => void;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const invalidate = useInvalidate();
+
+  const form = useAppForm({
+    defaultValues: {
+      title: editing?.title ?? "",
+      pathGlob: editing?.pathGlob ?? "",
+      content: editing?.content ?? "",
+    },
+    validators: { onChange: GuidelineSchema },
+    onSubmit: async ({ value }) => {
+      if (editing === null) {
+        await api.createGuideline(installationId, {
+          repoId: repoId ?? null,
+          title: value.title,
+          pathGlob: value.pathGlob.trim() === "" ? null : value.pathGlob.trim(),
+          content: value.content,
+          enabled: true,
+        });
+        toast.success("Guideline created");
+      } else {
+        await api.updateGuideline(installationId, editing.id, {
+          title: value.title,
+          pathGlob: value.pathGlob.trim() === "" ? null : value.pathGlob.trim(),
+          content: value.content,
+        });
+        toast.success("Guideline updated");
+      }
+      await invalidate();
+      onClose();
+    },
+  });
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            {editing === null ? "Add guideline" : "Edit guideline"}{" "}
+            {editing === null
+              ? repoName === undefined
+                ? "(All repositories)"
+                : `(${repoName})`
+              : ""}
+          </DialogTitle>
+          <DialogDescription>
+            Guidelines are injected into every matching pull request review.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <FieldGroup>
+            <form.AppField name="title">
+              {(field) => (
+                <field.TextField label="Title" placeholder="No destructive SQL migrations" />
+              )}
+            </form.AppField>
+            <form.AppField name="pathGlob">
+              {(field) => (
+                <field.TextField
+                  label="File pattern (optional)"
+                  placeholder="**/migrations/*.sql"
+                  description="Leave empty to apply to all changed files."
+                />
+              )}
+            </form.AppField>
+            <form.AppField name="content">
+              {(field) => (
+                <field.TextareaField
+                  label="Instructions"
+                  rows={5}
+                  placeholder="Flag DROP COLUMN, DROP TABLE, or NOT NULL additions without defaults."
+                />
+              )}
+            </form.AppField>
+          </FieldGroup>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <form.AppForm>
+              <form.SubmitButton label={editing === null ? "Add guideline" : "Save changes"} />
+            </form.AppForm>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+const guidelineHelper = createColumnHelper<DataTableFeatures, GuidelineView>();
+
+function GuidelineToggle({
+  guideline,
+  isAdmin,
+}: {
+  readonly guideline: GuidelineView;
+  readonly isAdmin: boolean;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const invalidate = useInvalidate();
+  const toggle = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api.updateGuideline(installationId, guideline.id, { enabled }),
+    onSuccess: invalidate,
+    onError: (error) => toast.error(error.message),
+  });
+  return (
+    <Switch
+      checked={guideline.enabled}
+      disabled={!isAdmin || toggle.isPending}
+      aria-label={`Toggle ${guideline.title}`}
+      onCheckedChange={(checked) => toggle.mutate(checked)}
+    />
+  );
 }
 
 function RuleModeSelect({
@@ -92,11 +270,11 @@ function RuleModeSelect({
   );
 }
 
-const helper = createColumnHelper<DataTableFeatures, SharedRuleView>();
+const ruleHelper = createColumnHelper<DataTableFeatures, SharedRuleView>();
 
 const ruleColumns = (isAdmin: boolean) =>
-  helper.columns([
-    helper.accessor("title", {
+  ruleHelper.columns([
+    ruleHelper.accessor("title", {
       header: "Rule",
       cell: ({ row }) => (
         <div className="flex flex-col gap-0.5">
@@ -105,7 +283,7 @@ const ruleColumns = (isAdmin: boolean) =>
         </div>
       ),
     }),
-    helper.accessor("mode", {
+    ruleHelper.accessor("mode", {
       header: "Mode",
       cell: ({ row }) => <RuleModeSelect rule={row.original} isAdmin={isAdmin} />,
     }),
@@ -175,10 +353,10 @@ function SharedRulesSourceCard({
         className="flex flex-col gap-6"
       >
         <CardHeader>
-          <CardTitle className="text-base">Shared rules repository</CardTitle>
+          <CardTitle className="text-base">Shared rules repository (org-wide)</CardTitle>
           <CardDescription>
-            One repository of Markdown rules for the whole organization. Up to 12 relevant rules are
-            applied per review; repository guidelines win on conflict.
+            Sync a Git repository of Markdown rules across the whole organization. Up to 12 relevant
+            rules apply per review; repository guidelines win on conflict.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -240,39 +418,236 @@ const CONFIG_EXAMPLE = `{
   }
 }`;
 
+const buildGuidelineColumns = (
+  isAdmin: boolean,
+  repoMap: ReadonlyMap<number, RepositoryView>,
+  onEdit: (guideline: GuidelineView) => void,
+  onCopy: (guideline: GuidelineView) => void,
+  onDelete: (id: string) => void,
+) =>
+  guidelineHelper.columns([
+    guidelineHelper.accessor("enabled", {
+      header: "On",
+      cell: ({ row }) => <GuidelineToggle guideline={row.original} isAdmin={isAdmin} />,
+    }),
+    guidelineHelper.accessor("title", {
+      header: "Guideline",
+      cell: ({ row }) => (
+        <div className="flex max-w-xl flex-col gap-1 py-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{row.original.title}</span>
+            {row.original.repoId === null ? (
+              <Badge variant="outline" className="text-[11px] text-muted-foreground">
+                All repositories
+              </Badge>
+            ) : (
+              <Badge variant="secondary" className="font-mono text-[11px]">
+                {repoMap.get(row.original.repoId)?.name ?? `Repo #${row.original.repoId}`}
+              </Badge>
+            )}
+          </div>
+          <span className="line-clamp-2 text-[13px] whitespace-normal text-muted-foreground">
+            {row.original.content}
+          </span>
+          {row.original.pathGlob === null ? null : (
+            <span className="font-mono text-xs text-muted-foreground">{row.original.pathGlob}</span>
+          )}
+        </div>
+      ),
+    }),
+    guidelineHelper.accessor("updatedAt", {
+      header: "Updated",
+      sortFn: "datetime",
+      cell: ({ getValue }) => (
+        <span className="whitespace-nowrap text-muted-foreground">
+          {formatTimestamp(getValue())}
+        </span>
+      ),
+    }),
+    guidelineHelper.display({
+      id: "actions",
+      header: "",
+      cell: ({ row }) => (
+        <div className="flex justify-end">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="Guideline actions"
+                disabled={!isAdmin}
+              >
+                <MoreHorizontal />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => onEdit(row.original)}>
+                <Pencil />
+                Edit
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onCopy(row.original)}>
+                <Copy />
+                Copy to another repo…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem variant="destructive" onSelect={() => onDelete(row.original.id)}>
+                <Trash2 />
+                Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      ),
+    }),
+  ]);
+
 function GuidelinesPage() {
   const { installationId } = Route.useParams();
-  const { queries, isAdmin } = Route.useRouteContext();
-  const { data: settings } = useSuspenseQuery(queries.settings(installationId));
+  const { repo } = Route.useSearch();
+  const { queries, api, isAdmin } = Route.useRouteContext();
+  const invalidate = useInvalidate();
+  const { data: orgScoped } = useSuspenseQuery(queries.settings(installationId));
+  const { data: customGuidelines } = useSuspenseQuery(queries.guidelines(installationId, repo));
   const { data: rules } = useSuspenseQuery(queries.sharedRules(installationId));
-  const columns = useMemo(() => ruleColumns(isAdmin), [isAdmin]);
+  const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
+  const repoMap = useMemo(
+    () => new Map<number, RepositoryView>(repositories.map((item) => [item.id, item])),
+    [repositories],
+  );
+  const activeRepo = repo === undefined ? undefined : repoMap.get(repo);
+  const repoName = activeRepo === undefined ? undefined : `${activeRepo.owner}/${activeRepo.name}`;
+
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState<GuidelineView | null>(null);
+  const [copyingOne, setCopyingOne] = useState<GuidelineView | null>(null);
+  const [copyingAll, setCopyingAll] = useState(false);
+
+  const remove = useMutation({
+    mutationFn: (id: string) => api.deleteGuideline(installationId, id),
+    onSuccess: async () => {
+      await invalidate();
+      toast.success("Guideline deleted");
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const copyOne = useMutation({
+    mutationFn: ({
+      id,
+      targetRepoId,
+    }: {
+      readonly id: string;
+      readonly targetRepoId: number | null;
+    }) => api.copyGuideline(installationId, id, targetRepoId),
+    onSuccess: async () => {
+      await invalidate();
+      toast.success("Guideline copied");
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const copyAll = useMutation({
+    mutationFn: (targetRepoId: number | null) =>
+      api.copyAllGuidelines(installationId, activeRepo?.id ?? null, targetRepoId),
+    onSuccess: async (result) => {
+      await invalidate();
+      toast.success(`Copied ${result.copied} guideline${result.copied === 1 ? "" : "s"}`);
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const guidelineColumns = useMemo(
+    () =>
+      buildGuidelineColumns(
+        isAdmin,
+        repoMap,
+        (item) => {
+          setEditing(item);
+          setDialogOpen(true);
+        },
+        setCopyingOne,
+        (id) => remove.mutate(id),
+      ),
+    [isAdmin, remove, repoMap],
+  );
+
+  const sharedColumns = useMemo(() => ruleColumns(isAdmin), [isAdmin]);
+  const ownGuidelinesCount = customGuidelines.filter(
+    (item) => item.repoId === (activeRepo?.id ?? null),
+  ).length;
 
   return (
     <Page>
       <PageHeader
         title="Guidelines"
-        description="Team rules cucabot follows. Rules are always read from the base branch, so a PR can't change its own rules."
+        description={
+          repoName === undefined
+            ? "Custom guidelines applied across all repositories, plus optional shared rules repo and in-repo REVIEW.md files."
+            : `Guidelines active for ${repoName} (includes org-wide rules). Copy rules to any other repository in one click.`
+        }
+        actions={
+          <div className="flex items-center gap-2">
+            {ownGuidelinesCount > 0 ? (
+              <AdminButton isAdmin={isAdmin} variant="outline" onClick={() => setCopyingAll(true)}>
+                <Copy />
+                Copy all to repo…
+              </AdminButton>
+            ) : null}
+            <AdminButton
+              isAdmin={isAdmin}
+              onClick={() => {
+                setEditing(null);
+                setDialogOpen(true);
+              }}
+            >
+              <Plus />
+              Add guideline
+            </AdminButton>
+          </div>
+        }
       />
-      <SharedRulesSourceCard settings={settings} isAdmin={isAdmin} />
+
       <DataTable
-        data={rules}
-        columns={columns}
-        searchPlaceholder="Search rules"
+        data={customGuidelines}
+        columns={guidelineColumns}
+        searchPlaceholder="Search guidelines"
         empty={
           <EmptyState
             icon={BookText}
-            title="No shared rules mapped"
-            description="Point cucabot at a repository of Markdown files. The first # heading becomes the rule title."
+            title="No custom guidelines yet"
+            description="Create review guidelines for this scope, or copy guidelines from another repository."
           />
         }
       />
+
+      {repo === undefined ? (
+        <>
+          <SharedRulesSourceCard settings={orgScoped.settings} isAdmin={isAdmin} />
+          {rules.length === 0 ? null : (
+            <DataTable
+              data={rules}
+              columns={sharedColumns}
+              searchPlaceholder="Search shared rules"
+              empty={
+                <EmptyState
+                  icon={BookText}
+                  title="No shared rules mapped"
+                  description="Sync a shared rules repository above."
+                />
+              }
+            />
+          )}
+        </>
+      ) : null}
+
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Repository guidelines</CardTitle>
+          <CardTitle className="text-base">In-repo guidelines (REVIEW.md)</CardTitle>
           <CardDescription>
-            Add <code className="rounded bg-muted px-1 py-0.5">REVIEW.md</code> files to any
-            directory — they apply to changes inside it, and deeper files win. File-pattern rules
-            live in <code className="rounded bg-muted px-1 py-0.5">.cucabot.json</code>:
+            You can also commit <code className="rounded bg-muted px-1 py-0.5">REVIEW.md</code>{" "}
+            files in any directory — deeper files win, and rules are always read from the base
+            branch. File-pattern rules can also live in{" "}
+            <code className="rounded bg-muted px-1 py-0.5">.cucabot.json</code>:
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -281,6 +656,46 @@ function GuidelinesPage() {
           </pre>
         </CardContent>
       </Card>
+
+      {dialogOpen ? (
+        <GuidelineDialog
+          editing={editing}
+          repoId={activeRepo?.id}
+          repoName={repoName}
+          onClose={() => {
+            setDialogOpen(false);
+            setEditing(null);
+          }}
+        />
+      ) : null}
+
+      {copyingOne === null ? null : (
+        <CopyScopeDialog
+          title={`Copy “${copyingOne.title}”`}
+          description="Choose which repository (or All repositories) should receive a copy of this guideline."
+          repositories={repositories}
+          excludeRepoId={copyingOne.repoId}
+          pending={copyOne.isPending}
+          onConfirm={async (targetRepoId) => {
+            await copyOne.mutateAsync({ id: copyingOne.id, targetRepoId });
+          }}
+          onClose={() => setCopyingOne(null)}
+        />
+      )}
+
+      {copyingAll ? (
+        <CopyScopeDialog
+          title={`Copy all ${ownGuidelinesCount} guideline${ownGuidelinesCount === 1 ? "" : "s"}`}
+          description={`Copy all guidelines from ${repoName ?? "All repositories"} into another scope.`}
+          repositories={repositories}
+          excludeRepoId={activeRepo?.id ?? null}
+          pending={copyAll.isPending}
+          onConfirm={async (targetRepoId) => {
+            await copyAll.mutateAsync(targetRepoId);
+          }}
+          onClose={() => setCopyingAll(false)}
+        />
+      ) : null}
     </Page>
   );
 }

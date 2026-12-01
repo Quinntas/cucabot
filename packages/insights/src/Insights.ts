@@ -29,11 +29,16 @@ export interface RunRecord {
 export class Insights extends Context.Service<
   Insights,
   {
-    overview(installationId: number, sinceDays: number): Effect.Effect<Overview, DbError>;
+    overview(
+      installationId: number,
+      sinceDays: number,
+      repoId?: number,
+    ): Effect.Effect<Overview, DbError>;
     recentRuns(
       installationId: number,
       kind: AgentRunKind | undefined,
       limit: number,
+      repoId?: number,
     ): Effect.Effect<ReadonlyArray<RunRecord>, DbError>;
   }
 >()("@cucabot/insights/Insights") {
@@ -45,6 +50,7 @@ export class Insights extends Context.Service<
       const load = Effect.fn("Insights.overview")(function* (
         installationId: number,
         sinceDays: number,
+        repoId?: number,
       ) {
         const since = new Date((yield* Clock.currentTimeMillis) - sinceDays * DAY);
         const pulls = yield* db
@@ -59,7 +65,16 @@ export class Insights extends Context.Service<
           })
           .from(pullRequests)
           .where(
-            and(eq(pullRequests.installationId, installationId), gte(pullRequests.openedAt, since)),
+            repoId === undefined
+              ? and(
+                  eq(pullRequests.installationId, installationId),
+                  gte(pullRequests.openedAt, since),
+                )
+              : and(
+                  eq(pullRequests.installationId, installationId),
+                  eq(pullRequests.repoId, repoId),
+                  gte(pullRequests.openedAt, since),
+                ),
           );
         const findingRows = yield* db
           .select({
@@ -70,7 +85,13 @@ export class Insights extends Context.Service<
           .from(findings)
           .innerJoin(repositories, eq(repositories.id, findings.repoId))
           .where(
-            and(eq(repositories.installationId, installationId), gte(findings.createdAt, since)),
+            repoId === undefined
+              ? and(eq(repositories.installationId, installationId), gte(findings.createdAt, since))
+              : and(
+                  eq(repositories.installationId, installationId),
+                  eq(findings.repoId, repoId),
+                  gte(findings.createdAt, since),
+                ),
           );
         const runs = yield* db
           .select({
@@ -81,13 +102,29 @@ export class Insights extends Context.Service<
           })
           .from(agentRuns)
           .where(
-            and(eq(agentRuns.installationId, installationId), gte(agentRuns.createdAt, since)),
+            repoId === undefined
+              ? and(eq(agentRuns.installationId, installationId), gte(agentRuns.createdAt, since))
+              : and(
+                  eq(agentRuns.installationId, installationId),
+                  eq(agentRuns.repoId, repoId),
+                  gte(agentRuns.createdAt, since),
+                ),
           );
         return overview(sinceDays, pulls, findingRows, runs);
       }, Effect.mapError(dbError));
 
-      const recentRuns = (installationId: number, kind: AgentRunKind | undefined, limit: number) =>
-        db
+      const recentRuns = (
+        installationId: number,
+        kind: AgentRunKind | undefined,
+        limit: number,
+        repoId?: number,
+      ) => {
+        const filters = [
+          eq(agentRuns.installationId, installationId),
+          ...(kind === undefined ? [] : [eq(agentRuns.kind, kind)]),
+          ...(repoId === undefined ? [] : [eq(agentRuns.repoId, repoId)]),
+        ];
+        return db
           .select({
             id: agentRuns.id,
             kind: agentRuns.kind,
@@ -100,14 +137,11 @@ export class Insights extends Context.Service<
             createdAt: agentRuns.createdAt,
           })
           .from(agentRuns)
-          .where(
-            kind === undefined
-              ? eq(agentRuns.installationId, installationId)
-              : and(eq(agentRuns.installationId, installationId), eq(agentRuns.kind, kind)),
-          )
+          .where(and(...filters))
           .orderBy(desc(agentRuns.createdAt))
           .limit(limit)
           .pipe(Effect.mapError(dbError));
+      };
 
       return Insights.of({ overview: load, recentRuns });
     }),

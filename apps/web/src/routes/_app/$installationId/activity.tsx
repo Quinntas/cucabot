@@ -20,10 +20,12 @@ import { ActivitySearch } from "#lib/search";
 
 export const Route = createFileRoute("/_app/$installationId/activity")({
   validateSearch: ActivitySearch,
-  loaderDeps: ({ search }) => ({ kind: search.kind }),
+  loaderDeps: ({ search }) => ({ kind: search.kind, repo: search.repo }),
   loader: ({ context, params, deps }) =>
     Promise.all([
-      context.queryClient.ensureQueryData(context.queries.runs(params.installationId, deps.kind)),
+      context.queryClient.ensureQueryData(
+        context.queries.runs(params.installationId, deps.kind, deps.repo),
+      ),
       context.queryClient.ensureQueryData(context.queries.repositories(params.installationId)),
     ]),
   head: () => ({ meta: [{ title: "Activity · cucabot" }] }),
@@ -102,11 +104,12 @@ const ALL = "all";
 
 function ActivityPage() {
   const { installationId } = Route.useParams();
-  const { kind } = Route.useSearch();
+  const { kind, repo } = Route.useSearch();
   const { queries } = Route.useRouteContext();
   const navigate = useNavigate({ from: Route.fullPath });
-  const { data: runs } = useSuspenseQuery(queries.runs(installationId, kind));
+  const { data: runs } = useSuspenseQuery(queries.runs(installationId, kind, repo));
   const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
+  const activeRepo = repositories.find((candidate) => candidate.id === repo);
   const columns = useMemo(
     () => runColumns(new Map(repositories.map((repository) => [repository.id, repository]))),
     [repositories],
@@ -117,7 +120,12 @@ function ActivityPage() {
       value={kind ?? ALL}
       onValueChange={(value) => {
         const next = AgentRunKind.literals.find((literal) => literal === value);
-        void navigate({ search: next === undefined ? {} : { kind: next } });
+        void navigate({
+          search: {
+            ...(next === undefined ? {} : { kind: next }),
+            ...(repo === undefined ? {} : { repo }),
+          },
+        });
       }}
     >
       <SelectTrigger className="w-48" aria-label="Filter by agent">
@@ -138,7 +146,11 @@ function ActivityPage() {
     <Page>
       <PageHeader
         title="Activity"
-        description="Everything cucabot did: reviews, summaries, fixes, indexing. Refreshes every 30 seconds."
+        description={
+          activeRepo === undefined
+            ? "Everything cucabot did across all repositories. Refreshes every 30 seconds."
+            : `Everything cucabot did in ${activeRepo.owner}/${activeRepo.name}. Refreshes every 30 seconds.`
+        }
       />
       <DataTable
         data={runs}
@@ -149,7 +161,7 @@ function ActivityPage() {
           <EmptyState
             icon={Activity}
             title="No activity yet"
-            description="Runs show up here as soon as cucabot reviews a pull request or indexes a repository."
+            description="Runs show up here as soon as cucabot reviews a pull request or indexes an enabled repository."
           />
         }
       />

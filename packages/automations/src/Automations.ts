@@ -14,6 +14,24 @@ export interface Delivery {
   readonly body: string;
 }
 
+const repoIdOf = (action: Action): number | undefined => {
+  switch (action._tag) {
+    case "Enqueue":
+      return "repoId" in action.job ? action.job.repoId : undefined;
+    case "TrackPull":
+    case "React":
+    case "Reply":
+      return action.ref.repoId;
+    case "UpsertInstallation":
+    case "RemoveInstallation":
+    case "SuspendInstallation":
+    case "UpsertRepositories":
+    case "RemoveRepositories":
+    case "SetFindingStatus":
+      return undefined;
+  }
+};
+
 export class Automations extends Context.Service<
   Automations,
   {
@@ -33,31 +51,41 @@ export class Automations extends Context.Service<
       const help = helpText(config.github.appSlug);
 
       const execute = (action: Action) =>
-        Match.valueTags(action, {
-          Enqueue: ({ job, options }) => queue.enqueue(job, options),
-          UpsertInstallation: ({ installation, repositories }) =>
-            tenancy
-              .upsertInstallation(installation)
-              .pipe(Effect.andThen(tenancy.upsertRepositories(installation.id, repositories))),
-          RemoveInstallation: ({ installationId }) => tenancy.removeInstallation(installationId),
-          SuspendInstallation: ({ installationId, suspended }) =>
-            tenancy.setSuspended(installationId, suspended),
-          UpsertRepositories: ({ installationId, repositories }) =>
-            tenancy.upsertRepositories(installationId, repositories),
-          RemoveRepositories: ({ repoIds }) => tenancy.removeRepositories(repoIds),
-          TrackPull: ({ ref, pull }) =>
-            store.upsertPull(ref.installationId, ref.repoId, pull).pipe(Effect.asVoid),
-          SetFindingStatus: ({ commentIds, status }) =>
-            store.setStatusByComments(commentIds, status),
-          React: ({ ref, commentId, kind, content }) =>
-            github
-              .forInstallation(ref.installationId)
-              .addReaction({ owner: ref.owner, repo: ref.repo }, kind, commentId, content),
-          Reply: ({ ref, number, body }) =>
-            github
-              .forInstallation(ref.installationId)
-              .createIssueComment({ owner: ref.owner, repo: ref.repo }, number, body)
-              .pipe(Effect.asVoid),
+        Effect.gen(function* () {
+          const repoId = repoIdOf(action);
+          if (repoId !== undefined && !(yield* tenancy.isRepositoryEnabled(repoId))) {
+            yield* Effect.logDebug("Skipping action for disabled repository", {
+              action: action._tag,
+              repoId,
+            });
+            return;
+          }
+          yield* Match.valueTags(action, {
+            Enqueue: ({ job, options }) => queue.enqueue(job, options),
+            UpsertInstallation: ({ installation, repositories }) =>
+              tenancy
+                .upsertInstallation(installation)
+                .pipe(Effect.andThen(tenancy.upsertRepositories(installation.id, repositories))),
+            RemoveInstallation: ({ installationId }) => tenancy.removeInstallation(installationId),
+            SuspendInstallation: ({ installationId, suspended }) =>
+              tenancy.setSuspended(installationId, suspended),
+            UpsertRepositories: ({ installationId, repositories }) =>
+              tenancy.upsertRepositories(installationId, repositories),
+            RemoveRepositories: ({ repoIds }) => tenancy.removeRepositories(repoIds),
+            TrackPull: ({ ref, pull }) =>
+              store.upsertPull(ref.installationId, ref.repoId, pull).pipe(Effect.asVoid),
+            SetFindingStatus: ({ commentIds, status }) =>
+              store.setStatusByComments(commentIds, status),
+            React: ({ ref, commentId, kind, content }) =>
+              github
+                .forInstallation(ref.installationId)
+                .addReaction({ owner: ref.owner, repo: ref.repo }, kind, commentId, content),
+            Reply: ({ ref, number, body }) =>
+              github
+                .forInstallation(ref.installationId)
+                .createIssueComment({ owner: ref.owner, repo: ref.repo }, number, body)
+                .pipe(Effect.asVoid),
+          });
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.logError(`Action ${action._tag} failed`, cause).pipe(Effect.as(undefined)),

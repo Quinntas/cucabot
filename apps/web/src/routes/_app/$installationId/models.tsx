@@ -3,10 +3,16 @@ import {
   AccountProviderId,
   ApiKeyProviderId,
   type CredentialView,
+  defaultRepoConfig,
   oauthProviderFor,
   PROVIDER_LABELS,
+  PROVIDER_MODELS,
+  type ProviderId,
+  RepoConfig,
   requiresApiKey,
   requiresBaseUrl,
+  type ScopedSettingsView,
+  VERTEX_LOCATIONS,
 } from "@cucabot/contract";
 import {
   AlertDialog,
@@ -24,6 +30,7 @@ import {
   Card,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@cucabot/ui/components/card";
@@ -45,7 +52,7 @@ import { FieldGroup } from "@cucabot/ui/components/field";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { createFileRoute } from "@tanstack/react-router";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { Cpu, KeyRound, MoreHorizontal, Star, Trash2, UserRound } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -55,10 +62,20 @@ import { useAppForm } from "#components/form";
 import { Page, PageHeader } from "#components/page";
 import { GitHubIcon, GoogleIcon } from "#components/provider-icons";
 import { EmptyState } from "#components/states";
+import { ScopeSearch } from "#lib/search";
 
 export const Route = createFileRoute("/_app/$installationId/models")({
-  loader: ({ context, params }) =>
-    context.queryClient.ensureQueryData(context.queries.credentials(params.installationId)),
+  validateSearch: ScopeSearch,
+  loaderDeps: ({ search }) => ({ repo: search.repo }),
+  loader: ({ context, params, deps }) =>
+    Promise.all([
+      context.queryClient.ensureQueryData(
+        context.queries.credentials(params.installationId, deps.repo),
+      ),
+      context.queryClient.ensureQueryData(
+        context.queries.settings(params.installationId, deps.repo),
+      ),
+    ]),
   head: () => ({ meta: [{ title: "Models · cucabot" }] }),
   component: ModelsPage,
 });
@@ -68,10 +85,21 @@ type Dialogs = "api-key" | "account" | null;
 const providerOptions = (providers: ReadonlyArray<keyof typeof PROVIDER_LABELS>) =>
   providers.map((provider) => ({ value: provider, label: PROVIDER_LABELS[provider] }));
 
-function useCredentialsInvalidation() {
+const defaultModelFor = (provider: ProviderId, tier: "review" | "fast"): string => {
+  const models = PROVIDER_MODELS[provider];
+  const match =
+    models.find((item) => item.tier === tier) ?? models.find((item) => item.tier === "both");
+  return match?.id ?? models[0]?.id ?? "";
+};
+
+function useInvalidateModels() {
   const { installationId } = Route.useParams();
   const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: queryKeys.credentials(installationId) });
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.credentialsAll(installationId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.settingsAll(installationId) }),
+    ]);
 }
 
 const ApiKeyForm = Schema.Struct({
@@ -86,19 +114,27 @@ const ApiKeyForm = Schema.Struct({
 const ApiKeySchema = Schema.toStandardSchemaV1(ApiKeyForm);
 
 const apiKeyDefaults: typeof ApiKeyForm.Encoded = {
-  provider: "openai",
-  label: "",
+  provider: "gemini",
+  label: "Google Gemini",
   apiKey: "",
   baseUrl: "",
-  reviewModel: "",
-  fastModel: "",
-  makeDefault: false,
+  reviewModel: defaultModelFor("gemini", "review"),
+  fastModel: defaultModelFor("gemini", "fast"),
+  makeDefault: true,
 };
 
-function ApiKeyDialog({ onClose }: { readonly onClose: () => void }) {
+function ApiKeyDialog({
+  repoId,
+  repoName,
+  onClose,
+}: {
+  readonly repoId: number | undefined;
+  readonly repoName: string | undefined;
+  readonly onClose: () => void;
+}) {
   const { installationId } = Route.useParams();
   const { api } = Route.useRouteContext();
-  const invalidate = useCredentialsInvalidation();
+  const invalidate = useInvalidateModels();
   const form = useAppForm({
     defaultValues: apiKeyDefaults,
     validators: { onChange: ApiKeySchema },
@@ -112,6 +148,7 @@ function ApiKeyDialog({ onClose }: { readonly onClose: () => void }) {
         return;
       }
       await api.addApiKeyCredential(installationId, {
+        ...(repoId === undefined ? {} : { repoId }),
         provider: value.provider,
         label: value.label,
         reviewModel: value.reviewModel,
@@ -121,7 +158,9 @@ function ApiKeyDialog({ onClose }: { readonly onClose: () => void }) {
         ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
       });
       await invalidate();
-      toast.success("Credential added");
+      toast.success(
+        repoName === undefined ? "Org credential added" : `Credential added for ${repoName}`,
+      );
       onClose();
     },
   });
@@ -130,7 +169,9 @@ function ApiKeyDialog({ onClose }: { readonly onClose: () => void }) {
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Add API key</DialogTitle>
+          <DialogTitle>
+            Add API key {repoName === undefined ? "(All repositories)" : `(${repoName})`}
+          </DialogTitle>
           <DialogDescription>Keys are encrypted at rest and never shown again.</DialogDescription>
         </DialogHeader>
         <form
@@ -140,7 +181,16 @@ function ApiKeyDialog({ onClose }: { readonly onClose: () => void }) {
           }}
         >
           <FieldGroup>
-            <form.AppField name="provider">
+            <form.AppField
+              name="provider"
+              listeners={{
+                onChange: ({ value }) => {
+                  form.setFieldValue("label", PROVIDER_LABELS[value]);
+                  form.setFieldValue("reviewModel", defaultModelFor(value, "review"));
+                  form.setFieldValue("fastModel", defaultModelFor(value, "fast"));
+                },
+              }}
+            >
               {(field) => (
                 <field.SelectField
                   label="Provider"
@@ -149,46 +199,67 @@ function ApiKeyDialog({ onClose }: { readonly onClose: () => void }) {
               )}
             </form.AppField>
             <form.AppField name="label">
-              {(field) => <field.TextField label="Label" placeholder="OpenAI · production" />}
-            </form.AppField>
-            <form.AppField name="apiKey">
-              {(field) => <field.TextField label="API key" type="password" placeholder="sk-…" />}
+              {(field) => <field.TextField label="Label" placeholder="Gemini · production" />}
             </form.AppField>
             <form.Subscribe selector={(state) => state.values.provider}>
-              {(provider) =>
-                provider === "openai-compatible" || provider === "ollama" ? (
-                  <form.AppField name="baseUrl">
-                    {(field) => (
-                      <field.TextField
-                        label="Base URL"
-                        type="url"
-                        placeholder={
-                          provider === "ollama" ? "http://localhost:11434/v1" : "https://…/v1"
-                        }
-                      />
-                    )}
-                  </form.AppField>
-                ) : null
-              }
+              {(provider) => (
+                <>
+                  {requiresApiKey(provider) ? (
+                    <form.AppField name="apiKey">
+                      {(field) => (
+                        <field.TextField label="API key" type="password" placeholder="sk-…" />
+                      )}
+                    </form.AppField>
+                  ) : null}
+                  {provider === "openai-compatible" || provider === "ollama" ? (
+                    <form.AppField name="baseUrl">
+                      {(field) => (
+                        <field.TextField
+                          label="Base URL"
+                          type="url"
+                          placeholder={
+                            provider === "ollama" ? "http://localhost:11434/v1" : "https://…/v1"
+                          }
+                        />
+                      )}
+                    </form.AppField>
+                  ) : null}
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <form.AppField name="reviewModel">
+                      {(field) => (
+                        <field.ModelComboboxField
+                          label="Review model"
+                          description="Reviews, Q&A, and fixes."
+                          provider={provider}
+                          tier="review"
+                        />
+                      )}
+                    </form.AppField>
+                    <form.AppField name="fastModel">
+                      {(field) => (
+                        <field.ModelComboboxField
+                          label="Fast model"
+                          description="Summaries and notes (optional)."
+                          provider={provider}
+                          tier="fast"
+                          allowEmpty
+                        />
+                      )}
+                    </form.AppField>
+                  </div>
+                </>
+              )}
             </form.Subscribe>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <form.AppField name="reviewModel">
-                {(field) => (
-                  <field.TextField label="Review model" description="Used for reviews and fixes." />
-                )}
-              </form.AppField>
-              <form.AppField name="fastModel">
-                {(field) => (
-                  <field.TextField
-                    label="Fast model"
-                    description="Summaries and notes (optional)."
-                  />
-                )}
-              </form.AppField>
-            </div>
             <form.AppField name="makeDefault">
               {(field) => (
-                <field.SwitchField label="Make default" description="Use for every repository." />
+                <field.SwitchField
+                  label="Make default"
+                  description={
+                    repoName === undefined
+                      ? "Default credential for all repositories."
+                      : `Default credential for ${repoName}.`
+                  }
+                />
               )}
             </form.AppField>
           </FieldGroup>
@@ -219,24 +290,28 @@ const AccountSchema = Schema.toStandardSchemaV1(AccountForm);
 
 const accountDefaults: typeof AccountForm.Encoded = {
   provider: "github-models",
-  label: "",
-  reviewModel: "",
-  fastModel: "",
+  label: "GitHub Models",
+  reviewModel: defaultModelFor("github-models", "review"),
+  fastModel: defaultModelFor("github-models", "fast"),
   project: "",
   location: "global",
-  makeDefault: false,
+  makeDefault: true,
 };
 
 function AccountDialog({
+  repoId,
+  repoName,
   linked,
   onClose,
 }: {
+  readonly repoId: number | undefined;
+  readonly repoName: string | undefined;
   readonly linked: ReadonlySet<string>;
   readonly onClose: () => void;
 }) {
   const { installationId } = Route.useParams();
   const { api } = Route.useRouteContext();
-  const invalidate = useCredentialsInvalidation();
+  const invalidate = useInvalidateModels();
   const form = useAppForm({
     defaultValues: accountDefaults,
     validators: { onChange: AccountSchema },
@@ -246,6 +321,7 @@ function AccountDialog({
         return;
       }
       await api.addAccountCredential(installationId, {
+        ...(repoId === undefined ? {} : { repoId }),
         provider: value.provider,
         label: value.label,
         reviewModel: value.reviewModel,
@@ -265,9 +341,11 @@ function AccountDialog({
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Use my account</DialogTitle>
+          <DialogTitle>
+            Use connected account {repoName === undefined ? "(All repositories)" : `(${repoName})`}
+          </DialogTitle>
           <DialogDescription>
-            Reviews call the model with your signed-in account. Tokens refresh automatically.
+            Uses your signed-in GitHub or Google OAuth token (official API routes only).
           </DialogDescription>
         </DialogHeader>
         <form
@@ -277,7 +355,16 @@ function AccountDialog({
           }}
         >
           <FieldGroup>
-            <form.AppField name="provider">
+            <form.AppField
+              name="provider"
+              listeners={{
+                onChange: ({ value }) => {
+                  form.setFieldValue("label", PROVIDER_LABELS[value]);
+                  form.setFieldValue("reviewModel", defaultModelFor(value, "review"));
+                  form.setFieldValue("fastModel", defaultModelFor(value, "fast"));
+                },
+              }}
+            >
               {(field) => (
                 <field.SelectField
                   label="Provider"
@@ -286,41 +373,60 @@ function AccountDialog({
               )}
             </form.AppField>
             <form.Subscribe selector={(state) => state.values.provider}>
-              {(provider) =>
-                linked.has(oauthProviderFor(provider)) ? null : (
-                  <p className="rounded-md bg-warning/10 p-3 text-[13px] text-warning">
-                    Connect your {oauthProviderFor(provider) === "github" ? "GitHub" : "Google"}{" "}
-                    account first (Connected accounts, above).
-                  </p>
-                )
-              }
-            </form.Subscribe>
-            <form.AppField name="label">
-              {(field) => <field.TextField label="Label" placeholder="GitHub Models · me" />}
-            </form.AppField>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <form.AppField name="reviewModel">
-                {(field) => <field.TextField label="Review model" placeholder="openai/gpt-4.1" />}
-              </form.AppField>
-              <form.AppField name="fastModel">
-                {(field) => <field.TextField label="Fast model" />}
-              </form.AppField>
-            </div>
-            <form.Subscribe selector={(state) => state.values.provider}>
-              {(provider) =>
-                provider === "vertex" ? (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <form.AppField name="project">
-                      {(field) => (
-                        <field.TextField label="Google Cloud project" placeholder="my-project" />
-                      )}
+              {(provider) => {
+                const oauth = oauthProviderFor(provider);
+                const connected = linked.has(oauth);
+                return (
+                  <>
+                    {connected ? null : (
+                      <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
+                        Connect your {oauth === "github" ? "GitHub" : "Google"} account above before
+                        saving this credential.
+                      </p>
+                    )}
+                    <form.AppField name="label">
+                      {(field) => <field.TextField label="Label" />}
                     </form.AppField>
-                    <form.AppField name="location">
-                      {(field) => <field.TextField label="Location" placeholder="global" />}
-                    </form.AppField>
-                  </div>
-                ) : null
-              }
+                    {provider === "vertex" ? (
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <form.AppField name="project">
+                          {(field) => (
+                            <field.TextField label="GCP project ID" placeholder="my-gcp-project" />
+                          )}
+                        </form.AppField>
+                        <form.AppField name="location">
+                          {(field) => (
+                            <field.SelectField label="Region" options={VERTEX_LOCATIONS} />
+                          )}
+                        </form.AppField>
+                      </div>
+                    ) : null}
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <form.AppField name="reviewModel">
+                        {(field) => (
+                          <field.ModelComboboxField
+                            label="Review model"
+                            description="Reviews, Q&A, and fixes."
+                            provider={provider}
+                            tier="review"
+                          />
+                        )}
+                      </form.AppField>
+                      <form.AppField name="fastModel">
+                        {(field) => (
+                          <field.ModelComboboxField
+                            label="Fast model"
+                            description="Summaries and notes (optional)."
+                            provider={provider}
+                            tier="fast"
+                            allowEmpty
+                          />
+                        )}
+                      </form.AppField>
+                    </div>
+                  </>
+                );
+              }}
             </form.Subscribe>
             <form.AppField name="makeDefault">
               {(field) => <field.SwitchField label="Make default" />}
@@ -340,115 +446,217 @@ function AccountDialog({
   );
 }
 
-function CredentialActions({
-  credential,
+function ConnectedAccountCard({
+  provider,
+  title,
+  description,
+  icon,
+  connected,
+}: {
+  readonly provider: SocialProvider;
+  readonly title: string;
+  readonly description: string;
+  readonly icon: ReactNode;
+  readonly connected: boolean;
+}) {
+  const { authClient } = Route.useRouteContext();
+  const [connecting, setConnecting] = useState(false);
+  const connect = async () => {
+    setConnecting(true);
+    try {
+      await linkAccount(authClient, provider, window.location.pathname + window.location.search);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not connect account");
+      setConnecting(false);
+    }
+  };
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center gap-3 space-y-0">
+        <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted">
+          {icon}
+        </div>
+        <div className="flex-1">
+          <CardTitle className="flex items-center gap-2 text-sm">
+            {title}
+            {connected ? (
+              <Badge variant="outline" className="border-transparent bg-success/15 text-success">
+                Connected
+              </Badge>
+            ) : null}
+          </CardTitle>
+          <CardDescription className="text-xs">{description}</CardDescription>
+        </div>
+        <Button size="sm" variant="outline" disabled={connecting} onClick={() => void connect()}>
+          {connected ? "Reconnect" : "Connect"}
+        </Button>
+      </CardHeader>
+    </Card>
+  );
+}
+
+const decodeConfig = Schema.decodeUnknownOption(RepoConfig);
+const encodeConfig = Schema.encodeSync(RepoConfig);
+
+function ModelOverridesCard({
+  installationId,
+  repoId,
+  repoName,
+  scoped,
+  credentials,
   isAdmin,
 }: {
-  readonly credential: CredentialView;
+  readonly installationId: number;
+  readonly repoId: number | undefined;
+  readonly repoName: string | undefined;
+  readonly scoped: ScopedSettingsView;
+  readonly credentials: ReadonlyArray<CredentialView>;
   readonly isAdmin: boolean;
 }) {
-  const { installationId } = Route.useParams();
   const { api } = Route.useRouteContext();
-  const invalidate = useCredentialsInvalidation();
-  const [confirming, setConfirming] = useState(false);
-  const setDefault = useMutation({
-    mutationFn: () => api.setDefaultCredential(installationId, credential.id),
-    onSuccess: async () => {
-      await invalidate();
-      toast.success(`${credential.label} is now the default`);
+  const invalidate = useInvalidateModels();
+  const config = Option.getOrElse(
+    decodeConfig(scoped.effective.defaults ?? {}),
+    () => defaultRepoConfig,
+  );
+  const activeCred =
+    credentials.find((item) => repoId !== undefined && item.repoId === repoId && item.isDefault) ??
+    credentials.find((item) => item.repoId === null && item.isDefault) ??
+    credentials[0];
+  const provider: ProviderId = activeCred?.provider ?? "gemini";
+
+  const form = useAppForm({
+    defaultValues: {
+      review: config.models.review ?? "",
+      fast: config.models.fast ?? "",
     },
-    onError: (error) => toast.error(error.message),
-  });
-  const remove = useMutation({
-    mutationFn: () => api.removeCredential(installationId, credential.id),
-    onSuccess: async () => {
+    onSubmit: async ({ value }) => {
+      const next = decodeConfig({
+        ...config,
+        models: {
+          ...(value.review === "" ? {} : { review: value.review }),
+          ...(value.fast === "" ? {} : { fast: value.fast }),
+        },
+      });
+      if (Option.isNone(next)) {
+        toast.error("Invalid model override");
+        return;
+      }
+      await api.updateSettings(
+        installationId,
+        {
+          ...scoped.settings,
+          defaults: { ...scoped.settings.defaults, ...encodeConfig(next.value) },
+        },
+        repoId,
+      );
       await invalidate();
-      toast.success("Credential removed");
+      toast.success("Model overrides saved");
     },
-    onError: (error) => toast.error(error.message),
   });
+
   return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="Credential actions"
-            disabled={!isAdmin}
-          >
-            <MoreHorizontal />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem disabled={credential.isDefault} onSelect={() => setDefault.mutate()}>
-            <Star />
-            Make default
-          </DropdownMenuItem>
-          <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}>
-            <Trash2 />
-            Remove
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Remove credential {credential.label}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Reviews using it fall back to the default credential, or to the server's fallback
-              model.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => remove.mutate()}>
-              Remove
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+    <Card>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void form.handleSubmit();
+        }}
+      >
+        <CardHeader>
+          <CardTitle className="text-base">
+            Model overrides {repoName === undefined ? "(All repositories)" : `(${repoName})`}
+          </CardTitle>
+          <CardDescription>
+            Optionally pick a different review or fast model without creating a separate credential.
+            Leave empty to use the active credential's models.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <fieldset disabled={!isAdmin}>
+            <FieldGroup className="grid gap-4 sm:grid-cols-2">
+              <form.AppField name="review">
+                {(field) => (
+                  <field.ModelComboboxField
+                    label="Review model override"
+                    provider={provider}
+                    tier="review"
+                    allowEmpty
+                    placeholder="Use default credential model"
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="fast">
+                {(field) => (
+                  <field.ModelComboboxField
+                    label="Fast model override"
+                    provider={provider}
+                    tier="fast"
+                    allowEmpty
+                    placeholder="Use default credential fast model"
+                  />
+                )}
+              </form.AppField>
+            </FieldGroup>
+          </fieldset>
+        </CardContent>
+        {isAdmin ? (
+          <CardFooter className="justify-end border-t pt-6">
+            <form.AppForm>
+              <form.SubmitButton label="Save overrides" />
+            </form.AppForm>
+          </CardFooter>
+        ) : null}
+      </form>
+    </Card>
   );
 }
 
 const helper = createColumnHelper<DataTableFeatures, CredentialView>();
 
-const credentialColumns = (isAdmin: boolean) =>
+const credentialColumns = (
+  isAdmin: boolean,
+  repo: number | undefined,
+  onMakeDefault: (id: string) => void,
+  onRemove: (credential: CredentialView) => void,
+) =>
   helper.columns([
     helper.accessor("label", {
-      header: "Label",
-      cell: ({ row }) => (
-        <span className="inline-flex items-center gap-2 font-medium">
-          {row.original.label}
-          {row.original.isDefault ? <Badge className="h-5">Default</Badge> : null}
-        </span>
-      ),
-    }),
-    helper.accessor((credential) => PROVIDER_LABELS[credential.provider], {
-      id: "provider",
-      header: "Provider",
-    }),
-    helper.accessor("kind", {
-      header: "Access",
-      cell: ({ getValue }) => (
-        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-          {getValue() === "account" ? (
-            <UserRound className="size-3.5" />
-          ) : (
-            <KeyRound className="size-3.5" />
-          )}
-          {getValue() === "account" ? "Your account" : "API key"}
-        </span>
-      ),
+      header: "Credential",
+      cell: ({ row }) => {
+        const inherited = repo !== undefined && row.original.repoId === null;
+        return (
+          <div className="flex flex-col gap-0.5">
+            <div className="flex items-center gap-2">
+              <span className="font-medium">{row.original.label}</span>
+              {row.original.isDefault ? (
+                <Badge variant="outline" className="border-transparent bg-brand-soft text-xs">
+                  Default
+                </Badge>
+              ) : null}
+              {inherited ? (
+                <Badge variant="outline" className="text-[11px] text-muted-foreground">
+                  Inherited from org
+                </Badge>
+              ) : null}
+            </div>
+            <span className="text-xs text-muted-foreground">
+              {PROVIDER_LABELS[row.original.provider]} ·{" "}
+              {row.original.kind === "account" ? "Connected account" : "API key"}
+            </span>
+          </div>
+        );
+      },
     }),
     helper.accessor("reviewModel", {
-      header: "Models",
-      cell: ({ row }) => (
-        <span className="font-mono text-xs">
-          {row.original.reviewModel}
-          {row.original.fastModel === null ? "" : ` · ${row.original.fastModel}`}
-        </span>
+      header: "Review model",
+      cell: ({ getValue }) => <span className="font-mono text-xs">{getValue()}</span>,
+    }),
+    helper.accessor((credential) => credential.fastModel ?? "", {
+      id: "fastModel",
+      header: "Fast model",
+      cell: ({ getValue }) => (
+        <span className="font-mono text-xs text-muted-foreground">{getValue() || "—"}</span>
       ),
     }),
     helper.accessor("createdAt", {
@@ -461,112 +669,179 @@ const credentialColumns = (isAdmin: boolean) =>
     helper.display({
       id: "actions",
       header: "",
-      cell: ({ row }) => (
-        <div className="flex justify-end">
-          <CredentialActions credential={row.original} isAdmin={isAdmin} />
-        </div>
-      ),
+      cell: ({ row }) => {
+        const inherited = repo !== undefined && row.original.repoId === null;
+        return (
+          <div className="flex justify-end">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label="Credential actions"
+                  disabled={!isAdmin || inherited}
+                >
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  disabled={row.original.isDefault}
+                  onSelect={() => onMakeDefault(row.original.id)}
+                >
+                  <Star />
+                  Set as default
+                </DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onSelect={() => onRemove(row.original)}>
+                  <Trash2 />
+                  Remove
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        );
+      },
     }),
   ]);
 
-function AccountRow({
-  icon,
-  name,
-  detail,
-  connected,
-  onConnect,
-}: {
-  readonly icon: ReactNode;
-  readonly name: string;
-  readonly detail: string;
-  readonly connected: boolean;
-  readonly onConnect: () => void;
-}) {
-  return (
-    <div className="flex items-center gap-3 rounded-lg border p-3">
-      <div className="flex size-9 items-center justify-center rounded-md bg-muted">{icon}</div>
-      <div className="flex-1">
-        <p className="text-sm font-medium">{name}</p>
-        <p className="text-xs text-muted-foreground">{detail}</p>
-      </div>
-      {connected ? (
-        <Badge variant="outline" className="border-transparent bg-success/15 text-success">
-          Connected
-        </Badge>
-      ) : (
-        <Button size="sm" variant="outline" onClick={onConnect}>
-          Connect
-        </Button>
-      )}
-    </div>
-  );
-}
-
 function ModelsPage() {
   const { installationId } = Route.useParams();
-  const { queries, isAdmin, me, authClient } = Route.useRouteContext();
-  const { data } = useSuspenseQuery(queries.credentials(installationId));
+  const { repo } = Route.useSearch();
+  const { queries, api, me, isAdmin } = Route.useRouteContext();
+  const invalidate = useInvalidateModels();
+  const { data: credentials } = useSuspenseQuery(queries.credentials(installationId, repo));
+  const { data: scoped } = useSuspenseQuery(queries.settings(installationId, repo));
+  const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
+  const activeRepo = repositories.find((candidate) => candidate.id === repo);
+  const repoName = activeRepo === undefined ? undefined : `${activeRepo.owner}/${activeRepo.name}`;
+
   const [dialog, setDialog] = useState<Dialogs>(null);
-  const columns = useMemo(() => credentialColumns(isAdmin), [isAdmin]);
-  const linked = useMemo(() => new Set(me.linkedAccounts.map((account) => account.provider)), [me]);
-  const connect = (provider: SocialProvider) =>
-    void linkAccount(authClient, provider, window.location.pathname);
+  const [removing, setRemoving] = useState<CredentialView | null>(null);
+  const linked = useMemo(
+    () => new Set(me.linkedAccounts.map((account) => account.provider)),
+    [me.linkedAccounts],
+  );
+
+  const makeDefault = useMutation({
+    mutationFn: (credentialId: string) => api.setDefaultCredential(installationId, credentialId),
+    onSuccess: async () => {
+      await invalidate();
+      toast.success("Default model updated");
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const remove = useMutation({
+    mutationFn: (credentialId: string) => api.removeCredential(installationId, credentialId),
+    onSuccess: async () => {
+      await invalidate();
+      toast.success("Credential removed");
+      setRemoving(null);
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const columns = useMemo(
+    () => credentialColumns(isAdmin, repo, (id) => makeDefault.mutate(id), setRemoving),
+    [isAdmin, makeDefault, repo],
+  );
 
   return (
     <Page>
       <PageHeader
         title="Models"
-        description="Bring your own API key, or let cucabot use your GitHub or Google account. Only official provider APIs are used."
+        description={
+          repoName === undefined
+            ? "Organization-wide model credentials (BYOK API keys or your GitHub / Google account)."
+            : `Model credentials for ${repoName}. Repository credentials override organization defaults.`
+        }
         actions={
-          <>
+          <div className="flex items-center gap-2">
             <AdminButton isAdmin={isAdmin} variant="outline" onClick={() => setDialog("account")}>
               <UserRound />
-              Use my account
+              Use account
             </AdminButton>
             <AdminButton isAdmin={isAdmin} onClick={() => setDialog("api-key")}>
               <KeyRound />
               Add API key
             </AdminButton>
-          </>
+          </div>
         }
       />
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Connected accounts</CardTitle>
-          <CardDescription>Sign-ins that can power account-based credentials.</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-3 md:grid-cols-2">
-          <AccountRow
-            icon={<GitHubIcon className="size-4" />}
-            name="GitHub"
-            detail="GitHub Models through your GitHub account"
-            connected={linked.has("github")}
-            onConnect={() => connect("github")}
-          />
-          <AccountRow
-            icon={<GoogleIcon className="size-4" />}
-            name="Google"
-            detail="Vertex AI with your Google Cloud project"
-            connected={linked.has("google")}
-            onConnect={() => connect("google")}
-          />
-        </CardContent>
-      </Card>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <ConnectedAccountCard
+          provider="github"
+          title="GitHub Models"
+          description="Use models via your signed-in GitHub account."
+          icon={<GitHubIcon className="size-5" />}
+          connected={linked.has("github")}
+        />
+        <ConnectedAccountCard
+          provider="google"
+          title="Google Vertex AI"
+          description="Use Gemini models through your Google Cloud project."
+          icon={<GoogleIcon className="size-5" />}
+          connected={linked.has("google")}
+        />
+      </div>
+
       <DataTable
-        data={data}
+        data={credentials}
         columns={columns}
+        searchPlaceholder="Search credentials"
         empty={
           <EmptyState
             icon={Cpu}
-            title="No model configured"
-            description="Add an API key or use your account. Until then, reviews use the server's fallback model (if any)."
+            title="No models configured yet"
+            description="Add an API key (Gemini, OpenAI, Anthropic, OpenRouter, Ollama) or connect your GitHub / Google account."
           />
         }
       />
-      {dialog === "api-key" ? <ApiKeyDialog onClose={() => setDialog(null)} /> : null}
-      {dialog === "account" ? (
-        <AccountDialog linked={linked} onClose={() => setDialog(null)} />
+
+      <ModelOverridesCard
+        key={`${repo ?? "all"}-${JSON.stringify(scoped.effective.defaults ?? {})}`}
+        installationId={installationId}
+        repoId={activeRepo?.id}
+        repoName={repoName}
+        scoped={scoped}
+        credentials={credentials}
+        isAdmin={isAdmin}
+      />
+
+      {dialog === "api-key" ? (
+        <ApiKeyDialog repoId={activeRepo?.id} repoName={repoName} onClose={() => setDialog(null)} />
       ) : null}
+      {dialog === "account" ? (
+        <AccountDialog
+          repoId={activeRepo?.id}
+          repoName={repoName}
+          linked={linked}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      <AlertDialog
+        open={removing !== null}
+        onOpenChange={(open) => (open ? undefined : setRemoving(null))}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove {removing?.label}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The stored key or account binding will be deleted immediately.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={remove.isPending}
+              onClick={() => (removing === null ? undefined : remove.mutate(removing.id))}
+            >
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Page>
   );
 }

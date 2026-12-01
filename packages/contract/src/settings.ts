@@ -13,12 +13,26 @@ export const JiraSettings = Schema.Struct({
 });
 export type JiraSettings = typeof JiraSettings.Type;
 
-/** Organisation-level settings stored on the installation row. */
+export const ClickUpSettings = Schema.Struct({
+  workspaceId: Schema.optionalKey(Schema.String),
+  listId: Schema.optionalKey(Schema.String),
+  customTaskIds: Schema.optionalKey(Schema.Boolean),
+});
+export type ClickUpSettings = typeof ClickUpSettings.Type;
+
+export const NotionSettings = Schema.Struct({
+  databaseId: Schema.String,
+});
+export type NotionSettings = typeof NotionSettings.Type;
+
+/** Organisation-level (or per-repository override) settings. */
 export const InstallationSettings = Schema.Struct({
-  /** Repo config layer applied to every repository before `.cucabot.json`. */
+  /** Repo config layer applied before `.cucabot.json`. */
   defaults: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   sharedRules: Schema.optionalKey(SharedRulesSource),
   jira: Schema.optionalKey(JiraSettings),
+  clickup: Schema.optionalKey(ClickUpSettings),
+  notion: Schema.optionalKey(NotionSettings),
   digestChannel: Schema.optionalKey(Schema.String),
 });
 export type InstallationSettings = typeof InstallationSettings.Type;
@@ -26,5 +40,10 @@ export type InstallationSettings = typeof InstallationSettings.Type;
 export const decodeSettings = (raw: unknown): InstallationSettings =>
   Option.getOrElse(Schema.decodeUnknownOption(InstallationSettings)(raw), () => ({}));
 
-export const SecretName = Schema.Literals(["jira_token", "slack_webhook_url"]);
+export const SecretName = Schema.Literals([
+  "jira_token",
+  "slack_webhook_url",
+  "clickup_token",
+  "notion_token",
+]);
 export type SecretName = typeof SecretName.Type;

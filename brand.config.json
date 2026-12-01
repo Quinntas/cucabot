@@ -1,0 +1,15 @@
+{
+  "name": "cucabot",
+  "displayName": "cucabot",
+  "cliCommand": "cucabot",
+  "cliPackageName": "@cucabot/cli",
+  "githubRepo": "Quinntas/cucabot",
+  "installSource": "github",
+  "envPrefix": "CUCABOT",
+  "tokenPrefix": "cuca_",
+  "configDirName": "cucabot",
+  "repoConfigFile": ".cucabot.json",
+  "commentMarker": "cucabot",
+  "botAlias": "cucabot",
+  "tagline": "Self-hosted AI code review that knows your codebase."
+}

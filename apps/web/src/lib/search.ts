@@ -8,25 +8,47 @@ export const DAY_RANGES = [7, 14, 30, 90] as const;
 export const DayRange = Schema.Literals(DAY_RANGES);
 export type DayRange = typeof DayRange.Type;
 
+/** Global `?repo=` scope shared by every page inside an installation (omitted = All repositories). */
+export const ScopeSearch = Schema.toStandardSchemaV1(
+  Schema.Struct({ repo: Schema.optionalKey(Schema.Number) }),
+);
+
 /** `?days=` on analytics pages (Optibot-style global period filter). */
 export const OverviewSearch = Schema.toStandardSchemaV1(
-  Schema.Struct({ days: withDefault(DayRange, 30) }),
+  Schema.Struct({
+    days: withDefault(DayRange, 30),
+    repo: Schema.optionalKey(Schema.Number),
+  }),
 );
 
 export const ActivitySearch = Schema.toStandardSchemaV1(
-  Schema.Struct({ kind: Schema.optionalKey(AgentRunKind) }),
+  Schema.Struct({
+    kind: Schema.optionalKey(AgentRunKind),
+    repo: Schema.optionalKey(Schema.Number),
+  }),
 );
 
 export const MemoryTab = Schema.Literals(["active", "norms", "archived"]);
 export type MemoryTab = typeof MemoryTab.Type;
 
 export const MemorySearch = Schema.toStandardSchemaV1(
-  Schema.Struct({ tab: withDefault(MemoryTab, "active") }),
+  Schema.Struct({
+    tab: withDefault(MemoryTab, "active"),
+    repo: Schema.optionalKey(Schema.Number),
+  }),
 );
 
 export const LoginSearch = Schema.toStandardSchemaV1(
   Schema.Struct({
     redirect: Schema.optionalKey(Schema.String),
     error: Schema.optionalKey(Schema.String),
+  }),
+);
+
+export const CliAuthSearch = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    port: Schema.optionalKey(Schema.Number),
+    state: Schema.optionalKey(Schema.String),
+    host: Schema.optionalKey(Schema.String),
   }),
 );

@@ -3,9 +3,12 @@
   "include": [
     "apps/server/src/**/*.ts",
     "apps/server/test/**/*.ts",
+    "apps/cli/src/**/*.ts",
     "packages/*/src/**/*.ts",
     "packages/*/test/**/*.ts",
-    "packages/*/*.config.ts"
+    "packages/*/*.config.ts",
+    "scripts/**/*.ts",
+    "skills/*/scripts/**/*.ts"
   ],
   "exclude": ["packages/ui/**", "packages/client/**"]
 }

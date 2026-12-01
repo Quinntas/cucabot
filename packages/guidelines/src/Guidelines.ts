@@ -1,8 +1,8 @@
 import type { RepoConfig } from "@cucabot/config";
-import { matchesAnyGlob } from "@cucabot/core";
-import { Db, dbError, type DbError, sharedRules } from "@cucabot/db";
+import { matchesAnyGlob, NotFoundError } from "@cucabot/core";
+import { Db, dbError, type DbError, repoGuidelines, sharedRules } from "@cucabot/db";
 import type { GitHubClient, GitHubError, RepoCoordinates } from "@cucabot/github";
-import { and, eq, notInArray } from "drizzle-orm";
+import { and, desc, eq, isNull, notInArray, or } from "drizzle-orm";
 import { Context, Effect, Layer, Option } from "effect";
 import {
   type AppliedGuideline,
@@ -10,9 +10,11 @@ import {
   type InstructionFile,
   isRuleFile,
   renderGuidelines,
+  type RepoGuideline,
   ruleTitle,
   selectInstructionFiles,
   selectPatternRules,
+  selectRepoGuidelines,
   selectSharedRules,
   type SharedRule,
 } from "./select.ts";
@@ -29,6 +31,7 @@ export interface LoadInput {
   /** Rules are read from the base branch so a PR cannot change its own rules. */
   readonly baseRef: string;
   readonly installationId: number;
+  readonly repoId?: number;
   readonly config: RepoConfig;
   readonly changedPaths: ReadonlyArray<string>;
   readonly diffText: string;
@@ -47,11 +50,37 @@ export interface SyncResult {
   readonly skipped: ReadonlyArray<string>;
 }
 
+export interface CreateGuidelineArgs {
+  readonly installationId: number;
+  readonly repoId?: number | null;
+  readonly title: string;
+  readonly pathGlob?: string | null;
+  readonly content: string;
+  readonly enabled?: boolean;
+}
+
+export interface UpdateGuidelineArgs {
+  readonly title?: string;
+  readonly pathGlob?: string | null;
+  readonly content?: string;
+  readonly enabled?: boolean;
+}
+
 const MAX_INSTRUCTION_FILES = 20;
 const MAX_RULE_FILES = 50;
 const MAX_FILE_BYTES = 50_000;
 
 export const emptyBundle: GuidelineBundle = { applied: [], text: "", footer: [] };
+
+const toRepoGuideline = (row: typeof repoGuidelines.$inferSelect): RepoGuideline => ({
+  id: row.id,
+  repoId: row.repoId,
+  title: row.title,
+  pathGlob: row.pathGlob,
+  content: row.content,
+  enabled: row.enabled,
+  updatedAt: row.updatedAt,
+});
 
 /** Configured + auto-detected instruction files, read from the base branch. */
 const instructionFiles = (input: LoadInput) =>
@@ -97,6 +126,27 @@ export class Guidelines extends Context.Service<
       mode: SharedRule["mode"],
     ): Effect.Effect<void, DbError>;
     disableSharedRules(installationId: number): Effect.Effect<void, DbError>;
+    listRepoGuidelines(
+      installationId: number,
+      repoId?: number,
+    ): Effect.Effect<ReadonlyArray<RepoGuideline>, DbError>;
+    createRepoGuideline(input: CreateGuidelineArgs): Effect.Effect<string, DbError>;
+    updateRepoGuideline(
+      installationId: number,
+      id: string,
+      patch: UpdateGuidelineArgs,
+    ): Effect.Effect<void, DbError>;
+    deleteRepoGuideline(installationId: number, id: string): Effect.Effect<void, DbError>;
+    copyRepoGuideline(
+      installationId: number,
+      id: string,
+      targetRepoId: number | null,
+    ): Effect.Effect<string, DbError | NotFoundError>;
+    copyAllRepoGuidelines(
+      installationId: number,
+      sourceRepoId: number | null,
+      targetRepoId: number | null,
+    ): Effect.Effect<number, DbError>;
   }
 >()("@cucabot/guidelines/Guidelines") {
   static readonly layer = Layer.effect(
@@ -116,11 +166,148 @@ export class Guidelines extends Context.Service<
           .where(eq(sharedRules.installationId, installationId))
           .pipe(Effect.mapError(dbError));
 
+      const listRepoGuidelines = (installationId: number, repoId?: number) =>
+        db
+          .select()
+          .from(repoGuidelines)
+          .where(
+            repoId === undefined
+              ? eq(repoGuidelines.installationId, installationId)
+              : and(
+                  eq(repoGuidelines.installationId, installationId),
+                  or(eq(repoGuidelines.repoId, repoId), isNull(repoGuidelines.repoId)),
+                ),
+          )
+          .orderBy(desc(repoGuidelines.updatedAt))
+          .pipe(
+            Effect.map((rows) => rows.map(toRepoGuideline)),
+            Effect.mapError(dbError),
+          );
+
+      const createRepoGuideline = (input: CreateGuidelineArgs) =>
+        db
+          .insert(repoGuidelines)
+          .values({
+            installationId: input.installationId,
+            repoId: input.repoId ?? null,
+            title: input.title,
+            pathGlob:
+              input.pathGlob === undefined ||
+              input.pathGlob === null ||
+              input.pathGlob.trim() === ""
+                ? null
+                : input.pathGlob.trim(),
+            content: input.content,
+            enabled: input.enabled ?? true,
+          })
+          .returning({ id: repoGuidelines.id })
+          .pipe(
+            Effect.map((rows) => rows[0]?.id ?? ""),
+            Effect.mapError(dbError),
+          );
+
+      const updateRepoGuideline = (
+        installationId: number,
+        id: string,
+        patch: UpdateGuidelineArgs,
+      ) =>
+        db
+          .update(repoGuidelines)
+          .set({
+            ...(patch.title === undefined ? {} : { title: patch.title }),
+            ...(patch.pathGlob === undefined
+              ? {}
+              : {
+                  pathGlob:
+                    patch.pathGlob === null || patch.pathGlob.trim() === ""
+                      ? null
+                      : patch.pathGlob.trim(),
+                }),
+            ...(patch.content === undefined ? {} : { content: patch.content }),
+            ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
+          })
+          .where(and(eq(repoGuidelines.installationId, installationId), eq(repoGuidelines.id, id)))
+          .pipe(Effect.asVoid, Effect.mapError(dbError));
+
+      const deleteRepoGuideline = (installationId: number, id: string) =>
+        db
+          .delete(repoGuidelines)
+          .where(and(eq(repoGuidelines.installationId, installationId), eq(repoGuidelines.id, id)))
+          .pipe(Effect.asVoid, Effect.mapError(dbError));
+
+      const copyRepoGuideline = (installationId: number, id: string, targetRepoId: number | null) =>
+        Effect.gen(function* () {
+          const [source] = yield* db
+            .select()
+            .from(repoGuidelines)
+            .where(
+              and(eq(repoGuidelines.installationId, installationId), eq(repoGuidelines.id, id)),
+            )
+            .limit(1)
+            .pipe(Effect.mapError(dbError));
+          if (source === undefined) {
+            return yield* new NotFoundError({ entity: "guideline", id });
+          }
+          return yield* createRepoGuideline({
+            installationId,
+            repoId: targetRepoId,
+            title: source.title,
+            pathGlob: source.pathGlob,
+            content: source.content,
+            enabled: source.enabled,
+          });
+        });
+
+      const copyAllRepoGuidelines = (
+        installationId: number,
+        sourceRepoId: number | null,
+        targetRepoId: number | null,
+      ) =>
+        Effect.gen(function* () {
+          if (sourceRepoId === targetRepoId) {
+            return 0;
+          }
+          const rows = yield* db
+            .select()
+            .from(repoGuidelines)
+            .where(
+              sourceRepoId === null
+                ? and(
+                    eq(repoGuidelines.installationId, installationId),
+                    isNull(repoGuidelines.repoId),
+                  )
+                : and(
+                    eq(repoGuidelines.installationId, installationId),
+                    eq(repoGuidelines.repoId, sourceRepoId),
+                  ),
+            )
+            .pipe(Effect.mapError(dbError));
+          if (rows.length === 0) {
+            return 0;
+          }
+          yield* db
+            .insert(repoGuidelines)
+            .values(
+              rows.map((row) => ({
+                installationId,
+                repoId: targetRepoId,
+                title: row.title,
+                pathGlob: row.pathGlob,
+                content: row.content,
+                enabled: row.enabled,
+              })),
+            )
+            .pipe(Effect.mapError(dbError));
+          return rows.length;
+        });
+
       const load = Effect.fn("Guidelines.load")(function* (input: LoadInput) {
         const files = yield* instructionFiles(input);
         const shared = yield* listSharedRules(input.installationId);
+        const custom = yield* listRepoGuidelines(input.installationId, input.repoId);
         const applied = [
           ...selectSharedRules(shared, input.changedPaths, input.diffText),
+          ...selectRepoGuidelines(input.changedPaths, custom),
           ...selectInstructionFiles(input.changedPaths, files),
           ...selectPatternRules(input.changedPaths, input.config.guidelines.patterns),
         ];
@@ -211,6 +398,12 @@ export class Guidelines extends Context.Service<
         listSharedRules,
         setSharedRuleMode,
         disableSharedRules,
+        listRepoGuidelines,
+        createRepoGuideline,
+        updateRepoGuideline,
+        deleteRepoGuideline,
+        copyRepoGuideline,
+        copyAllRepoGuidelines,
       });
     }),
   );

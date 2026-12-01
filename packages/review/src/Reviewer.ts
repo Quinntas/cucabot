@@ -1,5 +1,6 @@
 import { buildReviewContext, CodeGraph, emptyContext, renderContext } from "@cucabot/code-graph";
 import type { RepoConfig, ReviewSettings } from "@cucabot/config";
+import { BRAND } from "@cucabot/contract";
 import type { DbError } from "@cucabot/db";
 import {
   type ChangedFile,
@@ -9,7 +10,15 @@ import {
   type RepoCoordinates,
   toChangedFile,
 } from "@cucabot/github";
-import { emptyBundle, Guidelines } from "@cucabot/guidelines";
+import {
+  emptyBundle,
+  Guidelines,
+  guidelineFooter,
+  renderGuidelines,
+  selectPatternRules,
+  selectRepoGuidelines,
+  selectSharedRules,
+} from "@cucabot/guidelines";
 import type { Llm, LlmError } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import { scanSecrets } from "@cucabot/security";
@@ -39,6 +48,32 @@ export interface ReviewRequest {
   readonly extraSections?: ReadonlyArray<string>;
 }
 
+export interface LocalReviewRequest {
+  readonly installationId: number;
+  readonly repoId?: number;
+  readonly files: ReadonlyArray<ChangedFile>;
+  readonly fileContents: ReadonlyMap<string, string>;
+  readonly title: string;
+  readonly description: string;
+  readonly config: RepoConfig;
+  readonly llm: Llm;
+}
+
+export interface LocalReviewOutcome {
+  readonly verdict: Verdict;
+  readonly reviewedFiles: number;
+  readonly findings: ReadonlyArray<PreparedFinding>;
+  readonly secrets: ReadonlyArray<{
+    readonly path: string;
+    readonly line: number;
+    readonly title: string;
+    readonly preview: string;
+  }>;
+  readonly guidelinesApplied: ReadonlyArray<string>;
+  readonly model: string;
+  readonly durationMillis: number;
+}
+
 export type ReviewOutcome =
   | { readonly _tag: "Skipped"; readonly reason: string }
   | {
@@ -52,7 +87,7 @@ export type ReviewOutcome =
 const BATCH_TOKENS = 24_000;
 const PASS_CONCURRENCY = 3;
 const MAX_REACTION_CHECKS = 30;
-const FINDING_MARKER = /<!-- cucabot:finding:([a-f0-9]+) -->/;
+const FINDING_MARKER = new RegExp(`<!-- ${BRAND.commentMarker}:finding:([a-f0-9]+) -->`);
 
 /** Pure: reasons an automatic review should not run. */
 export const exclusionReason = (
@@ -139,14 +174,15 @@ const scopeFor = (
 
 /** Runs every review pass over every batch; tolerates partial failures. */
 const runPasses = (
-  request: ReviewRequest,
+  llm: Llm,
+  sensitivity: ReviewSettings["sensitivity"],
   files: ReadonlyArray<ChangedFile>,
   shared: SharedPrompt,
 ) =>
   Effect.gen(function* () {
     const tasks = batchFiles(files, BATCH_TOKENS).flatMap((batch) =>
-      reviewPasses(request.config.reviews.sensitivity).map((pass) =>
-        request.llm
+      reviewPasses(sensitivity).map((pass) =>
+        llm
           .generateObject({
             name: `review_${pass.id}`,
             schema: ReviewPassResult,
@@ -227,7 +263,7 @@ const publishCheck = (
 ) =>
   request.client
     .createCheckRun(request.coordinates, {
-      name: "cucabot",
+      name: BRAND.displayName,
       headSha: pull.head.sha,
       status: "completed",
       conclusion: verdict === "ready_to_merge" ? "success" : "neutral",
@@ -260,6 +296,10 @@ export class Reviewer extends Context.Service<
   Reviewer,
   {
     review(request: ReviewRequest): Effect.Effect<ReviewOutcome, DbError | GitHubError | LlmError>;
+    /** Reviews a local diff supplied by the CLI without posting to GitHub. */
+    reviewLocalDiff(
+      request: LocalReviewRequest,
+    ): Effect.Effect<LocalReviewOutcome, DbError | LlmError>;
     /** Changed files of a PR, for agents that need the diff (summary, compliance, Q&A). */
     changedFiles(
       client: GitHubClient,
@@ -339,6 +379,7 @@ export class Reviewer extends Context.Service<
                 coordinates: request.coordinates,
                 baseRef: pull.base.ref,
                 installationId: request.installationId,
+                repoId: request.repoId,
                 config: request.config,
                 changedPaths,
                 diffText,
@@ -358,7 +399,7 @@ export class Reviewer extends Context.Service<
           { concurrency: "unbounded" },
         );
 
-        const raw = yield* runPasses(request, files, {
+        const raw = yield* runPasses(request.llm, request.config.reviews.sensitivity, files, {
           title: pull.title,
           description: pull.body ?? "",
           context,
@@ -379,6 +420,14 @@ export class Reviewer extends Context.Service<
         });
         const secrets = request.config.agents.securityScan ? scanSecrets(files) : [];
         const verdict = secrets.length > 0 ? "needs_changes" : decideVerdict(prepared);
+        const raisedNow = new Set(prepared.map((finding) => finding.fingerprint));
+        const fixed = previous.filter(
+          (finding) =>
+            finding.status === "open" &&
+            scope.success.touchedSinceLastReview.has(finding.path) &&
+            !raisedNow.has(finding.fingerprint),
+        );
+        const completedAt = yield* Clock.currentTimeMillis;
         const body = renderReviewBody({
           verdict,
           findings: prepared,
@@ -388,19 +437,15 @@ export class Reviewer extends Context.Service<
           guidelineFooter: bundle.footer,
           extraSections: request.extraSections ?? [],
           model: request.llm.model,
+          headSha: pull.head.sha,
+          durationMillis: completedAt - startedAt,
+          resolvedTitles: fixed.map((finding) => finding.title),
         });
 
         const saved = yield* postReview(request, pull, body, prepared, verdict);
         const fresh = saved.filter(({ finding }) => finding.placement !== "suppressed");
         yield* store.saveFindings(key, pull.head.sha, fresh);
 
-        const raisedNow = new Set(prepared.map((finding) => finding.fingerprint));
-        const fixed = previous.filter(
-          (finding) =>
-            finding.status === "open" &&
-            scope.success.touchedSinceLastReview.has(finding.path) &&
-            !raisedNow.has(finding.fingerprint),
-        );
         yield* store.setStatus(
           fixed.map((finding) => finding.id),
           "fixed",
@@ -433,7 +478,86 @@ export class Reviewer extends Context.Service<
         } satisfies ReviewOutcome;
       });
 
-      return Reviewer.of({ review, changedFiles: pullChangedFiles, contextFor });
+      const reviewLocalDiff = Effect.fn("Reviewer.reviewLocalDiff")(function* (
+        request: LocalReviewRequest,
+      ) {
+        const startedAt = yield* Clock.currentTimeMillis;
+        const files = reviewableFiles(request.files, request.config.reviews);
+        if (files.length === 0) {
+          const finishedAt = yield* Clock.currentTimeMillis;
+          return {
+            verdict: "ready_to_merge",
+            reviewedFiles: 0,
+            findings: [],
+            secrets: [],
+            guidelinesApplied: [],
+            model: request.llm.model,
+            durationMillis: finishedAt - startedAt,
+          } satisfies LocalReviewOutcome;
+        }
+        const changedPaths = files.map((file) => file.path);
+        const diffText = addedText(files);
+        const readFile = (path: string) =>
+          Effect.succeed(Option.fromNullishOr(request.fileContents.get(path)));
+        const [shared, custom, learned, context, dismissed] = yield* Effect.all([
+          guidelines.listSharedRules(request.installationId),
+          guidelines.listRepoGuidelines(request.installationId, request.repoId),
+          request.repoId === undefined
+            ? Effect.succeed([])
+            : memories.relevant(request.installationId, request.repoId, changedPaths, diffText, 10),
+          request.repoId === undefined
+            ? Effect.succeed("")
+            : contextFor(request.repoId, files, readFile, request.config).pipe(
+                Effect.catchTag("GitHubError", () => Effect.succeed("")),
+              ),
+          request.repoId === undefined
+            ? Effect.succeed(new Set<string>())
+            : store.dismissedFingerprints(request.repoId),
+        ]);
+        const applied = [
+          ...selectSharedRules(shared, changedPaths, diffText),
+          ...selectRepoGuidelines(changedPaths, custom),
+          ...selectPatternRules(changedPaths, request.config.guidelines.patterns),
+        ];
+        const raw = yield* runPasses(request.llm, request.config.reviews.sensitivity, files, {
+          title: request.title,
+          description: request.description,
+          context,
+          guidelines: renderGuidelines(applied),
+          memories: renderMemories(learned),
+        });
+        const prepared = postProcess({
+          findings: raw,
+          files,
+          settings: request.config.reviews,
+          dismissed,
+          previouslyRaised: new Set(),
+        });
+        const secrets = request.config.agents.securityScan ? scanSecrets(files) : [];
+        const verdict = secrets.length > 0 ? "needs_changes" : decideVerdict(prepared);
+        const finishedAt = yield* Clock.currentTimeMillis;
+        return {
+          verdict,
+          reviewedFiles: files.length,
+          findings: prepared.filter((finding) => finding.placement !== "suppressed"),
+          secrets: secrets.map((secret) => ({
+            path: secret.path,
+            line: secret.line,
+            title: secret.title,
+            preview: secret.preview,
+          })),
+          guidelinesApplied: guidelineFooter(applied),
+          model: request.llm.model,
+          durationMillis: finishedAt - startedAt,
+        } satisfies LocalReviewOutcome;
+      });
+
+      return Reviewer.of({
+        review,
+        reviewLocalDiff,
+        changedFiles: pullChangedFiles,
+        contextFor,
+      });
     }),
   );
 }

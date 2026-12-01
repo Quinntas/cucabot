@@ -1,12 +1,19 @@
 import { Auth } from "@cucabot/auth";
 import {
   AccountCredentialInput,
+  AddMemberInput,
   AgentRunKind,
   ApiKeyCredentialInput,
+  CopyBulkInput,
+  CopyTargetInput,
+  CreateGuidelineInput,
   MemoryPatch,
   ProviderId,
   SecretInput,
+  SetRepositoryEnabledInput,
   SharedRuleModeInput,
+  UpdateGuidelineInput,
+  UpdateMemberRoleInput,
 } from "@cucabot/contract";
 import { InvalidInputError, NotFoundError } from "@cucabot/core";
 import { Credentials } from "@cucabot/credentials";
@@ -27,18 +34,25 @@ const CredentialParams = Schema.Struct({
   credentialId: Schema.String,
 });
 const MemoryParams = Schema.Struct({ id: Schema.NumberFromString, memoryId: Schema.String });
+const GuidelineParams = Schema.Struct({ id: Schema.NumberFromString, guidelineId: Schema.String });
+const MemberParams = Schema.Struct({ id: Schema.NumberFromString, userId: Schema.String });
+const InviteParams = Schema.Struct({ id: Schema.NumberFromString, inviteId: Schema.String });
 const SecretParams = Schema.Struct({ id: Schema.NumberFromString, name: SecretName });
 const RepositoryParams = Schema.Struct({
   id: Schema.NumberFromString,
   repoId: Schema.NumberFromString,
 });
 
-const InsightsQuery = Schema.Struct({ days: Schema.optionalKey(Schema.NumberFromString) });
+const RepoScopeQuery = Schema.Struct({ repoId: Schema.optionalKey(Schema.NumberFromString) });
+const InsightsQuery = Schema.Struct({
+  days: Schema.optionalKey(Schema.NumberFromString),
+  repoId: Schema.optionalKey(Schema.NumberFromString),
+});
 const RunsQuery = Schema.Struct({
   kind: Schema.optionalKey(AgentRunKind),
   limit: Schema.optionalKey(Schema.NumberFromString),
+  repoId: Schema.optionalKey(Schema.NumberFromString),
 });
-const MemoryQuery = Schema.Struct({ repoId: Schema.optionalKey(Schema.NumberFromString) });
 
 const body = <A>(schema: Schema.Codec<A, unknown>) => HttpServerRequest.schemaBodyJson(schema);
 
@@ -58,7 +72,7 @@ export const allowWithinWindow = (
     : { allowed: true, history: [...recent, now] };
 };
 
-/** REST API for the (future) dashboard: installations, credentials, settings, memory, insights. */
+/** REST API for the dashboard: installations, repositories, credentials, settings, guidelines, memory, members, insights. */
 export const ApiRoutes = Layer.effectDiscard(
   Effect.gen(function* () {
     const router = yield* HttpRouter.HttpRouter;
@@ -86,6 +100,21 @@ export const ApiRoutes = Layer.effectDiscard(
         return { session, params };
       });
 
+    const scopedSettingsView = (installationId: number, repoId: number | undefined) =>
+      Effect.gen(function* () {
+        const [settings, effective, secrets] = yield* Effect.all([
+          repoId === undefined ? tenancy.settings(installationId) : tenancy.repoSettings(repoId),
+          tenancy.effectiveSettings(installationId, repoId),
+          tenancy.secretStatus(installationId, repoId),
+        ]);
+        return {
+          settings,
+          effective,
+          configuredSecrets: secrets.configured,
+          inheritedSecrets: secrets.inherited,
+        };
+      });
+
     yield* router.add("GET", "/healthz", respond(Effect.succeed({ status: "ok" })));
 
     yield* router.add(
@@ -94,6 +123,7 @@ export const ApiRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const session = yield* user;
+          yield* tenancy.acceptPendingInvites(session.userId, session.email);
           const accounts = yield* auth.listAccounts(session.userId);
           const memberships = yield* tenancy.memberships(session.userId);
           return {
@@ -114,6 +144,7 @@ export const ApiRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const session = yield* user;
+          yield* tenancy.acceptPendingInvites(session.userId, session.email);
           const account = yield* auth.findAccount(session.userId, "github");
           if (Option.isNone(account)) {
             return yield* new InvalidInputError({ message: "Sign in with GitHub first" });
@@ -177,6 +208,7 @@ export const ApiRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const session = yield* user;
+          yield* tenancy.acceptPendingInvites(session.userId, session.email);
           const memberships = yield* tenancy.memberships(session.userId);
           const rows = yield* Effect.forEach(memberships, (membership) =>
             tenancy.getInstallation(membership.installationId).pipe(
@@ -208,6 +240,45 @@ export const ApiRoutes = Layer.effectDiscard(
         authorize(InstallationParams).pipe(
           Effect.flatMap(({ params }) => tenancy.listRepositories(params.id)),
         ),
+      ),
+    );
+
+    yield* router.add(
+      "PATCH",
+      "/api/installations/:id/repositories/:repoId",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(RepositoryParams, "admin");
+          const input = yield* body(SetRepositoryEnabledInput);
+          const existing = yield* tenancy.getRepository(params.repoId);
+          if (Option.isNone(existing) || existing.value.installationId !== params.id) {
+            return yield* new NotFoundError({ entity: "repository", id: String(params.repoId) });
+          }
+          yield* tenancy.setRepositoryEnabled(params.id, params.repoId, input.enabled);
+          if (input.enabled && existing.value.indexedSha === null) {
+            const client = github.forInstallation(params.id);
+            const sha = yield* client
+              .getBranchSha(
+                { owner: existing.value.owner, repo: existing.value.name },
+                existing.value.defaultBranch,
+              )
+              .pipe(Effect.orElseSucceed(() => undefined));
+            if (sha !== undefined) {
+              yield* queue.enqueue(
+                {
+                  _tag: "IndexRepository",
+                  installationId: params.id,
+                  repoId: params.repoId,
+                  owner: existing.value.owner,
+                  repo: existing.value.name,
+                  sha,
+                },
+                { dedupeKey: `index:${params.repoId}:${sha}` },
+              );
+            }
+          }
+          return { id: params.repoId, enabled: input.enabled };
+        }),
       ),
     );
 
@@ -244,9 +315,11 @@ export const ApiRoutes = Layer.effectDiscard(
       "GET",
       "/api/installations/:id/settings",
       respond(
-        authorize(InstallationParams).pipe(
-          Effect.flatMap(({ params }) => tenancy.settings(params.id)),
-        ),
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams);
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
+          return yield* scopedSettingsView(params.id, query.repoId);
+        }),
       ),
     );
 
@@ -256,12 +329,17 @@ export const ApiRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams, "admin");
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
           const settings = yield* body(InstallationSettings);
-          yield* tenancy.updateSettings(params.id, settings);
-          if (settings.sharedRules !== undefined) {
-            yield* queue.enqueue({ _tag: "SyncSharedRules", installationId: params.id });
+          if (query.repoId === undefined) {
+            yield* tenancy.updateSettings(params.id, settings);
+            if (settings.sharedRules !== undefined) {
+              yield* queue.enqueue({ _tag: "SyncSharedRules", installationId: params.id });
+            }
+          } else {
+            yield* tenancy.updateRepoSettings(params.id, query.repoId, settings);
           }
-          return settings;
+          return yield* scopedSettingsView(params.id, query.repoId);
         }),
       ),
     );
@@ -272,8 +350,9 @@ export const ApiRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const { params } = yield* authorize(SecretParams, "admin");
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
           const { value } = yield* body(SecretInput);
-          yield* tenancy.putSecret(params.id, params.name, Redacted.make(value));
+          yield* tenancy.putSecret(params.id, params.name, Redacted.make(value), query.repoId);
           return { saved: params.name };
         }),
       ),
@@ -283,10 +362,12 @@ export const ApiRoutes = Layer.effectDiscard(
       "DELETE",
       "/api/installations/:id/secrets/:name",
       respond(
-        authorize(SecretParams, "admin").pipe(
-          Effect.flatMap(({ params }) => tenancy.deleteSecret(params.id, params.name)),
-          Effect.as({ deleted: true }),
-        ),
+        Effect.gen(function* () {
+          const { params } = yield* authorize(SecretParams, "admin");
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
+          yield* tenancy.deleteSecret(params.id, params.name, query.repoId);
+          return { deleted: true };
+        }),
       ),
     );
 
@@ -294,9 +375,11 @@ export const ApiRoutes = Layer.effectDiscard(
       "GET",
       "/api/installations/:id/credentials",
       respond(
-        authorize(InstallationParams).pipe(
-          Effect.flatMap(({ params }) => credentials.list(params.id)),
-        ),
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams);
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
+          return yield* credentials.list(params.id, query.repoId);
+        }),
       ),
     );
 
@@ -312,6 +395,7 @@ export const ApiRoutes = Layer.effectDiscard(
             provider: input.provider,
             label: input.label,
             reviewModel: input.reviewModel,
+            ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
             ...(input.apiKey === undefined ? {} : { apiKey: Redacted.make(input.apiKey) }),
             ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
             ...(input.fastModel === undefined ? {} : { fastModel: input.fastModel }),
@@ -336,6 +420,7 @@ export const ApiRoutes = Layer.effectDiscard(
             userId: session.userId,
             label: input.label,
             reviewModel: input.reviewModel,
+            ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
             ...(input.options === undefined ? {} : { options: input.options }),
             ...(input.fastModel === undefined ? {} : { fastModel: input.fastModel }),
             ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
@@ -380,7 +465,7 @@ export const ApiRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams);
-          const query = yield* HttpServerRequest.schemaSearchParams(MemoryQuery);
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
           return yield* memories.list(params.id, query.repoId);
         }),
       ),
@@ -395,6 +480,127 @@ export const ApiRoutes = Layer.effectDiscard(
           const patch = yield* body(MemoryPatch);
           yield* memories.update(params.id, params.memoryId, patch);
           return { updated: true };
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/memories/:memoryId/copy",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(MemoryParams, "admin");
+          const input = yield* body(CopyTargetInput);
+          const id = yield* memories.copy(params.id, params.memoryId, input.targetRepoId);
+          return { id };
+        }),
+        201,
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/memories/copy-all",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(CopyBulkInput);
+          const copied = yield* memories.copyAll(params.id, input.sourceRepoId, input.targetRepoId);
+          return { copied };
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "GET",
+      "/api/installations/:id/guidelines",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams);
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
+          return yield* guidelines.listRepoGuidelines(params.id, query.repoId);
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/guidelines",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(CreateGuidelineInput);
+          const id = yield* guidelines.createRepoGuideline({
+            installationId: params.id,
+            title: input.title,
+            content: input.content,
+            ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
+            ...(input.pathGlob === undefined ? {} : { pathGlob: input.pathGlob }),
+            ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
+          });
+          return { id };
+        }),
+        201,
+      ),
+    );
+
+    yield* router.add(
+      "PATCH",
+      "/api/installations/:id/guidelines/:guidelineId",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(GuidelineParams, "admin");
+          const patch = yield* body(UpdateGuidelineInput);
+          yield* guidelines.updateRepoGuideline(params.id, params.guidelineId, patch);
+          return { updated: true };
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "DELETE",
+      "/api/installations/:id/guidelines/:guidelineId",
+      respond(
+        authorize(GuidelineParams, "admin").pipe(
+          Effect.flatMap(({ params }) =>
+            guidelines.deleteRepoGuideline(params.id, params.guidelineId),
+          ),
+          Effect.as({ deleted: true }),
+        ),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/guidelines/:guidelineId/copy",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(GuidelineParams, "admin");
+          const input = yield* body(CopyTargetInput);
+          const id = yield* guidelines.copyRepoGuideline(
+            params.id,
+            params.guidelineId,
+            input.targetRepoId,
+          );
+          return { id };
+        }),
+        201,
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/guidelines/copy-all",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(CopyBulkInput);
+          const copied = yield* guidelines.copyAllRepoGuidelines(
+            params.id,
+            input.sourceRepoId,
+            input.targetRepoId,
+          );
+          return { copied };
         }),
       ),
     );
@@ -464,12 +670,84 @@ export const ApiRoutes = Layer.effectDiscard(
 
     yield* router.add(
       "GET",
+      "/api/installations/:id/members",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams);
+          const [members, invites] = yield* Effect.all([
+            tenancy.listMembers(params.id),
+            tenancy.listInvites(params.id),
+          ]);
+          return { members, invites };
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/members",
+      respond(
+        Effect.gen(function* () {
+          const { params, session } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(AddMemberInput);
+          return yield* tenancy.addOrInviteMember(
+            params.id,
+            input.email,
+            input.role,
+            session.userId,
+          );
+        }),
+        201,
+      ),
+    );
+
+    yield* router.add(
+      "PATCH",
+      "/api/installations/:id/members/:userId",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(MemberParams, "admin");
+          const input = yield* body(UpdateMemberRoleInput);
+          yield* tenancy.updateMemberRole(params.id, params.userId, input.role);
+          return { updated: true };
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "DELETE",
+      "/api/installations/:id/members/:userId",
+      respond(
+        authorize(MemberParams, "admin").pipe(
+          Effect.flatMap(({ params }) => tenancy.removeMember(params.id, params.userId)),
+          Effect.as({ deleted: true }),
+        ),
+      ),
+    );
+
+    yield* router.add(
+      "DELETE",
+      "/api/installations/:id/invites/:inviteId",
+      respond(
+        authorize(InviteParams, "admin").pipe(
+          Effect.flatMap(({ params }) => tenancy.deleteInvite(params.id, params.inviteId)),
+          Effect.as({ deleted: true }),
+        ),
+      ),
+    );
+
+    yield* router.add(
+      "GET",
       "/api/installations/:id/insights",
       respond(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams);
           const query = yield* HttpServerRequest.schemaSearchParams(InsightsQuery);
-          return yield* insights.overview(params.id, Math.min(365, Math.max(1, query.days ?? 30)));
+          return yield* insights.overview(
+            params.id,
+            Math.min(365, Math.max(1, query.days ?? 30)),
+            query.repoId,
+          );
         }),
       ),
     );
@@ -485,6 +763,7 @@ export const ApiRoutes = Layer.effectDiscard(
             params.id,
             query.kind,
             Math.min(200, query.limit ?? 50),
+            query.repoId,
           );
         }),
       ),

@@ -36,6 +36,8 @@ import {
   type LucideIcon,
   Plug,
   Settings2,
+  Terminal,
+  Users,
 } from "lucide-react";
 import { Mark } from "#components/brand";
 import { ThemeSubMenu } from "#components/theme-menu";
@@ -48,36 +50,41 @@ type NavPath =
   | "/$installationId/guidelines"
   | "/$installationId/models"
   | "/$installationId/integrations"
-  | "/$installationId/settings";
+  | "/$installationId/settings"
+  | "/$installationId/members"
+  | "/$installationId/cli";
 
 interface NavItem {
   readonly to: NavPath;
   readonly label: string;
   readonly icon: LucideIcon;
+  readonly scoped?: boolean;
 }
 
 const NAV: ReadonlyArray<{ readonly label: string; readonly items: ReadonlyArray<NavItem> }> = [
   {
     label: "Insights",
     items: [
-      { to: "/$installationId", label: "Overview", icon: LayoutDashboard },
-      { to: "/$installationId/activity", label: "Activity", icon: Activity },
+      { to: "/$installationId", label: "Overview", icon: LayoutDashboard, scoped: true },
+      { to: "/$installationId/activity", label: "Activity", icon: Activity, scoped: true },
     ],
   },
   {
     label: "Configure",
     items: [
       { to: "/$installationId/repositories", label: "Repositories", icon: FolderGit2 },
-      { to: "/$installationId/memory", label: "Memory", icon: Brain },
-      { to: "/$installationId/guidelines", label: "Guidelines", icon: BookText },
-      { to: "/$installationId/models", label: "Models", icon: Cpu },
+      { to: "/$installationId/settings", label: "Settings", icon: Settings2, scoped: true },
+      { to: "/$installationId/models", label: "Models", icon: Cpu, scoped: true },
+      { to: "/$installationId/guidelines", label: "Guidelines", icon: BookText, scoped: true },
+      { to: "/$installationId/memory", label: "Memory", icon: Brain, scoped: true },
     ],
   },
   {
-    label: "Connect",
+    label: "Organization",
     items: [
-      { to: "/$installationId/integrations", label: "Integrations", icon: Plug },
-      { to: "/$installationId/settings", label: "Settings", icon: Settings2 },
+      { to: "/$installationId/integrations", label: "Integrations", icon: Plug, scoped: true },
+      { to: "/$installationId/members", label: "Members", icon: Users },
+      { to: "/$installationId/cli", label: "CLI & Skill", icon: Terminal },
     ],
   },
 ];
@@ -179,10 +186,12 @@ export function AppSidebar({
   me,
   current,
   installations,
+  repoId,
 }: {
   readonly me: Me;
   readonly current: InstallationSummary;
   readonly installations: ReadonlyArray<InstallationSummary>;
+  readonly repoId: number | undefined;
 }) {
   const matchRoute = useMatchRoute();
   const params = { installationId: current.id };
@@ -210,7 +219,13 @@ export function AppSidebar({
                       tooltip={item.label}
                       isActive={matchRoute({ to: item.to, params }) !== false}
                     >
-                      <Link to={item.to} params={params}>
+                      <Link
+                        to={item.to}
+                        params={params}
+                        search={
+                          item.scoped === true && repoId !== undefined ? { repo: repoId } : {}
+                        }
+                      >
                         <item.icon />
                         <span>{item.label}</span>
                       </Link>

@@ -1,11 +1,14 @@
-import { formatTimestamp, shortSha } from "@cucabot/client";
+import { formatTimestamp, queryKeys, shortSha } from "@cucabot/client";
 import type { RepositoryView } from "@cucabot/contract";
 import { Badge } from "@cucabot/ui/components/badge";
-import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
+import { Button } from "@cucabot/ui/components/button";
+import { Switch } from "@cucabot/ui/components/switch";
+import { Tabs, TabsList, TabsTrigger } from "@cucabot/ui/components/tabs";
+import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { createFileRoute } from "@tanstack/react-router";
-import { FolderGit2, Globe, Lock, Network } from "lucide-react";
-import { useMemo } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { FolderGit2, Globe, Lock, Network, Settings2 } from "lucide-react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
@@ -19,7 +22,43 @@ export const Route = createFileRoute("/_app/$installationId/repositories")({
   component: RepositoriesPage,
 });
 
+type FilterTab = "all" | "enabled" | "disabled";
+
 const helper = createColumnHelper<DataTableFeatures, RepositoryView>();
+
+function EnableSwitch({
+  repository,
+  isAdmin,
+}: {
+  readonly repository: RepositoryView;
+  readonly isAdmin: boolean;
+}) {
+  const { api } = Route.useRouteContext();
+  const queryClient = useQueryClient();
+  const toggle = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api.setRepositoryEnabled(repository.installationId, repository.id, enabled),
+    onSuccess: async (_result, enabled) => {
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.repositories(repository.installationId),
+      });
+      toast.success(
+        enabled
+          ? `Enabled cucabot on ${repository.name}`
+          : `Disabled cucabot on ${repository.name}`,
+      );
+    },
+    onError: (error) => toast.error(error.message),
+  });
+  return (
+    <Switch
+      checked={repository.enabled}
+      disabled={!isAdmin || toggle.isPending}
+      aria-label={`Enable cucabot on ${repository.name}`}
+      onCheckedChange={(checked) => toggle.mutate(checked)}
+    />
+  );
+}
 
 function ReindexButton({
   repository,
@@ -40,7 +79,7 @@ function ReindexButton({
       isAdmin={isAdmin}
       size="sm"
       variant="outline"
-      disabled={reindex.isPending}
+      disabled={!repository.enabled || reindex.isPending}
       onClick={() => reindex.mutate()}
     >
       <Network />
@@ -51,23 +90,37 @@ function ReindexButton({
 
 const repositoryColumns = (isAdmin: boolean) =>
   helper.columns([
+    helper.accessor("enabled", {
+      header: "Enabled",
+      cell: ({ row }) => <EnableSwitch repository={row.original} isAdmin={isAdmin} />,
+    }),
     helper.accessor((repository) => `${repository.owner}/${repository.name}`, {
       id: "name",
       header: "Repository",
       cell: ({ row, getValue }) => (
-        <a
-          href={`https://github.com/${getValue()}`}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-2 font-medium hover:underline"
-        >
-          {row.original.private ? (
-            <Lock className="size-3.5 text-muted-foreground" aria-label="Private" />
-          ) : (
-            <Globe className="size-3.5 text-muted-foreground" aria-label="Public" />
-          )}
-          {getValue()}
-        </a>
+        <div className="flex items-center gap-2">
+          <a
+            href={`https://github.com/${getValue()}`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-2 font-medium hover:underline"
+          >
+            {row.original.private ? (
+              <Lock className="size-3.5 text-muted-foreground" aria-label="Private" />
+            ) : (
+              <Globe className="size-3.5 text-muted-foreground" aria-label="Public" />
+            )}
+            {getValue()}
+          </a>
+          {row.original.enabled ? (
+            <Badge
+              variant="outline"
+              className="border-transparent bg-success/15 text-xs text-success"
+            >
+              Active
+            </Badge>
+          ) : null}
+        </div>
       ),
     }),
     helper.accessor("defaultBranch", {
@@ -96,7 +149,17 @@ const repositoryColumns = (isAdmin: boolean) =>
       id: "actions",
       header: "",
       cell: ({ row }) => (
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          <Button size="sm" variant="ghost" asChild>
+            <Link
+              to="/$installationId/settings"
+              params={{ installationId: row.original.installationId }}
+              search={{ repo: row.original.id }}
+            >
+              <Settings2 />
+              Configure
+            </Link>
+          </Button>
           <ReindexButton repository={row.original} isAdmin={isAdmin} />
         </div>
       ),
@@ -107,23 +170,59 @@ function RepositoriesPage() {
   const { installationId } = Route.useParams();
   const { queries, isAdmin } = Route.useRouteContext();
   const { data } = useSuspenseQuery(queries.repositories(installationId));
+  const [filter, setFilter] = useState<FilterTab>("all");
   const columns = useMemo(() => repositoryColumns(isAdmin), [isAdmin]);
+
+  const enabledCount = useMemo(() => data.filter((repo) => repo.enabled).length, [data]);
+  const rows = useMemo(() => {
+    const sorted = data.toSorted((left, right) => {
+      if (left.enabled !== right.enabled) {
+        return Number(right.enabled) - Number(left.enabled);
+      }
+      return left.name.localeCompare(right.name);
+    });
+    if (filter === "enabled") {
+      return sorted.filter((repo) => repo.enabled);
+    }
+    if (filter === "disabled") {
+      return sorted.filter((repo) => !repo.enabled);
+    }
+    return sorted;
+  }, [data, filter]);
 
   return (
     <Page>
       <PageHeader
         title="Repositories"
-        description="Repositories the GitHub App can access. The code graph re-indexes on every push to the default branch."
+        description="cucabot is opt-in per repository. Turn on the repositories you want reviewed, indexed, and automated."
       />
+      <Tabs
+        value={filter}
+        onValueChange={(value) => {
+          if (value === "all" || value === "enabled" || value === "disabled") {
+            setFilter(value);
+          }
+        }}
+      >
+        <TabsList>
+          <TabsTrigger value="all">All · {data.length}</TabsTrigger>
+          <TabsTrigger value="enabled">Enabled · {enabledCount}</TabsTrigger>
+          <TabsTrigger value="disabled">Disabled · {data.length - enabledCount}</TabsTrigger>
+        </TabsList>
+      </Tabs>
       <DataTable
-        data={data}
+        data={rows}
         columns={columns}
         searchPlaceholder="Search repositories"
         empty={
           <EmptyState
             icon={FolderGit2}
-            title="No repositories yet"
-            description="Install the GitHub App on a repository and it will appear here within a minute."
+            title={filter === "enabled" ? "No repositories enabled yet" : "No repositories yet"}
+            description={
+              filter === "enabled"
+                ? "Toggle any repository on under the All tab to start indexing and reviewing pull requests."
+                : "Install the GitHub App on a repository and click Sync installations."
+            }
           />
         }
       />

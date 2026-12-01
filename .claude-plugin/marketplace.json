@@ -1,0 +1,17 @@
+{
+  "name": "cucabot",
+  "owner": {
+    "name": "Quinntas"
+  },
+  "metadata": {
+    "description": "Official cucabot CLI skill and agent workflows"
+  },
+  "plugins": [
+    {
+      "name": "cucabot",
+      "source": "./",
+      "description": "cucabot CLI skill — Self-hosted AI code review that knows your codebase.",
+      "version": "0.1.0"
+    }
+  ]
+}

@@ -103,6 +103,60 @@ export const toChangedFile = (file: {
   hunks: file.patch === undefined ? [] : parsePatch(file.patch),
 });
 
+const DIFF_HEADER = /^diff --git a\/(.+?) b\/(.+)$/;
+
+/** Pure: parses a standard multi-file unified `git diff` into `ChangedFile[]`. */
+export const parseUnifiedDiff = (raw: string): ReadonlyArray<ChangedFile> => {
+  const normalized = raw.replaceAll("\r\n", "\n");
+  const sections = normalized.split(/(?=^diff --git )/m).filter((chunk) => chunk.trim() !== "");
+  const files: Array<ChangedFile> = [];
+  for (const section of sections) {
+    const lines = section.split("\n");
+    const first = lines[0] ?? "";
+    const header = DIFF_HEADER.exec(first);
+    if (header === null) {
+      continue;
+    }
+    const oldPath = header[1] ?? "";
+    const newPath = header[2] ?? "";
+    const isBinary = lines.some((line) => line.startsWith("Binary files "));
+    const status = lines.some((line) => line.startsWith("new file mode"))
+      ? "added"
+      : lines.some((line) => line.startsWith("deleted file mode"))
+        ? "removed"
+        : lines.some((line) => line.startsWith("rename from "))
+          ? "renamed"
+          : "modified";
+    const firstHunkIndex = lines.findIndex((line) => line.startsWith("@@ "));
+    const patch =
+      isBinary || firstHunkIndex === -1
+        ? undefined
+        : lines
+            .slice(firstHunkIndex)
+            .filter((line, idx, arr) => !(idx === arr.length - 1 && line === ""))
+            .join("\n");
+    const hunks = patch === undefined ? [] : parsePatch(patch);
+    const additions = hunks.reduce(
+      (sum, hunk) => sum + hunk.lines.filter((line) => line.kind === "add").length,
+      0,
+    );
+    const deletions = hunks.reduce(
+      (sum, hunk) => sum + hunk.lines.filter((line) => line.kind === "delete").length,
+      0,
+    );
+    files.push({
+      path: newPath,
+      previousPath: status === "renamed" ? oldPath : undefined,
+      status,
+      additions,
+      deletions,
+      patch,
+      hunks,
+    });
+  }
+  return files;
+};
+
 /** New-side line numbers that GitHub accepts for review comments (added + context). */
 export const commentableLines = (file: ChangedFile): ReadonlySet<number> =>
   new Set(

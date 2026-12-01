@@ -12,6 +12,16 @@
         "typescript": "7.0.2",
       },
     },
+    "apps/cli": {
+      "name": "@cucabot/cli",
+      "version": "0.1.0",
+      "bin": {
+        "cucabot": "./src/main.ts",
+      },
+      "dependencies": {
+        "@cucabot/cli-core": "workspace:*",
+      },
+    },
     "apps/server": {
       "name": "@cucabot/server",
       "version": "0.0.0",
@@ -81,6 +91,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@cucabot/config": "workspace:*",
+        "@cucabot/contract": "workspace:*",
         "@cucabot/db": "workspace:*",
         "better-auth": "catalog:",
         "drizzle-orm": "catalog:",
@@ -106,6 +117,15 @@
         "@cucabot/review": "workspace:*",
         "@cucabot/security": "workspace:*",
         "@cucabot/tenancy": "workspace:*",
+        "effect": "catalog:",
+      },
+    },
+    "packages/cli": {
+      "name": "@cucabot/cli-core",
+      "version": "0.0.0",
+      "dependencies": {
+        "@cucabot/client": "workspace:*",
+        "@cucabot/contract": "workspace:*",
         "effect": "catalog:",
       },
     },
@@ -145,6 +165,7 @@
       "name": "@cucabot/commands",
       "version": "0.0.0",
       "dependencies": {
+        "@cucabot/contract": "workspace:*",
         "effect": "catalog:",
       },
     },
@@ -200,6 +221,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@cucabot/config": "workspace:*",
+        "@cucabot/contract": "workspace:*",
         "effect": "catalog:",
       },
     },
@@ -221,6 +243,8 @@
       "dependencies": {
         "@cucabot/auth": "workspace:*",
         "@cucabot/automations": "workspace:*",
+        "@cucabot/code-graph": "workspace:*",
+        "@cucabot/config": "workspace:*",
         "@cucabot/contract": "workspace:*",
         "@cucabot/core": "workspace:*",
         "@cucabot/credentials": "workspace:*",
@@ -228,7 +252,10 @@
         "@cucabot/guidelines": "workspace:*",
         "@cucabot/insights": "workspace:*",
         "@cucabot/jobs": "workspace:*",
+        "@cucabot/llm": "workspace:*",
         "@cucabot/memory": "workspace:*",
+        "@cucabot/review": "workspace:*",
+        "@cucabot/security": "workspace:*",
         "@cucabot/tenancy": "workspace:*",
         "effect": "catalog:",
       },
@@ -294,6 +321,7 @@
       "dependencies": {
         "@cucabot/code-graph": "workspace:*",
         "@cucabot/config": "workspace:*",
+        "@cucabot/contract": "workspace:*",
         "@cucabot/core": "workspace:*",
         "@cucabot/db": "workspace:*",
         "@cucabot/github": "workspace:*",
@@ -447,6 +475,10 @@
     "@cucabot/auth": ["@cucabot/auth@workspace:packages/auth"],
 
     "@cucabot/automations": ["@cucabot/automations@workspace:packages/automations"],
+
+    "@cucabot/cli": ["@cucabot/cli@workspace:apps/cli"],
+
+    "@cucabot/cli-core": ["@cucabot/cli-core@workspace:packages/cli"],
 
     "@cucabot/client": ["@cucabot/client@workspace:packages/client"],
 

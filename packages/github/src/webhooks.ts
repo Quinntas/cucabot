@@ -80,6 +80,19 @@ export const ReviewCommentEvent = Schema.Struct({
 });
 export type ReviewCommentEvent = typeof ReviewCommentEvent.Type;
 
+export const PullRequestReviewEvent = Schema.Struct({
+  action: Schema.String,
+  review: Schema.Struct({
+    id: Schema.Number,
+    body: Schema.NullOr(Schema.String),
+    user: Schema.NullOr(User),
+  }),
+  pull_request: Schema.Struct({ number: Schema.Int }),
+  repository: Repository,
+  installation: InstallationRef,
+});
+export type PullRequestReviewEvent = typeof PullRequestReviewEvent.Type;
+
 export const ReviewThreadEvent = Schema.Struct({
   action: Schema.String,
   thread: Schema.Struct({
@@ -134,6 +147,7 @@ export type WebhookEvent =
   | { readonly _tag: "PullRequest"; readonly payload: PullRequestEvent }
   | { readonly _tag: "IssueComment"; readonly payload: IssueCommentEvent }
   | { readonly _tag: "ReviewComment"; readonly payload: ReviewCommentEvent }
+  | { readonly _tag: "PullRequestReview"; readonly payload: PullRequestReviewEvent }
   | { readonly _tag: "ReviewThread"; readonly payload: ReviewThreadEvent }
   | { readonly _tag: "WorkflowRun"; readonly payload: WorkflowRunEvent }
   | { readonly _tag: "Push"; readonly payload: PushEvent };
@@ -167,6 +181,8 @@ export const decodeWebhook = (
         return decodeAs("IssueComment", IssueCommentEvent, body);
       case "pull_request_review_comment":
         return decodeAs("ReviewComment", ReviewCommentEvent, body);
+      case "pull_request_review":
+        return decodeAs("PullRequestReview", PullRequestReviewEvent, body);
       case "pull_request_review_thread":
         return decodeAs("ReviewThread", ReviewThreadEvent, body);
       case "workflow_run":

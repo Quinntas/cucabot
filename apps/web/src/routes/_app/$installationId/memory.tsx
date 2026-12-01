@@ -1,5 +1,5 @@
 import { formatPercent, formatTimestamp, queryKeys } from "@cucabot/client";
-import type { MemoryPatch, MemoryView } from "@cucabot/contract";
+import type { MemoryPatch, MemoryView, RepositoryView } from "@cucabot/contract";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
 import {
@@ -30,6 +30,7 @@ import {
   Ban,
   Brain,
   CircleCheck,
+  Copy,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -37,7 +38,9 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { AdminButton } from "#components/admin-button";
 import { MemoryStateBadge } from "#components/badges";
+import { CopyScopeDialog } from "#components/copy-scope-dialog";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { useAppForm } from "#components/form";
 import { Page, PageHeader } from "#components/page";
@@ -46,8 +49,9 @@ import { type MemoryTab, MemorySearch } from "#lib/search";
 
 export const Route = createFileRoute("/_app/$installationId/memory")({
   validateSearch: MemorySearch,
-  loader: ({ context, params }) =>
-    context.queryClient.ensureQueryData(context.queries.memories(params.installationId)),
+  loaderDeps: ({ search }) => ({ repo: search.repo }),
+  loader: ({ context, params, deps }) =>
+    context.queryClient.ensureQueryData(context.queries.memories(params.installationId, deps.repo)),
   head: () => ({ meta: [{ title: "Memory · cucabot" }] }),
   component: MemoryPage,
 });
@@ -71,7 +75,7 @@ function useUpdateMemory() {
     mutationFn: ({ id, patch }: { readonly id: string; readonly patch: MemoryPatch }) =>
       api.updateMemory(installationId, id, patch),
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: queryKeys.memories(installationId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.memoriesAll(installationId) }),
     onError: (error) => toast.error(error.message),
   });
 }
@@ -136,10 +140,12 @@ function MemoryActions({
   memory,
   isAdmin,
   onEdit,
+  onCopy,
 }: {
   readonly memory: MemoryView;
   readonly isAdmin: boolean;
   readonly onEdit: (memory: MemoryView) => void;
+  readonly onCopy: (memory: MemoryView) => void;
 }) {
   const update = useUpdateMemory();
   const patch = (value: MemoryPatch) => update.mutate({ id: memory.id, patch: value });
@@ -154,6 +160,10 @@ function MemoryActions({
         <DropdownMenuItem onSelect={() => onEdit(memory)}>
           <Pencil />
           Edit
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onCopy(memory)}>
+          <Copy />
+          Copy to another repo…
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => patch({ pinned: !memory.pinned })}>
           {memory.pinned ? <PinOff /> : <Pin />}
@@ -175,19 +185,33 @@ function MemoryActions({
 
 const helper = createColumnHelper<DataTableFeatures, MemoryView>();
 
-const memoryColumns = (isAdmin: boolean, onEdit: (memory: MemoryView) => void) =>
+const memoryColumns = (
+  isAdmin: boolean,
+  repoMap: ReadonlyMap<number, RepositoryView>,
+  onEdit: (memory: MemoryView) => void,
+  onCopy: (memory: MemoryView) => void,
+) =>
   helper.columns([
     helper.accessor("pattern", {
       header: "Pattern",
       cell: ({ row }) => (
         <div className="flex max-w-xl flex-col gap-1 py-1">
-          <span className="flex items-center gap-1.5 font-medium">
+          <span className="flex flex-wrap items-center gap-1.5 font-medium">
             {row.original.pinned ? (
               <Pin className="size-3.5 text-link" aria-label="Pinned" />
             ) : null}
             <span className={row.original.disabled ? "text-muted-foreground line-through" : ""}>
               {row.original.pattern}
             </span>
+            {row.original.repoId === null ? (
+              <Badge variant="outline" className="text-[11px] text-muted-foreground">
+                Org norm
+              </Badge>
+            ) : (
+              <Badge variant="secondary" className="font-mono text-[11px]">
+                {repoMap.get(row.original.repoId)?.name ?? `Repo #${row.original.repoId}`}
+              </Badge>
+            )}
           </span>
           <span className="text-[13px] whitespace-normal text-muted-foreground">
             {row.original.rationale}
@@ -231,7 +255,9 @@ const memoryColumns = (isAdmin: boolean, onEdit: (memory: MemoryView) => void) =
     helper.display({
       id: "actions",
       header: "",
-      cell: ({ row }) => <MemoryActions memory={row.original} isAdmin={isAdmin} onEdit={onEdit} />,
+      cell: ({ row }) => (
+        <MemoryActions memory={row.original} isAdmin={isAdmin} onEdit={onEdit} onCopy={onCopy} />
+      ),
     }),
   ]);
 
@@ -246,22 +272,82 @@ const isMemoryTab = (value: string): value is MemoryTab =>
 
 function MemoryPage() {
   const { installationId } = Route.useParams();
-  const { tab } = Route.useSearch();
-  const { queries, isAdmin } = Route.useRouteContext();
+  const { tab, repo } = Route.useSearch();
+  const { queries, api, isAdmin } = Route.useRouteContext();
+  const queryClient = useQueryClient();
   const navigate = useNavigate({ from: Route.fullPath });
-  const { data } = useSuspenseQuery(queries.memories(installationId));
+  const { data } = useSuspenseQuery(queries.memories(installationId, repo));
+  const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
+  const repoMap = useMemo(
+    () => new Map<number, RepositoryView>(repositories.map((item) => [item.id, item])),
+    [repositories],
+  );
+  const activeRepo = repo === undefined ? undefined : repoMap.get(repo);
+  const repoName = activeRepo === undefined ? undefined : `${activeRepo.owner}/${activeRepo.name}`;
+
   const [editing, setEditing] = useState<MemoryView | null>(null);
-  const columns = useMemo(() => memoryColumns(isAdmin, setEditing), [isAdmin]);
+  const [copyingOne, setCopyingOne] = useState<MemoryView | null>(null);
+  const [copyingAll, setCopyingAll] = useState(false);
+
+  const copyOne = useMutation({
+    mutationFn: ({
+      id,
+      targetRepoId,
+    }: {
+      readonly id: string;
+      readonly targetRepoId: number | null;
+    }) => api.copyMemory(installationId, id, targetRepoId),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.memoriesAll(installationId) });
+      toast.success("Memory copied");
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const copyAll = useMutation({
+    mutationFn: (targetRepoId: number | null) =>
+      api.copyAllMemories(installationId, activeRepo?.id ?? null, targetRepoId),
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.memoriesAll(installationId) });
+      toast.success(`Copied ${result.copied} memor${result.copied === 1 ? "y" : "ies"}`);
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const columns = useMemo(
+    () => memoryColumns(isAdmin, repoMap, setEditing, setCopyingOne),
+    [isAdmin, repoMap],
+  );
   const rows = useMemo(() => data.filter(inTab(tab)), [data, tab]);
+  const copyableCount = data.filter(
+    (item) => item.state !== "archived" && item.repoId === (activeRepo?.id ?? null),
+  ).length;
 
   return (
     <Page>
-      <PageHeader title="Memory" description={TAB_DESCRIPTIONS[tab]} />
+      <PageHeader
+        title="Memory"
+        description={
+          repoName === undefined
+            ? TAB_DESCRIPTIONS[tab]
+            : `Memories active for ${repoName} (includes org norms). Copy any memory to another repository.`
+        }
+        actions={
+          copyableCount > 0 ? (
+            <AdminButton isAdmin={isAdmin} variant="outline" onClick={() => setCopyingAll(true)}>
+              <Copy />
+              Copy all to repo…
+            </AdminButton>
+          ) : undefined
+        }
+      />
       <Tabs
         value={tab}
         onValueChange={(value) => {
           if (isMemoryTab(value)) {
-            void navigate({ search: { tab: value } });
+            void navigate({
+              search: repo === undefined ? { tab: value } : { tab: value, repo },
+            });
           }
         }}
       >
@@ -274,7 +360,7 @@ function MemoryPage() {
         </TabsList>
       </Tabs>
       <DataTable
-        key={tab}
+        key={`${tab}-${repo ?? "all"}`}
         data={rows}
         columns={columns}
         searchPlaceholder="Search memories"
@@ -282,13 +368,39 @@ function MemoryPage() {
           <EmptyState
             icon={Brain}
             title="Nothing learned here yet"
-            description="When an author fixes a bug, security or error-handling finding before merging, cucabot remembers the lesson."
+            description="When an author fixes a bug, security, or error-handling finding before merging, cucabot remembers the lesson."
           />
         }
       />
       {editing === null ? null : (
         <EditMemoryDialog memory={editing} onClose={() => setEditing(null)} />
       )}
+      {copyingOne === null ? null : (
+        <CopyScopeDialog
+          title="Copy memory"
+          description="Choose which repository (or All repositories as an org norm) should receive a copy of this memory."
+          repositories={repositories}
+          excludeRepoId={copyingOne.repoId}
+          pending={copyOne.isPending}
+          onConfirm={async (targetRepoId) => {
+            await copyOne.mutateAsync({ id: copyingOne.id, targetRepoId });
+          }}
+          onClose={() => setCopyingOne(null)}
+        />
+      )}
+      {copyingAll ? (
+        <CopyScopeDialog
+          title={`Copy all ${copyableCount} active memor${copyableCount === 1 ? "y" : "ies"}`}
+          description={`Copy active memories from ${repoName ?? "Org norms"} into another repository or org scope.`}
+          repositories={repositories}
+          excludeRepoId={activeRepo?.id ?? null}
+          pending={copyAll.isPending}
+          onConfirm={async (targetRepoId) => {
+            await copyAll.mutateAsync(targetRepoId);
+          }}
+          onClose={() => setCopyingAll(false)}
+        />
+      ) : null}
     </Page>
   );
 }

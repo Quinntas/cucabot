@@ -1,0 +1,954 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "52b6f4a6-7b8a-400e-a55c-54849d6368a2",
+  "prevIds": [
+    "c9f6b06f-bd57-441f-8669-a0c6d2fe733e"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "installation_invites"
+      ],
+      "writes": [
+        "s|tbl|public.installation_invites",
+        "n|tbl|public.installation_invites",
+        "e|tbl|public.installation_invites",
+        "n|rel|public.installation_invites",
+        "n|type|public.installation_invites",
+        "n|rel|public.installation_invites_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "repo_guidelines"
+      ],
+      "writes": [
+        "s|tbl|public.repo_guidelines",
+        "n|tbl|public.repo_guidelines",
+        "e|tbl|public.repo_guidelines",
+        "n|rel|public.repo_guidelines",
+        "n|type|public.repo_guidelines",
+        "n|rel|public.repo_guidelines_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "repository_secrets"
+      ],
+      "writes": [
+        "s|tbl|public.repository_secrets",
+        "n|tbl|public.repository_secrets",
+        "e|tbl|public.repository_secrets",
+        "n|rel|public.repository_secrets",
+        "n|type|public.repository_secrets",
+        "n|rel|public.repository_secrets_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "model_credentials",
+        "repo_id"
+      ],
+      "writes": [
+        "s|col|public.model_credentials.repo_id",
+        "n|col|public.model_credentials.repo_id",
+        "e|col|public.model_credentials.repo_id"
+      ],
+      "reads": [
+        "n|tbl|public.model_credentials",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repositories",
+        "enabled"
+      ],
+      "writes": [
+        "s|col|public.repositories.enabled",
+        "n|col|public.repositories.enabled",
+        "e|col|public.repositories.enabled"
+      ],
+      "reads": [
+        "n|tbl|public.repositories",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "repositories",
+        "settings"
+      ],
+      "writes": [
+        "s|col|public.repositories.settings",
+        "n|col|public.repositories.settings",
+        "e|col|public.repositories.settings"
+      ],
+      "reads": [
+        "n|tbl|public.repositories",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "model_credentials",
+        "model_credentials_scope_idx"
+      ],
+      "writes": [
+        "s|idx|public.model_credentials_scope_idx",
+        "n|idx|public.model_credentials_scope_idx",
+        "e|idx|public.model_credentials_scope_idx",
+        "n|rel|public.model_credentials_scope_idx"
+      ],
+      "reads": [
+        "n|tbl|public.model_credentials",
+        "n|sch|public",
+        "n|col|public.model_credentials.installation_id",
+        "n|col|public.model_credentials.repo_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "installation_invites",
+        "installation_invites_org_email_idx"
+      ],
+      "writes": [
+        "s|idx|public.installation_invites_org_email_idx",
+        "n|idx|public.installation_invites_org_email_idx",
+        "e|idx|public.installation_invites_org_email_idx",
+        "n|rel|public.installation_invites_org_email_idx"
+      ],
+      "reads": [
+        "n|tbl|public.installation_invites",
+        "n|sch|public",
+        "n|col|public.installation_invites.installation_id",
+        "n|col|public.installation_invites.email"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "repo_guidelines",
+        "repo_guidelines_scope_idx"
+      ],
+      "writes": [
+        "s|idx|public.repo_guidelines_scope_idx",
+        "n|idx|public.repo_guidelines_scope_idx",
+        "e|idx|public.repo_guidelines_scope_idx",
+        "n|rel|public.repo_guidelines_scope_idx"
+      ],
+      "reads": [
+        "n|tbl|public.repo_guidelines",
+        "n|sch|public",
+        "n|col|public.repo_guidelines.installation_id",
+        "n|col|public.repo_guidelines.repo_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "model_credentials"
+      ],
+      "writes": [
+        "s|fk|public.model_credentials.model_credentials_repo_id_repositories_id_fkey",
+        "n|fk|public.model_credentials.model_credentials_repo_id_repositories_id_fkey",
+        "e|fk|public.model_credentials.model_credentials_repo_id_repositories_id_fkey",
+        "n|con|public.model_credentials.model_credentials_repo_id_repositories_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.model_credentials",
+        "n|sch|public",
+        "n|tbl|public.repositories",
+        "n|sch|public",
+        "n|col|public.model_credentials.repo_id",
+        "n|col|public.repositories.id",
+        "e|uniqueness|public.repositories.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "installation_invites"
+      ],
+      "writes": [
+        "s|fk|public.installation_invites.installation_invites_installation_id_installations_id_fkey",
+        "n|fk|public.installation_invites.installation_invites_installation_id_installations_id_fkey",
+        "e|fk|public.installation_invites.installation_invites_installation_id_installations_id_fkey",
+        "n|con|public.installation_invites.installation_invites_installation_id_installations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.installation_invites",
+        "n|sch|public",
+        "n|tbl|public.installations",
+        "n|sch|public",
+        "n|col|public.installation_invites.installation_id",
+        "n|col|public.installations.id",
+        "e|uniqueness|public.installations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "installation_invites"
+      ],
+      "writes": [
+        "s|fk|public.installation_invites.installation_invites_invited_by_user_id_fkey",
+        "n|fk|public.installation_invites.installation_invites_invited_by_user_id_fkey",
+        "e|fk|public.installation_invites.installation_invites_invited_by_user_id_fkey",
+        "n|con|public.installation_invites.installation_invites_invited_by_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.installation_invites",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.installation_invites.invited_by",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "repo_guidelines"
+      ],
+      "writes": [
+        "s|fk|public.repo_guidelines.repo_guidelines_installation_id_installations_id_fkey",
+        "n|fk|public.repo_guidelines.repo_guidelines_installation_id_installations_id_fkey",
+        "e|fk|public.repo_guidelines.repo_guidelines_installation_id_installations_id_fkey",
+        "n|con|public.repo_guidelines.repo_guidelines_installation_id_installations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.repo_guidelines",
+        "n|sch|public",
+        "n|tbl|public.installations",
+        "n|sch|public",
+        "n|col|public.repo_guidelines.installation_id",
+        "n|col|public.installations.id",
+        "e|uniqueness|public.installations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "repo_guidelines"
+      ],
+      "writes": [
+        "s|fk|public.repo_guidelines.repo_guidelines_repo_id_repositories_id_fkey",
+        "n|fk|public.repo_guidelines.repo_guidelines_repo_id_repositories_id_fkey",
+        "e|fk|public.repo_guidelines.repo_guidelines_repo_id_repositories_id_fkey",
+        "n|con|public.repo_guidelines.repo_guidelines_repo_id_repositories_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.repo_guidelines",
+        "n|sch|public",
+        "n|tbl|public.repositories",
+        "n|sch|public",
+        "n|col|public.repo_guidelines.repo_id",
+        "n|col|public.repositories.id",
+        "e|uniqueness|public.repositories.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "repository_secrets"
+      ],
+      "writes": [
+        "s|fk|public.repository_secrets.repository_secrets_repo_id_repositories_id_fkey",
+        "n|fk|public.repository_secrets.repository_secrets_repo_id_repositories_id_fkey",
+        "e|fk|public.repository_secrets.repository_secrets_repo_id_repositories_id_fkey",
+        "n|con|public.repository_secrets.repository_secrets_repo_id_repositories_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.repository_secrets",
+        "n|sch|public",
+        "n|tbl|public.repositories",
+        "n|sch|public",
+        "n|col|public.repository_secrets.repo_id",
+        "n|col|public.repositories.id",
+        "e|uniqueness|public.repositories.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "installation_invites",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "repo_guidelines",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "repository_secrets",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_credentials",
+        "name": "repo_id",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "installation_id",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "email",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "role",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'member'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "invited_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "installation_id",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "repo_id",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "title",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "path_glob",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "content",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "enabled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repositories",
+        "name": "enabled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repositories",
+        "name": "settings",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repository_secrets",
+        "name": "repo_id",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repository_secrets",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repository_secrets",
+        "name": "ciphertext",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repository_secrets",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_credentials",
+        "name": "model_credentials_scope_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "installation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "repo_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "installation_invites_org_email_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "installation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "email",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "repo_guidelines_scope_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "installation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "repo_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_credentials",
+        "name": "model_credentials_repo_id_repositories_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repositories",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "installation_invites_installation_id_installations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "installation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "installations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "installation_invites_invited_by_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "invited_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "repo_guidelines_installation_id_installations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "installation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "installations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "repo_guidelines_repo_id_repositories_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repositories",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repository_secrets",
+        "name": "repository_secrets_repo_id_repositories_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "repo_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "repositories",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repository_secrets",
+        "name": "repository_secrets_pkey",
+        "columns": [
+          "repo_id",
+          "name"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "installation_invites",
+        "name": "installation_invites_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "repo_guidelines",
+        "name": "repo_guidelines_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

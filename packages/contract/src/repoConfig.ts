@@ -1,4 +1,5 @@
 import { Effect, Predicate, Schema } from "effect";
+import { BRAND } from "./brand.ts";
 
 const withDefault =
   <S extends Schema.Top>(value: S["Encoded"]) =>
@@ -74,6 +75,8 @@ export const CodeGraphSettings = Schema.Struct({
 export const IntegrationSettings = Schema.Struct({
   jiraValidation: Schema.Boolean.pipe(withDefault(false)),
   slackDigest: Schema.Boolean.pipe(withDefault(false)),
+  clickupValidation: Schema.Boolean.pipe(withDefault(false)),
+  notionSync: Schema.Boolean.pipe(withDefault(false)),
 });
 
 export const RepoConfig = Schema.Struct({
@@ -120,4 +123,4 @@ export const resolveRepoConfig = (layers: ReadonlyArray<unknown>) =>
 
 export const defaultRepoConfig: RepoConfig = Schema.decodeUnknownSync(RepoConfig)({});
 
-export const REPO_CONFIG_PATH = ".cucabot.json";
+export const REPO_CONFIG_PATH = BRAND.repoConfigFile;

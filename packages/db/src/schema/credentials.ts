@@ -1,7 +1,7 @@
 import { bigint, boolean, index, jsonb, pgTable, text, uuid } from "drizzle-orm/pg-core";
 import { account, user } from "./auth.ts";
 import { createdAt, updatedAt } from "./columns.ts";
-import { installations } from "./tenancy.ts";
+import { installations, repositories } from "./tenancy.ts";
 
 export type CredentialKind = "api_key" | "account";
 
@@ -12,6 +12,10 @@ export const modelCredentials = pgTable(
     installationId: bigint("installation_id", { mode: "number" })
       .notNull()
       .references(() => installations.id, { onDelete: "cascade" }),
+    /** `null` applies across all repositories; non-null overrides for a single repository. */
+    repoId: bigint("repo_id", { mode: "number" }).references(() => repositories.id, {
+      onDelete: "cascade",
+    }),
     provider: text("provider").notNull(),
     kind: text("kind").$type<CredentialKind>().notNull(),
     label: text("label").notNull(),
@@ -26,5 +30,8 @@ export const modelCredentials = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (table) => [index("model_credentials_installation_idx").on(table.installationId)],
+  (table) => [
+    index("model_credentials_installation_idx").on(table.installationId),
+    index("model_credentials_scope_idx").on(table.installationId, table.repoId),
+  ],
 );

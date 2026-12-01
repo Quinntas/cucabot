@@ -14,13 +14,49 @@ export interface SharedRule {
   readonly mode: "pick" | "owner" | "excluded";
 }
 
+export interface RepoGuideline {
+  readonly id: string;
+  readonly repoId: number | null;
+  readonly title: string;
+  readonly pathGlob: string | null;
+  readonly content: string;
+  readonly enabled: boolean;
+  readonly updatedAt: Date;
+}
+
 export interface AppliedGuideline {
   readonly label: string;
   readonly title: string;
   readonly content: string;
-  /** Higher wins on conflict (deeper directories, then patterns, then shared rules). */
+  /** Higher wins on conflict (deeper directories, then patterns, then dashboard rules, then shared rules). */
   readonly priority: number;
 }
+
+export const selectRepoGuidelines = (
+  changedPaths: ReadonlyArray<string>,
+  guidelines: ReadonlyArray<RepoGuideline>,
+): ReadonlyArray<AppliedGuideline> =>
+  guidelines
+    .filter(
+      (guideline) =>
+        guideline.enabled &&
+        (guideline.pathGlob === null ||
+          guideline.pathGlob.trim() === "" ||
+          changedPaths.some((path) => matchesGlob(guideline.pathGlob ?? "", path))),
+    )
+    .map((guideline) => ({
+      label:
+        guideline.repoId === null
+          ? guideline.pathGlob
+            ? `Org guideline (\`${guideline.pathGlob}\`)`
+            : "Org guideline"
+          : guideline.pathGlob
+            ? `Repo guideline (\`${guideline.pathGlob}\`)`
+            : "Repo guideline",
+      title: guideline.title,
+      content: guideline.content,
+      priority: guideline.repoId === null ? 5 : 50,
+    }));
 
 export const MAX_SHARED_RULES_PER_REVIEW = 12;
 const MAX_GUIDELINE_CHARS = 12_000;

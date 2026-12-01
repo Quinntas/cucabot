@@ -1,23 +1,51 @@
 import {
   AccountCredentialInput,
+  AddMemberInput,
   ApiError as ApiErrorBody,
   type AgentRunKind,
   ApiKeyCredentialInput,
+  CliAskInput,
+  CliAskResponse,
+  CliComplianceInput,
+  CliComplianceResponse,
+  CliGraphImpactInput,
+  CliGraphImpactResponse,
+  CliPrActionInput,
+  CliPrActionResponse,
+  CliResolvedRepoView,
+  CliResolveRepoInput,
+  CliReviewInput,
+  CliReviewResponse,
+  CliSummaryInput,
+  CliSummaryResponse,
+  CliTokenView,
+  CopyBulkInput,
+  CopyCountResult,
+  CopyTargetInput,
   Created,
+  CreatedCliTokenView,
+  CreateCliTokenInput,
+  CreateGuidelineInput,
   CredentialView,
+  GuidelineView,
   InstallationSettings,
   InstallationSummary,
   Me,
+  MembersResponse,
   MemoryPatch,
   MemoryView,
   OverviewView,
   ReindexResult,
   RepositoryView,
   RunView,
+  ScopedSettingsView,
   type SecretName,
+  SetRepositoryEnabledInput,
   SharedRuleModeInput,
   SharedRuleView,
   SyncResult,
+  UpdateGuidelineInput,
+  UpdateMemberRoleInput,
 } from "@cucabot/contract";
 import { Option, Schema } from "effect";
 
@@ -47,7 +75,7 @@ const decodeError = Schema.decodeUnknownOption(ApiErrorBody);
 const Acknowledged = Schema.Record(Schema.String, Schema.Unknown);
 
 const queryString = (query: RequestOptions["query"]): string => {
-  const entries = Object.entries(query ?? {}).flatMap(([key, value]) =>
+  const entries = Object.entries(query ?? {}).flatMap(([key, value]): Array<[string, string]> =>
     value === undefined ? [] : [[key, String(value)]],
   );
   return entries.length === 0 ? "" : `?${new URLSearchParams(entries).toString()}`;
@@ -64,16 +92,27 @@ const encode = <A, I>(schema: Schema.Codec<A, I>, value: A) => Schema.encodeSync
  * Typed client for the cucabot REST API. Every response is decoded with the
  * shared contract schemas, so drift between server and client fails loudly.
  */
-export const createApi = (baseUrl = "", fetcher: Fetcher = (input, init) => fetch(input, init)) => {
+export const createApi = (
+  baseUrl = "",
+  fetcher: Fetcher = (input, init) => fetch(input, init),
+  bearerToken?: string,
+) => {
   const request = async <A, I>(
     schema: Schema.Codec<A, I>,
     path: string,
     options: RequestOptions = {},
   ): Promise<A> => {
+    const headers: Record<string, string> = {};
+    if (options.body !== undefined) {
+      headers["content-type"] = "application/json";
+    }
+    if (bearerToken !== undefined) {
+      headers["authorization"] = `Bearer ${bearerToken}`;
+    }
     const response = await fetcher(`${baseUrl}${path}${queryString(options.query)}`, {
       method: options.method ?? "GET",
       credentials: "include",
-      headers: options.body === undefined ? {} : { "content-type": "application/json" },
+      headers,
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     });
     const payload: unknown = await response.json().catch(() => null);
@@ -94,27 +133,40 @@ export const createApi = (baseUrl = "", fetcher: Fetcher = (input, init) => fetc
 
     repositories: (id: number) =>
       request(Schema.Array(RepositoryView), `${installation(id)}/repositories`),
+    setRepositoryEnabled: (id: number, repoId: number, enabled: boolean) =>
+      request(Acknowledged, `${installation(id)}/repositories/${repoId}`, {
+        method: "PATCH",
+        body: encode(SetRepositoryEnabledInput, { enabled }),
+      }),
     reindex: (id: number, repoId: number) =>
       request(ReindexResult, `${installation(id)}/repositories/${repoId}/reindex`, {
         method: "POST",
       }),
 
-    settings: (id: number) => request(InstallationSettings, `${installation(id)}/settings`),
-    updateSettings: (id: number, settings: InstallationSettings) =>
-      request(InstallationSettings, `${installation(id)}/settings`, {
+    settings: (id: number, repoId?: number) =>
+      request(ScopedSettingsView, `${installation(id)}/settings`, { query: { repoId } }),
+    updateSettings: (id: number, settings: InstallationSettings, repoId?: number) =>
+      request(ScopedSettingsView, `${installation(id)}/settings`, {
         method: "PUT",
+        query: { repoId },
         body: encode(InstallationSettings, settings),
       }),
-    putSecret: (id: number, name: SecretName, value: string) =>
+    putSecret: (id: number, name: SecretName, value: string, repoId?: number) =>
       request(Acknowledged, `${installation(id)}/secrets/${name}`, {
         method: "PUT",
+        query: { repoId },
         body: { value },
       }),
-    deleteSecret: (id: number, name: SecretName) =>
-      request(Acknowledged, `${installation(id)}/secrets/${name}`, { method: "DELETE" }),
+    deleteSecret: (id: number, name: SecretName, repoId?: number) =>
+      request(Acknowledged, `${installation(id)}/secrets/${name}`, {
+        method: "DELETE",
+        query: { repoId },
+      }),
 
-    credentials: (id: number) =>
-      request(Schema.Array(CredentialView), `${installation(id)}/credentials`),
+    credentials: (id: number, repoId?: number) =>
+      request(Schema.Array(CredentialView), `${installation(id)}/credentials`, {
+        query: { repoId },
+      }),
     addApiKeyCredential: (id: number, input: ApiKeyCredentialInput) =>
       request(Created, `${installation(id)}/credentials/api-key`, {
         method: "POST",
@@ -134,11 +186,51 @@ export const createApi = (baseUrl = "", fetcher: Fetcher = (input, init) => fetc
         method: "DELETE",
       }),
 
-    memories: (id: number) => request(Schema.Array(MemoryView), `${installation(id)}/memories`),
+    memories: (id: number, repoId?: number) =>
+      request(Schema.Array(MemoryView), `${installation(id)}/memories`, { query: { repoId } }),
     updateMemory: (id: number, memoryId: string, patch: MemoryPatch) =>
       request(Acknowledged, `${installation(id)}/memories/${memoryId}`, {
         method: "PATCH",
         body: encode(MemoryPatch, patch),
+      }),
+    copyMemory: (id: number, memoryId: string, targetRepoId: number | null) =>
+      request(Created, `${installation(id)}/memories/${memoryId}/copy`, {
+        method: "POST",
+        body: encode(CopyTargetInput, { targetRepoId }),
+      }),
+    copyAllMemories: (id: number, sourceRepoId: number | null, targetRepoId: number | null) =>
+      request(CopyCountResult, `${installation(id)}/memories/copy-all`, {
+        method: "POST",
+        body: encode(CopyBulkInput, { sourceRepoId, targetRepoId }),
+      }),
+
+    guidelines: (id: number, repoId?: number) =>
+      request(Schema.Array(GuidelineView), `${installation(id)}/guidelines`, {
+        query: { repoId },
+      }),
+    createGuideline: (id: number, input: CreateGuidelineInput) =>
+      request(Created, `${installation(id)}/guidelines`, {
+        method: "POST",
+        body: encode(CreateGuidelineInput, input),
+      }),
+    updateGuideline: (id: number, guidelineId: string, patch: UpdateGuidelineInput) =>
+      request(Acknowledged, `${installation(id)}/guidelines/${guidelineId}`, {
+        method: "PATCH",
+        body: encode(UpdateGuidelineInput, patch),
+      }),
+    deleteGuideline: (id: number, guidelineId: string) =>
+      request(Acknowledged, `${installation(id)}/guidelines/${guidelineId}`, {
+        method: "DELETE",
+      }),
+    copyGuideline: (id: number, guidelineId: string, targetRepoId: number | null) =>
+      request(Created, `${installation(id)}/guidelines/${guidelineId}/copy`, {
+        method: "POST",
+        body: encode(CopyTargetInput, { targetRepoId }),
+      }),
+    copyAllGuidelines: (id: number, sourceRepoId: number | null, targetRepoId: number | null) =>
+      request(CopyCountResult, `${installation(id)}/guidelines/copy-all`, {
+        method: "POST",
+        body: encode(CopyBulkInput, { sourceRepoId, targetRepoId }),
       }),
 
     sharedRules: (id: number) =>
@@ -153,10 +245,72 @@ export const createApi = (baseUrl = "", fetcher: Fetcher = (input, init) => fetc
     disableSharedRules: (id: number) =>
       request(Acknowledged, `${installation(id)}/shared-rules`, { method: "DELETE" }),
 
-    insights: (id: number, days: number) =>
-      request(OverviewView, `${installation(id)}/insights`, { query: { days } }),
-    runs: (id: number, kind: AgentRunKind | undefined, limit: number) =>
-      request(Schema.Array(RunView), `${installation(id)}/runs`, { query: { kind, limit } }),
+    members: (id: number) => request(MembersResponse, `${installation(id)}/members`),
+    addMember: (id: number, input: AddMemberInput) =>
+      request(Acknowledged, `${installation(id)}/members`, {
+        method: "POST",
+        body: encode(AddMemberInput, input),
+      }),
+    updateMemberRole: (id: number, userId: string, input: UpdateMemberRoleInput) =>
+      request(Acknowledged, `${installation(id)}/members/${userId}`, {
+        method: "PATCH",
+        body: encode(UpdateMemberRoleInput, input),
+      }),
+    removeMember: (id: number, userId: string) =>
+      request(Acknowledged, `${installation(id)}/members/${userId}`, { method: "DELETE" }),
+    deleteInvite: (id: number, inviteId: string) =>
+      request(Acknowledged, `${installation(id)}/invites/${inviteId}`, { method: "DELETE" }),
+
+    insights: (id: number, days: number, repoId?: number) =>
+      request(OverviewView, `${installation(id)}/insights`, { query: { days, repoId } }),
+    runs: (id: number, kind: AgentRunKind | undefined, limit: number, repoId?: number) =>
+      request(Schema.Array(RunView), `${installation(id)}/runs`, {
+        query: { kind, limit, repoId },
+      }),
+
+    cliTokens: () => request(Schema.Array(CliTokenView), "/api/cli/tokens"),
+    createCliToken: (input: CreateCliTokenInput) =>
+      request(CreatedCliTokenView, "/api/cli/tokens", {
+        method: "POST",
+        body: encode(CreateCliTokenInput, input),
+      }),
+    revokeCliToken: (tokenId: string) =>
+      request(Acknowledged, `/api/cli/tokens/${tokenId}`, { method: "DELETE" }),
+    cliResolveRepo: (input: CliResolveRepoInput) =>
+      request(CliResolvedRepoView, "/api/cli/resolve-repo", {
+        method: "POST",
+        body: encode(CliResolveRepoInput, input),
+      }),
+    cliReview: (input: CliReviewInput) =>
+      request(CliReviewResponse, "/api/cli/review", {
+        method: "POST",
+        body: encode(CliReviewInput, input),
+      }),
+    cliSummary: (input: CliSummaryInput) =>
+      request(CliSummaryResponse, "/api/cli/summary", {
+        method: "POST",
+        body: encode(CliSummaryInput, input),
+      }),
+    cliCompliance: (input: CliComplianceInput) =>
+      request(CliComplianceResponse, "/api/cli/compliance", {
+        method: "POST",
+        body: encode(CliComplianceInput, input),
+      }),
+    cliAsk: (input: CliAskInput) =>
+      request(CliAskResponse, "/api/cli/ask", {
+        method: "POST",
+        body: encode(CliAskInput, input),
+      }),
+    cliGraphImpact: (input: CliGraphImpactInput) =>
+      request(CliGraphImpactResponse, "/api/cli/graph/impact", {
+        method: "POST",
+        body: encode(CliGraphImpactInput, input),
+      }),
+    cliTriggerPr: (input: CliPrActionInput) =>
+      request(CliPrActionResponse, "/api/cli/pr", {
+        method: "POST",
+        body: encode(CliPrActionInput, input),
+      }),
   };
 };
 

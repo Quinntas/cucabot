@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { AccountProviderId, ApiKeyProviderId, ProviderId } from "./providers.ts";
+import { InstallationSettings, SecretName } from "./settings.ts";
 
 /** Timestamps travel as ISO-8601 strings. */
 const Timestamp = Schema.String;
@@ -72,6 +73,7 @@ export const RepositoryView = Schema.Struct({
   name: Schema.String,
   defaultBranch: Schema.String,
   private: Schema.Boolean,
+  enabled: Schema.Boolean,
   indexedSha: Nullable(Schema.String),
   indexedAt: Nullable(Timestamp),
 });
@@ -79,8 +81,21 @@ export type RepositoryView = typeof RepositoryView.Type;
 
 export const ReindexResult = Schema.Struct({ queued: Schema.Boolean, sha: Schema.String });
 
+export const ScopedSettingsView = Schema.Struct({
+  /** Raw settings saved at the requested scope (org, or repo override). */
+  settings: InstallationSettings,
+  /** Effective merged settings (org + repo override when `repoId` is given). */
+  effective: InstallationSettings,
+  /** Secret names saved directly at this scope. */
+  configuredSecrets: Schema.Array(SecretName),
+  /** Secret names inherited from the org when viewing a repo scope. */
+  inheritedSecrets: Schema.Array(SecretName),
+});
+export type ScopedSettingsView = typeof ScopedSettingsView.Type;
+
 export const CredentialView = Schema.Struct({
   id: Schema.String,
+  repoId: Nullable(Schema.Number),
   provider: ProviderId,
   kind: Schema.Literals(["api_key", "account"]),
   label: Schema.String,
@@ -119,6 +134,43 @@ export const SharedRuleView = Schema.Struct({
   mode: SharedRuleMode,
 });
 export type SharedRuleView = typeof SharedRuleView.Type;
+
+export const GuidelineView = Schema.Struct({
+  id: Schema.String,
+  repoId: Nullable(Schema.Number),
+  title: Schema.String,
+  pathGlob: Nullable(Schema.String),
+  content: Schema.String,
+  enabled: Schema.Boolean,
+  updatedAt: Timestamp,
+});
+export type GuidelineView = typeof GuidelineView.Type;
+
+export const MemberView = Schema.Struct({
+  userId: Schema.String,
+  name: Schema.String,
+  email: Schema.String,
+  role: MemberRole,
+  createdAt: Timestamp,
+});
+export type MemberView = typeof MemberView.Type;
+
+export const InviteView = Schema.Struct({
+  id: Schema.String,
+  email: Schema.String,
+  role: MemberRole,
+  createdAt: Timestamp,
+});
+export type InviteView = typeof InviteView.Type;
+
+export const MembersResponse = Schema.Struct({
+  members: Schema.Array(MemberView),
+  invites: Schema.Array(InviteView),
+});
+export type MembersResponse = typeof MembersResponse.Type;
+
+export const CopyCountResult = Schema.Struct({ copied: Schema.Number });
+export type CopyCountResult = typeof CopyCountResult.Type;
 
 const Distribution = Schema.Struct({
   count: Schema.Number,
@@ -179,7 +231,13 @@ export const ApiError = Schema.Struct({ error: Schema.String });
 
 // ── Requests ───────────────────────────────────────────────────────────────
 
+export const SetRepositoryEnabledInput = Schema.Struct({
+  enabled: Schema.Boolean,
+});
+export type SetRepositoryEnabledInput = typeof SetRepositoryEnabledInput.Type;
+
 export const ApiKeyCredentialInput = Schema.Struct({
+  repoId: Schema.optionalKey(Nullable(Schema.Number)),
   provider: ApiKeyProviderId,
   label: Schema.NonEmptyString,
   apiKey: Schema.optionalKey(Schema.String),
@@ -191,6 +249,7 @@ export const ApiKeyCredentialInput = Schema.Struct({
 export type ApiKeyCredentialInput = typeof ApiKeyCredentialInput.Type;
 
 export const AccountCredentialInput = Schema.Struct({
+  repoId: Schema.optionalKey(Nullable(Schema.Number)),
   provider: AccountProviderId,
   label: Schema.NonEmptyString,
   options: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -208,6 +267,45 @@ export const MemoryPatch = Schema.Struct({
   archived: Schema.optionalKey(Schema.Boolean),
 });
 export type MemoryPatch = typeof MemoryPatch.Type;
+
+export const CopyTargetInput = Schema.Struct({
+  targetRepoId: Nullable(Schema.Number),
+});
+export type CopyTargetInput = typeof CopyTargetInput.Type;
+
+export const CopyBulkInput = Schema.Struct({
+  sourceRepoId: Nullable(Schema.Number),
+  targetRepoId: Nullable(Schema.Number),
+});
+export type CopyBulkInput = typeof CopyBulkInput.Type;
+
+export const CreateGuidelineInput = Schema.Struct({
+  repoId: Schema.optionalKey(Nullable(Schema.Number)),
+  title: Schema.NonEmptyString,
+  pathGlob: Schema.optionalKey(Nullable(Schema.String)),
+  content: Schema.NonEmptyString,
+  enabled: Schema.optionalKey(Schema.Boolean),
+});
+export type CreateGuidelineInput = typeof CreateGuidelineInput.Type;
+
+export const UpdateGuidelineInput = Schema.Struct({
+  title: Schema.optionalKey(Schema.NonEmptyString),
+  pathGlob: Schema.optionalKey(Nullable(Schema.String)),
+  content: Schema.optionalKey(Schema.NonEmptyString),
+  enabled: Schema.optionalKey(Schema.Boolean),
+});
+export type UpdateGuidelineInput = typeof UpdateGuidelineInput.Type;
+
+export const AddMemberInput = Schema.Struct({
+  email: Schema.NonEmptyString,
+  role: MemberRole,
+});
+export type AddMemberInput = typeof AddMemberInput.Type;
+
+export const UpdateMemberRoleInput = Schema.Struct({
+  role: MemberRole,
+});
+export type UpdateMemberRoleInput = typeof UpdateMemberRoleInput.Type;
 
 export const SecretInput = Schema.Struct({ value: Schema.NonEmptyString });
 export const SharedRuleModeInput = Schema.Struct({ path: Schema.String, mode: SharedRuleMode });

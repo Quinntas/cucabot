@@ -29,13 +29,14 @@ export class Models extends Context.Service<
   Models,
   {
     /**
-     * Resolves an `Llm` for an installation. `override` is a `provider:model`
-     * or bare model spec from the repository config.
+     * Resolves an `Llm` for an installation (and optional `repoId`). `override` is a
+     * `provider:model` or bare model spec from the repository config.
      */
     forInstallation(
       installationId: number,
       tier: ModelTier,
       override?: string,
+      repoId?: number,
     ): Effect.Effect<Llm, ModelFailure>;
   }
 >()("@cucabot/llm/Models") {
@@ -49,12 +50,14 @@ export class Models extends Context.Service<
         installationId: number,
         tier: ModelTier,
         override?: string,
+        repoId?: number,
       ) {
         const overrideSpec = Option.fromNullishOr(override);
         const provider = Option.flatMap(overrideSpec, (spec) => parseModelSpec(spec).provider);
         const credential = yield* credentials.resolve(
           installationId,
           Option.getOrUndefined(provider),
+          repoId,
         );
         const model = chooseModel(credential, tier, overrideSpec);
         const languageModel = yield* makeLanguageModel(credential, model).pipe(

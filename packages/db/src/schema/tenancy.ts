@@ -7,6 +7,7 @@ import {
   primaryKey,
   text,
   uniqueIndex,
+  uuid,
 } from "drizzle-orm/pg-core";
 import { user } from "./auth.ts";
 import { createdAt, timestampTz, updatedAt } from "./columns.ts";
@@ -33,6 +34,10 @@ export const repositories = pgTable(
     name: text("name").notNull(),
     defaultBranch: text("default_branch").notNull().default("main"),
     private: boolean("private").notNull().default(true),
+    /** Opt-in: cucabot only reviews, indexes, and runs automations on enabled repositories. */
+    enabled: boolean("enabled").notNull().default(false),
+    /** Per-repository overrides (same shape as installation settings). */
+    settings: jsonb("settings").$type<Readonly<Record<string, unknown>>>().notNull().default({}),
     indexedSha: text("indexed_sha"),
     indexedAt: timestampTz("indexed_at"),
     createdAt: createdAt(),
@@ -61,6 +66,23 @@ export const installationMembers = pgTable(
   (table) => [primaryKey({ columns: [table.installationId, table.userId] })],
 );
 
+export const installationInvites = pgTable(
+  "installation_invites",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    installationId: bigint("installation_id", { mode: "number" })
+      .notNull()
+      .references(() => installations.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    role: text("role").$type<MemberRole>().notNull().default("member"),
+    invitedBy: text("invited_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    uniqueIndex("installation_invites_org_email_idx").on(table.installationId, table.email),
+  ],
+);
+
 export const installationSecrets = pgTable(
   "installation_secrets",
   {
@@ -72,6 +94,19 @@ export const installationSecrets = pgTable(
     updatedAt: updatedAt(),
   },
   (table) => [primaryKey({ columns: [table.installationId, table.name] })],
+);
+
+export const repositorySecrets = pgTable(
+  "repository_secrets",
+  {
+    repoId: bigint("repo_id", { mode: "number" })
+      .notNull()
+      .references(() => repositories.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    ciphertext: text("ciphertext").notNull(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [primaryKey({ columns: [table.repoId, table.name] })],
 );
 
 export type SharedRuleMode = "pick" | "owner" | "excluded";
@@ -89,4 +124,25 @@ export const sharedRules = pgTable(
     updatedAt: updatedAt(),
   },
   (table) => [primaryKey({ columns: [table.installationId, table.path] })],
+);
+
+/** Dashboard-managed custom guidelines scoped to All repositories (`repoId = null`) or one repo. */
+export const repoGuidelines = pgTable(
+  "repo_guidelines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    installationId: bigint("installation_id", { mode: "number" })
+      .notNull()
+      .references(() => installations.id, { onDelete: "cascade" }),
+    repoId: bigint("repo_id", { mode: "number" }).references(() => repositories.id, {
+      onDelete: "cascade",
+    }),
+    title: text("title").notNull(),
+    pathGlob: text("path_glob"),
+    content: text("content").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [index("repo_guidelines_scope_idx").on(table.installationId, table.repoId)],
 );

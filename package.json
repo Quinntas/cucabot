@@ -1,6 +1,9 @@
 {
   "name": "cucabot",
   "private": true,
+  "bin": {
+    "cucabot": "./apps/cli/src/main.ts"
+  },
   "workspaces": {
     "packages": [
       "apps/*",
@@ -26,6 +29,9 @@
     "dev:web": "bun run --cwd apps/web dev",
     "build:web": "bun run --cwd apps/web build",
     "start:web": "bun run --cwd apps/web start",
+    "cli": "bun apps/cli/src/main.ts",
+    "build:cli": "bun run --cwd apps/cli build",
+    "brand:sync": "bun scripts/sync-brand.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p packages/ui/tsconfig.json && tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "lint": "oxlint --type-aware --deny-warnings",
     "lint:fix": "oxlint --type-aware --fix",

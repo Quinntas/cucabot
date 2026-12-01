@@ -1,3 +1,4 @@
+import { BRAND } from "@cucabot/contract";
 import { Toaster } from "@cucabot/ui/components/sonner";
 import { TooltipProvider } from "@cucabot/ui/components/tooltip";
 import appCss from "@cucabot/ui/globals.css?url";
@@ -17,8 +18,8 @@ export const Route = createRootRouteWithContext<RouterContext>()({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "cucabot" },
-      { name: "description", content: "Self-hosted AI code review that knows your codebase." },
+      { title: BRAND.displayName },
+      { name: "description", content: BRAND.tagline },
       { name: "theme-color", content: "#0B0D0B" },
     ],
     links: [

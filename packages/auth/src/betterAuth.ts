@@ -1,4 +1,5 @@
 import type { AppConfigShape } from "@cucabot/config";
+import { BRAND } from "@cucabot/contract";
 import { account, session, user, verification } from "@cucabot/db";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -29,7 +30,7 @@ const googleProvider = (config: AppConfigShape) =>
  */
 export const createBetterAuth = (config: AppConfigShape) =>
   betterAuth({
-    appName: "cucabot",
+    appName: BRAND.displayName,
     baseURL: config.publicUrl,
     secret: Redacted.value(config.authSecret),
     trustedOrigins: [config.publicUrl],

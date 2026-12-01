@@ -4,7 +4,7 @@ WORKDIR /app
 
 # Install all workspace dependencies
 FROM base AS deps
-COPY package.json bun.lock bunfig.toml tsconfig.base.json tsconfig.json tsconfig.web.json ./
+COPY package.json bun.lock bunfig.toml brand.config.json tsconfig.base.json tsconfig.json tsconfig.web.json ./
 COPY apps ./apps
 COPY packages ./packages
 RUN --mount=type=cache,target=/root/.bun/install/cache \
@@ -21,7 +21,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data/cache \
     && chown bun:bun /data/cache
-COPY --from=deps /app/package.json /app/bun.lock /app/bunfig.toml ./
+COPY --from=deps /app/package.json /app/bun.lock /app/bunfig.toml /app/brand.config.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/apps/server ./apps/server
 COPY --from=deps /app/packages ./packages
@@ -36,7 +36,7 @@ CMD ["bun", "apps/server/src/main.ts"]
 
 # Runtime: Dashboard + same-origin /api/* and /webhooks/* proxy
 FROM base AS web
-COPY --from=web-build /app/package.json /app/bun.lock /app/bunfig.toml ./
+COPY --from=web-build /app/package.json /app/bun.lock /app/bunfig.toml /app/brand.config.json ./
 COPY --from=web-build /app/node_modules ./node_modules
 COPY --from=web-build /app/apps/web/package.json /app/apps/web/serve.ts ./apps/web/
 COPY --from=web-build /app/apps/web/dist ./apps/web/dist

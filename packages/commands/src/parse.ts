@@ -1,3 +1,4 @@
+import { BRAND } from "@cucabot/contract";
 import { Data, Option } from "effect";
 
 export type Command = Data.TaggedEnum<{
@@ -12,13 +13,27 @@ export type Command = Data.TaggedEnum<{
 
 export const Command = Data.taggedEnum<Command>();
 
+export const REREVIEW_CHECKBOX_LABEL = "🔁 re-review this PR";
+export const REREVIEW_CHECKBOX_UNCHECKED = `- [ ] ${REREVIEW_CHECKBOX_LABEL}`;
+
+const CHECKED_REREVIEW = /-\s*\[x\]\s*🔁\s*re-review this PR/i;
+
+/** Pure: true when someone ticked the interactive re-review checkbox on a review comment. */
+export const hasCheckedRereviewBox = (body: string): boolean => CHECKED_REREVIEW.test(body);
+
 const escape = (value: string) => value.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 
-/** Text after the bot trigger (`#slug`, `@slug` or a leading "slug,"), if present. */
+/**
+ * Text after the bot trigger (`#slug`, `@slug` or a leading "slug,"), if present.
+ * Always accepts `BRAND.botAlias` as an alias alongside the configured GitHub App slug.
+ */
 export const extractInvocation = (body: string, slug: string): Option.Option<string> => {
-  const name = escape(slug);
+  const alias = BRAND.botAlias;
+  const names =
+    slug.toLowerCase() === alias.toLowerCase() ? [escape(slug)] : [escape(slug), escape(alias)];
+  const group = `(?:${names.join("|")})`;
   const trigger = new RegExp(
-    String.raw`(?:^|\s)[#@]${name}\b[\s,:]*([\s\S]*)$|^\s*${name}\b[\s,:]*([\s\S]*)$`,
+    String.raw`(?:^|\s)[#@]${group}\b[\s,:]*([\s\S]*)$|^\s*${group}\b[\s,:]*([\s\S]*)$`,
     "i",
   );
   const match = trigger.exec(body.trim());
@@ -60,7 +75,7 @@ export const parseCommand = (body: string, slug: string): Option.Option<Command>
 
 export const helpText = (slug: string): string =>
   [
-    `### cucabot commands`,
+    `### ${BRAND.displayName} commands`,
     `| Command | What it does |`,
     `| --- | --- |`,
     `| \`#${slug} review\` | Review the changes since the last review |`,
@@ -68,6 +83,6 @@ export const helpText = (slug: string): string =>
     `| \`#${slug} summary\` | Regenerate the PR summary |`,
     `| \`#${slug} release notes\` | Draft release notes grouped into features, improvements and fixes |`,
     `| \`#${slug} compliance\` | Run a SOC 2 compliance scan of the diff |`,
-    `| \`#${slug} fix this\` (reply to a review comment) | Commit a fix for that comment |`,
+    `| \`@${slug} fix this\` (reply to a review comment) | Commit a fix for that comment |`,
     `| \`@${slug} <question>\` | Ask about this PR, the codebase or past decisions |`,
   ].join("\n");

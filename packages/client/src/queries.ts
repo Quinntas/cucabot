@@ -2,19 +2,33 @@ import type { AgentRunKind } from "@cucabot/contract";
 import { queryOptions } from "@tanstack/react-query";
 import type { Api } from "./api.ts";
 
+const scopeKey = (repoId?: number) => repoId ?? "all";
+
 /** Hierarchical query keys: invalidating a prefix refreshes everything below it. */
 export const queryKeys = {
   me: ["me"] as const,
+  cliTokens: ["cli-tokens"] as const,
   installations: ["installations"] as const,
   installation: (id: number) => ["installations", id] as const,
   repositories: (id: number) => ["installations", id, "repositories"] as const,
-  settings: (id: number) => ["installations", id, "settings"] as const,
-  credentials: (id: number) => ["installations", id, "credentials"] as const,
-  memories: (id: number) => ["installations", id, "memories"] as const,
+  settings: (id: number, repoId?: number) =>
+    ["installations", id, "settings", scopeKey(repoId)] as const,
+  settingsAll: (id: number) => ["installations", id, "settings"] as const,
+  credentials: (id: number, repoId?: number) =>
+    ["installations", id, "credentials", scopeKey(repoId)] as const,
+  credentialsAll: (id: number) => ["installations", id, "credentials"] as const,
+  memories: (id: number, repoId?: number) =>
+    ["installations", id, "memories", scopeKey(repoId)] as const,
+  memoriesAll: (id: number) => ["installations", id, "memories"] as const,
+  guidelines: (id: number, repoId?: number) =>
+    ["installations", id, "guidelines", scopeKey(repoId)] as const,
+  guidelinesAll: (id: number) => ["installations", id, "guidelines"] as const,
   sharedRules: (id: number) => ["installations", id, "shared-rules"] as const,
-  insights: (id: number, days: number) => ["installations", id, "insights", days] as const,
-  runs: (id: number, kind: AgentRunKind | undefined) =>
-    ["installations", id, "runs", kind ?? "all"] as const,
+  members: (id: number) => ["installations", id, "members"] as const,
+  insights: (id: number, days: number, repoId?: number) =>
+    ["installations", id, "insights", days, scopeKey(repoId)] as const,
+  runs: (id: number, kind: AgentRunKind | undefined, repoId?: number) =>
+    ["installations", id, "runs", kind ?? "all", scopeKey(repoId)] as const,
 };
 
 const MINUTE = 60_000;
@@ -22,28 +36,45 @@ const MINUTE = 60_000;
 /** Query option factories bound to an API client. */
 export const createQueries = (api: Api) => ({
   me: () => queryOptions({ queryKey: queryKeys.me, queryFn: api.me, staleTime: 5 * MINUTE }),
+  cliTokens: () => queryOptions({ queryKey: queryKeys.cliTokens, queryFn: api.cliTokens }),
   installations: () =>
     queryOptions({ queryKey: queryKeys.installations, queryFn: api.installations }),
   repositories: (id: number) =>
     queryOptions({ queryKey: queryKeys.repositories(id), queryFn: () => api.repositories(id) }),
-  settings: (id: number) =>
-    queryOptions({ queryKey: queryKeys.settings(id), queryFn: () => api.settings(id) }),
-  credentials: (id: number) =>
-    queryOptions({ queryKey: queryKeys.credentials(id), queryFn: () => api.credentials(id) }),
-  memories: (id: number) =>
-    queryOptions({ queryKey: queryKeys.memories(id), queryFn: () => api.memories(id) }),
+  settings: (id: number, repoId?: number) =>
+    queryOptions({
+      queryKey: queryKeys.settings(id, repoId),
+      queryFn: () => api.settings(id, repoId),
+    }),
+  credentials: (id: number, repoId?: number) =>
+    queryOptions({
+      queryKey: queryKeys.credentials(id, repoId),
+      queryFn: () => api.credentials(id, repoId),
+    }),
+  memories: (id: number, repoId?: number) =>
+    queryOptions({
+      queryKey: queryKeys.memories(id, repoId),
+      queryFn: () => api.memories(id, repoId),
+    }),
+  guidelines: (id: number, repoId?: number) =>
+    queryOptions({
+      queryKey: queryKeys.guidelines(id, repoId),
+      queryFn: () => api.guidelines(id, repoId),
+    }),
   sharedRules: (id: number) =>
     queryOptions({ queryKey: queryKeys.sharedRules(id), queryFn: () => api.sharedRules(id) }),
-  insights: (id: number, days: number) =>
+  members: (id: number) =>
+    queryOptions({ queryKey: queryKeys.members(id), queryFn: () => api.members(id) }),
+  insights: (id: number, days: number, repoId?: number) =>
     queryOptions({
-      queryKey: queryKeys.insights(id, days),
-      queryFn: () => api.insights(id, days),
+      queryKey: queryKeys.insights(id, days, repoId),
+      queryFn: () => api.insights(id, days, repoId),
       staleTime: MINUTE,
     }),
-  runs: (id: number, kind: AgentRunKind | undefined) =>
+  runs: (id: number, kind: AgentRunKind | undefined, repoId?: number) =>
     queryOptions({
-      queryKey: queryKeys.runs(id, kind),
-      queryFn: () => api.runs(id, kind, 200),
+      queryKey: queryKeys.runs(id, kind, repoId),
+      queryFn: () => api.runs(id, kind, 200, repoId),
       refetchInterval: 30_000,
     }),
 });

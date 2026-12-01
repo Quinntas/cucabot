@@ -3,7 +3,7 @@ import type { SecretFinding } from "@cucabot/security";
 import type { PreparedFinding, Severity } from "./finding.ts";
 import { isBlocking, type Verdict } from "./verdict.ts";
 
-const SEVERITY_BADGE: Readonly<Record<Severity, string>> = {
+const SEVERITY_LABEL: Readonly<Record<Severity, string>> = {
   critical: "🔴 Critical",
   high: "🟠 High",
   medium: "🟡 Medium",
@@ -11,24 +11,30 @@ const SEVERITY_BADGE: Readonly<Record<Severity, string>> = {
   info: "⚪ Info",
 };
 
+const REREVIEW_CHECKBOX = "- [ ] 🔁 re-review this PR";
+
 export interface RenderOptions {
   readonly codeSuggestions: boolean;
 }
 
-/** Pure: markdown body of an inline review comment. */
+/** Pure: markdown body of an inline review comment (clean, scannable Optibot style). */
 export const renderComment = (finding: PreparedFinding, options: RenderOptions): string => {
   const location =
     finding.placement === "outside-diff"
-      ? `\n\n📍 Actual location: \`${finding.path}:${finding.line}\``
+      ? `\n\n📍 Location: \`${finding.path}:${finding.line}\``
       : "";
   const suggestion =
     options.codeSuggestions && finding.placement === "inline" && finding.suggestion !== null
       ? `\n\n\`\`\`suggestion\n${finding.suggestion}\n\`\`\``
       : "";
-  const blocking = isBlocking(finding) ? " · **Blocker**" : "";
+  const tags = [
+    SEVERITY_LABEL[finding.severity],
+    finding.category,
+    ...(isBlocking(finding) ? ["**Blocker**"] : []),
+  ].join(" · ");
   return withMarker(
     `finding:${finding.fingerprint}`,
-    `**${SEVERITY_BADGE[finding.severity]}** · ${finding.category}${blocking}\n\n**${finding.title}**\n\n${finding.explanation}${location}${suggestion}`,
+    `**${finding.title}**\n\n${finding.explanation}${location}${suggestion}\n\n<sub>${tags}</sub>`,
   );
 };
 
@@ -62,7 +68,22 @@ export interface ReviewBodyInput {
   readonly guidelineFooter: ReadonlyArray<string>;
   readonly extraSections: ReadonlyArray<string>;
   readonly model: string;
+  readonly headSha?: string;
+  readonly durationMillis?: number;
+  readonly resolvedTitles?: ReadonlyArray<string>;
 }
+
+const formatDuration = (millis: number | undefined): string => {
+  if (millis === undefined || millis < 1000) {
+    return "less than a second";
+  }
+  const seconds = Math.round(millis / 1000);
+  if (seconds < 60) {
+    return `${seconds} second${seconds === 1 ? "" : "s"}`;
+  }
+  const minutes = Math.round(seconds / 60);
+  return `${minutes} minute${minutes === 1 ? "" : "s"}`;
+};
 
 const countBy = (findings: ReadonlyArray<PreparedFinding>) =>
   (["critical", "high", "medium", "low", "info"] as const)
@@ -71,7 +92,7 @@ const countBy = (findings: ReadonlyArray<PreparedFinding>) =>
         [severity, findings.filter((finding) => finding.severity === severity).length] as const,
     )
     .filter(([, count]) => count > 0)
-    .map(([severity, count]) => `${SEVERITY_BADGE[severity]}: ${count}`)
+    .map(([severity, count]) => `${SEVERITY_LABEL[severity]}: ${count}`)
     .join(" · ");
 
 const collapsible = (summary: string, lines: ReadonlyArray<string>) =>
@@ -79,26 +100,65 @@ const collapsible = (summary: string, lines: ReadonlyArray<string>) =>
     ? ""
     : `<details>\n<summary>${summary}</summary>\n\n${lines.join("\n")}\n</details>`;
 
-/** Pure: the top-level review body with verdict, counts and footers. */
+/** Pure: the top-level review body styled cleanly after Optibot. */
 export const renderReviewBody = (input: ReviewBodyInput): string => {
   const visible = input.findings.filter((finding) => finding.placement !== "suppressed");
+  const blockers = visible.filter(isBlocking);
   const outside = input.findings.filter(
     (finding) => finding.placement === "outside-diff" && finding.anchorLine === undefined,
   );
   const suppressed = input.findings.filter((finding) => finding.placement === "suppressed");
-  const headline =
-    input.verdict === "ready_to_merge" ? "✅ **Ready to Merge**" : "⛔ **Needs Changes**";
+  const resolved = input.resolvedTitles ?? [];
+
+  const statusLine =
+    input.verdict === "ready_to_merge"
+      ? "**Status:** Code Looks Good 👍"
+      : "**Status:** Needs Changes ⚠️";
+
+  const summaryLine =
+    input.verdict === "ready_to_merge"
+      ? visible.length === 0
+        ? "No blocking issues found."
+        : `No blocking issues found. (${countBy(visible)})`
+      : [
+          blockers.length > 0
+            ? `Found ${blockers.length} blocking issue${blockers.length === 1 ? "" : "s"}.`
+            : "",
+          input.secrets.length > 0
+            ? `Detected ${input.secrets.length} potential secret${input.secrets.length === 1 ? "" : "s"}.`
+            : "",
+          visible.length > 0 ? countBy(visible) : "",
+        ]
+          .filter((part) => part !== "")
+          .join(" ");
+
+  const shortSha = input.headSha?.slice(0, 7);
+  const commitScope = input.incremental
+    ? `Reviewed ${input.reviewedFiles} file${input.reviewedFiles === 1 ? "" : "s"} (changes since the last review${shortSha ? `, up to \`${shortSha}\`` : ""})`
+    : shortSha !== undefined
+      ? `Reviewed up to \`${shortSha}\``
+      : "Reviewed up to the latest commit";
+  const timing =
+    input.durationMillis === undefined
+      ? ""
+      : ` · ⏱️ Review completed in ${formatDuration(input.durationMillis)}`;
+
   const sections = [
-    `## cucabot review\n\n${headline}`,
-    `Reviewed ${input.reviewedFiles} file${input.reviewedFiles === 1 ? "" : "s"}${input.incremental ? " (changes since the last review)" : ""} · ${visible.length === 0 ? "no issues found" : countBy(visible)}`,
+    statusLine,
+    summaryLine,
+    collapsible(
+      `✅ Resolved since last review (${resolved.length})`,
+      resolved.map((title) => `- ${title}`),
+    ),
     input.secrets.length === 0
       ? ""
-      : `### 🔐 Possible secrets\n${input.secrets
-          .map(
+      : collapsible(
+          `🔐 Possible secrets (${input.secrets.length})`,
+          input.secrets.map(
             (secret) =>
               `- \`${secret.path}:${secret.line}\` — ${secret.title} (\`${secret.preview}\`)`,
-          )
-          .join("\n")}`,
+          ),
+        ),
     collapsible(
       `Findings outside the diff (${outside.length})`,
       outside.map(
@@ -112,10 +172,11 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
     ),
     ...input.extraSections,
     collapsible(
-      "Guidelines applied",
+      `Guidelines applied (${input.guidelineFooter.length})`,
       input.guidelineFooter.map((line) => `- ${line}`),
     ),
-    `<sub>Model: ${input.model} · Reply \`#cucabot review\` to re-run · resolve a thread or react 👎 to dismiss a finding</sub>`,
+    `📌 ${commitScope}${timing}`,
+    REREVIEW_CHECKBOX,
   ];
   return withMarker("review", sections.filter((section) => section !== "").join("\n\n"));
 };
