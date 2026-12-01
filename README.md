@@ -1,5 +1,3 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
 # cucabot
 
 A self-hosted AI code reviewer for GitHub. Bring your own model key, or sign in with your
@@ -185,5 +183,6 @@ bun run check       # oxfmt --check · oxlint --type-aware · tsc (TS 7, fully s
 bun run format      # oxfmt
 TEST_DATABASE_URL=postgres://… bun test   # also runs the Postgres integration tests
 ```
-#   c u c a b o t  
+#   c u c a b o t 
+ 
  
