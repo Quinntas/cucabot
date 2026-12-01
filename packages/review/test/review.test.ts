@@ -1,0 +1,240 @@
+import { describe, expect, test } from "bun:test";
+import { defaultRepoConfig, type ReviewSettings } from "@cucabot/config";
+import { type PullRequest, toChangedFile } from "@cucabot/github";
+import { Option } from "effect";
+import {
+  batchFiles,
+  decideVerdict,
+  dedupe,
+  draftComments,
+  exclusionReason,
+  findingFingerprint,
+  nearestLine,
+  postProcess,
+  type ReviewFinding,
+  renderReviewBody,
+  reviewableFiles,
+  reviewEvent,
+} from "../src/index.ts";
+
+const file = toChangedFile({
+  filename: "src/user.ts",
+  status: "modified",
+  additions: 3,
+  deletions: 0,
+  patch: [
+    "@@ -10,2 +10,5 @@",
+    " const a = 1;",
+    "+const b = user.name;",
+    "+const c = 3;",
+    "+const d = 4;",
+    " export {};",
+  ].join("\n"),
+});
+
+const finding = (overrides: Partial<ReviewFinding>): ReviewFinding => ({
+  path: "src/user.ts",
+  line: 11,
+  endLine: null,
+  severity: "high",
+  category: "bug",
+  blocker: false,
+  confidence: 0.9,
+  title: "Possible null dereference of user",
+  explanation: "user may be undefined",
+  suggestion: "const b = user?.name;",
+  ...overrides,
+});
+
+const settings = (overrides: Partial<ReviewSettings> = {}): ReviewSettings => ({
+  ...defaultRepoConfig.reviews,
+  ...overrides,
+});
+
+describe("postProcess", () => {
+  test("keeps valid findings inline and anchors near lines", () => {
+    const prepared = postProcess({
+      findings: [
+        finding({}),
+        finding({ line: 16, title: "Off by one in loop", category: "performance" }),
+      ],
+      files: [file],
+      settings: settings(),
+      dismissed: new Set(),
+      previouslyRaised: new Set(),
+    });
+    expect(prepared.map((item) => [item.placement, item.anchorLine])).toEqual([
+      ["inline", 11],
+      ["inline", 14],
+    ]);
+  });
+
+  test("lines far from the diff become outside-diff findings", () => {
+    const [prepared] = postProcess({
+      findings: [finding({ line: 200 })],
+      files: [file],
+      settings: settings(),
+      dismissed: new Set(),
+      previouslyRaised: new Set(),
+    });
+    expect(prepared?.placement).toBe("outside-diff");
+    expect(prepared?.anchorLine).toBeUndefined();
+  });
+
+  test("outside-diff comments anchor to the first changed line when enabled", () => {
+    const [prepared] = postProcess({
+      findings: [finding({ line: 200 })],
+      files: [file],
+      settings: settings({ outsideDiffComments: true }),
+      dismissed: new Set(),
+      previouslyRaised: new Set(),
+    });
+    expect(prepared?.anchorLine).toBe(10);
+  });
+
+  test("drops dismissed fingerprints, low-confidence and style findings at medium", () => {
+    const dismissedFinding = finding({ title: "Dismissed issue" });
+    const prepared = postProcess({
+      findings: [
+        dismissedFinding,
+        finding({ title: "Weak", confidence: 0.2 }),
+        finding({ title: "Style nit", category: "style", severity: "low" }),
+      ],
+      files: [file],
+      settings: settings(),
+      dismissed: new Set([findingFingerprint(dismissedFinding)]),
+      previouslyRaised: new Set(),
+    });
+    expect(prepared).toEqual([]);
+  });
+
+  test("suppressRepeated moves previously raised issues to a collapsed section", () => {
+    const [prepared] = postProcess({
+      findings: [finding({})],
+      files: [file],
+      settings: settings({ suppressRepeated: true }),
+      dismissed: new Set(),
+      previouslyRaised: new Set([findingFingerprint(finding({}))]),
+    });
+    expect(prepared?.placement).toBe("suppressed");
+  });
+
+  test("dedupe keeps the strongest duplicate", () => {
+    const kept = dedupe([
+      finding({ severity: "medium" }),
+      finding({ line: 12, severity: "critical" }),
+    ]);
+    expect(kept.map((item) => item.severity)).toEqual(["critical"]);
+  });
+
+  test("nearestLine searches outward", () => {
+    expect(nearestLine(new Set([5, 9]), 7, 2)).toBe(5);
+    expect(nearestLine(new Set([9]), 1, 2)).toBeUndefined();
+  });
+});
+
+describe("verdict and rendering", () => {
+  const prepared = postProcess({
+    findings: [finding({ blocker: true })],
+    files: [file],
+    settings: settings(),
+    dismissed: new Set(),
+    previouslyRaised: new Set(),
+  });
+
+  test("blockers mean needs changes", () => {
+    expect(decideVerdict(prepared)).toBe("needs_changes");
+    expect(decideVerdict([])).toBe("ready_to_merge");
+  });
+
+  test("review events respect approval settings", () => {
+    expect(reviewEvent("ready_to_merge", settings())).toBe("COMMENT");
+    expect(reviewEvent("ready_to_merge", settings({ allowApprove: true }))).toBe("APPROVE");
+    expect(
+      reviewEvent("needs_changes", settings({ allowApprove: true, requestChanges: true })),
+    ).toBe("REQUEST_CHANGES");
+  });
+
+  test("comments include suggestions and markers", () => {
+    const [comment] = draftComments(prepared, { codeSuggestions: true });
+    expect(comment?.line).toBe(11);
+    expect(comment?.body).toContain("```suggestion");
+    expect(comment?.body).toContain("<!-- cucabot:finding:");
+  });
+
+  test("review body shows the verdict and counts", () => {
+    const body = renderReviewBody({
+      verdict: "needs_changes",
+      findings: prepared,
+      secrets: [],
+      reviewedFiles: 1,
+      incremental: true,
+      guidelineFooter: ["REVIEW.md — Auto-detected"],
+      extraSections: [],
+      model: "m",
+    });
+    expect(body).toContain("Needs Changes");
+    expect(body).toContain("changes since the last review");
+    expect(body).toContain("Guidelines applied");
+  });
+});
+
+describe("planning", () => {
+  test("skips lockfiles, removed files and configured globs", () => {
+    const lock = toChangedFile({
+      filename: "bun.lock",
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      patch: "@@ -1 +1 @@\n+x",
+    });
+    const docs = toChangedFile({
+      filename: "docs/a.md",
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      patch: "@@ -1 +1 @@\n+x",
+    });
+    expect(
+      reviewableFiles([file, lock, docs], settings({ skipFiles: ["docs/**"] })).map(
+        (item) => item.path,
+      ),
+    ).toEqual(["src/user.ts"]);
+  });
+
+  test("batches by token budget", () => {
+    expect(batchFiles([file, file, file], 10)).toHaveLength(3);
+    expect(batchFiles([file, file, file], 100_000)).toHaveLength(1);
+  });
+
+  test("exclusion rules", () => {
+    const pull: PullRequest = {
+      number: 1,
+      title: "Bump deps",
+      body: null,
+      state: "open",
+      draft: true,
+      merged: false,
+      merged_at: null,
+      closed_at: null,
+      created_at: "2026-12-01T00:00:00Z",
+      html_url: "https://github.com/acme/app/pull/1",
+      user: { login: "dependabot[bot]", id: 1, type: "Bot" },
+      labels: [{ name: "wontfix" }],
+      head: { sha: "a", ref: "deps", repo: null },
+      base: { sha: "b", ref: "main", repo: { id: 1, full_name: "acme/app" } },
+      additions: 0,
+      deletions: 0,
+      changed_files: 0,
+    };
+    expect(Option.getOrNull(exclusionReason(pull, settings(), false))).toBe(
+      "draft pull requests are skipped",
+    );
+    expect(
+      Option.getOrNull(
+        exclusionReason(pull, settings({ onDraft: true, excludedLabels: ["wontfix"] }), false),
+      ),
+    ).toBe('excluded label "wontfix"');
+    expect(Option.isNone(exclusionReason(pull, settings(), true))).toBe(true);
+  });
+});

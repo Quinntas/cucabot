@@ -1,0 +1,50 @@
+{
+  "name": "cucabot",
+  "private": true,
+  "workspaces": {
+    "packages": [
+      "apps/*",
+      "packages/*"
+    ],
+    "catalog": {
+      "@effect/ai-anthropic": "4.1.7",
+      "@effect/ai-openai-compat": "4.1.7",
+      "@effect/platform-bun": "4.1.7",
+      "@effect/sql-pg": "4.1.7",
+      "@types/bun": "1.4.5",
+      "@vscode/tree-sitter-wasm": "0.3.1",
+      "better-auth": "1.7.29",
+      "drizzle-kit": "1.0.0-rc.6",
+      "drizzle-orm": "1.0.0-rc.6",
+      "effect": "4.1.7"
+    }
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch apps/server/src/main.ts",
+    "start": "bun apps/server/src/main.ts",
+    "dev:web": "bun run --cwd apps/web dev",
+    "build:web": "bun run --cwd apps/web build",
+    "start:web": "bun run --cwd apps/web start",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p packages/ui/tsconfig.json && tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
+    "lint": "oxlint --type-aware --deny-warnings",
+    "lint:fix": "oxlint --type-aware --fix",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "test": "bun test",
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun run test",
+    "db:generate": "bun run --cwd packages/db generate",
+    "db:migrate": "bun run --cwd packages/db migrate"
+  },
+  "devDependencies": {
+    "@types/bun": "catalog:",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "bun": ">=1.3.14"
+  },
+  "packageManager": "bun@1.3.14"
+}

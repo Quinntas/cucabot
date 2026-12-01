@@ -1,0 +1,22 @@
+{
+  "name": "@cucabot/client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/contract": "workspace:*",
+    "@tanstack/react-query": "5.108.4",
+    "better-auth": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "react": "19.3.1"
+  },
+  "peerDependencies": {
+    "react": "*"
+  }
+}

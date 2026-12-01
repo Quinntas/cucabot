@@ -1,0 +1,30 @@
+{
+  "name": "@cucabot/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/main.ts",
+    "start": "bun src/main.ts"
+  },
+  "dependencies": {
+    "@cucabot/auth": "workspace:*",
+    "@cucabot/automations": "workspace:*",
+    "@cucabot/code-graph": "workspace:*",
+    "@cucabot/config": "workspace:*",
+    "@cucabot/credentials": "workspace:*",
+    "@cucabot/db": "workspace:*",
+    "@cucabot/github": "workspace:*",
+    "@cucabot/guidelines": "workspace:*",
+    "@cucabot/http": "workspace:*",
+    "@cucabot/insights": "workspace:*",
+    "@cucabot/integrations": "workspace:*",
+    "@cucabot/jobs": "workspace:*",
+    "@cucabot/llm": "workspace:*",
+    "@cucabot/memory": "workspace:*",
+    "@cucabot/review": "workspace:*",
+    "@cucabot/tenancy": "workspace:*",
+    "@effect/platform-bun": "catalog:",
+    "effect": "catalog:"
+  }
+}

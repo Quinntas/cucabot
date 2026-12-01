@@ -1,0 +1,20 @@
+{
+  "name": "@cucabot/code-graph",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/core": "workspace:*",
+    "@cucabot/db": "workspace:*",
+    "@cucabot/github": "workspace:*",
+    "@vscode/tree-sitter-wasm": "catalog:",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@cucabot/config": "workspace:*"
+  }
+}

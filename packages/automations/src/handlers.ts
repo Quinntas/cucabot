@@ -1,0 +1,615 @@
+import {
+  answerQuestion,
+  applyReviewFix,
+  bundleDependencies,
+  fixCi,
+  generateReleaseNotes,
+} from "@cucabot/agents";
+import { CodeGraph } from "@cucabot/code-graph";
+import { type RepoConfig, resolveRepoConfig } from "@cucabot/config";
+import type { AgentRunKind, AgentRunStatus } from "@cucabot/db";
+import {
+  Checkout,
+  GitHubApp,
+  hasMarker,
+  type RepoCoordinates,
+  renderNumberedDiff,
+} from "@cucabot/github";
+import { Guidelines } from "@cucabot/guidelines";
+import { Integrations } from "@cucabot/integrations";
+import { Insights, digestText } from "@cucabot/insights";
+import { type JobHandlers, type JobOf, JobQueue, NonRetryableError } from "@cucabot/jobs";
+import { Models, type ModelTier } from "@cucabot/llm";
+import { Memories, renderMemories } from "@cucabot/memory";
+import { generateSummary, renderSummary, Reviewer, ReviewStore } from "@cucabot/review";
+import { renderComplianceReport, runComplianceScan } from "@cucabot/security";
+import { Tenancy } from "@cucabot/tenancy";
+import { Clock, Effect, Option } from "effect";
+import { loadRepoConfig } from "./repoConfig.ts";
+
+interface RepoJob {
+  readonly installationId: number;
+  readonly repoId: number;
+  readonly owner: string;
+  readonly repo: string;
+}
+
+interface RunReport {
+  readonly status?: AgentRunStatus;
+  readonly summary: string;
+  readonly model?: string;
+  readonly details?: Readonly<Record<string, unknown>>;
+}
+
+const truncateDiff = (text: string) =>
+  text.length > 120_000 ? `${text.slice(0, 120_000)}\n…` : text;
+
+/** Pure: whether a review trigger should run under the repository settings. */
+export const shouldAutoReview = (trigger: string, config: RepoConfig): boolean => {
+  const { auto, onPush, afterWorkflow } = config.reviews;
+  if (trigger === "command") {
+    return true;
+  }
+  if (trigger === "workflow") {
+    return afterWorkflow;
+  }
+  if (!auto || afterWorkflow) {
+    return false;
+  }
+  return trigger !== "synchronize" || onPush;
+};
+
+/**
+ * Builds the handler for every job type. Each handler loads the repository
+ * context, resolves the repo config from the base branch and delegates to the
+ * feature packages; every run is recorded for insights.
+ */
+export const makeJobHandlers = Effect.gen(function* () {
+  const github = yield* GitHubApp;
+  const checkout = yield* Checkout;
+  const tenancy = yield* Tenancy;
+  const models = yield* Models;
+  const reviewer = yield* Reviewer;
+  const store = yield* ReviewStore;
+  const graph = yield* CodeGraph;
+  const guidelines = yield* Guidelines;
+  const memories = yield* Memories;
+  const integrations = yield* Integrations;
+  const insights = yield* Insights;
+  const queue = yield* JobQueue;
+
+  const repoContext = (job: RepoJob) =>
+    Effect.gen(function* () {
+      const client = github.forInstallation(job.installationId);
+      const coordinates: RepoCoordinates = { owner: job.owner, repo: job.repo };
+      const settings = yield* tenancy.settings(job.installationId);
+      const config = (ref: string) => loadRepoConfig(client, coordinates, ref, settings);
+      return { client, coordinates, settings, config };
+    });
+
+  const llmFor = (installationId: number, tier: ModelTier, config: RepoConfig) =>
+    models
+      .forInstallation(
+        installationId,
+        tier,
+        tier === "review" ? config.models.review : config.models.fast,
+      )
+      .pipe(
+        Effect.catchTag("CredentialError", (error) =>
+          Effect.fail(new NonRetryableError({ message: error.message })),
+        ),
+      );
+
+  /** Records an agent run (success or failure) with its duration. */
+  const recorded = <E, R>(
+    kind: AgentRunKind,
+    job: { readonly installationId: number; readonly repoId?: number; readonly number?: number },
+    work: Effect.Effect<RunReport, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      const startedAt = yield* Clock.currentTimeMillis;
+      const elapsed = Clock.currentTimeMillis.pipe(Effect.map((now) => now - startedAt));
+      const scope = {
+        installationId: job.installationId,
+        ...(job.repoId === undefined ? {} : { repoId: job.repoId }),
+        ...(job.number === undefined ? {} : { prNumber: job.number }),
+        kind,
+      };
+      return yield* work.pipe(
+        Effect.tap((report) =>
+          elapsed.pipe(
+            Effect.flatMap((durationMillis) =>
+              store.recordRun({
+                ...scope,
+                ...report,
+                status: report.status ?? "succeeded",
+                durationMillis,
+              }),
+            ),
+          ),
+        ),
+        Effect.tapError((error) =>
+          elapsed.pipe(
+            Effect.flatMap((durationMillis) =>
+              store.recordRun({
+                ...scope,
+                status: "failed",
+                summary: String(error).slice(0, 500),
+                durationMillis,
+              }),
+            ),
+            Effect.ignore,
+          ),
+        ),
+        Effect.asVoid,
+      );
+    });
+
+  const SyncInstallation = (job: JobOf<"SyncInstallation">) =>
+    Effect.gen(function* () {
+      const client = github.forInstallation(job.installationId);
+      const repositories = yield* client.listInstallationRepositories();
+      yield* tenancy.upsertRepositories(
+        job.installationId,
+        repositories.map((repository) => ({
+          id: repository.id,
+          owner: repository.owner.login,
+          name: repository.name,
+          defaultBranch: repository.default_branch,
+          private: repository.private,
+        })),
+      );
+      yield* Effect.forEach(
+        repositories,
+        (repository) =>
+          client
+            .getBranchSha(
+              { owner: repository.owner.login, repo: repository.name },
+              repository.default_branch,
+            )
+            .pipe(
+              Effect.flatMap((sha) =>
+                queue.enqueue(
+                  {
+                    _tag: "IndexRepository",
+                    installationId: job.installationId,
+                    repoId: repository.id,
+                    owner: repository.owner.login,
+                    repo: repository.name,
+                    sha,
+                  },
+                  { dedupeKey: `index:${repository.id}:${sha}` },
+                ),
+              ),
+              Effect.catchTag("GitHubError", (error) =>
+                Effect.logWarning(`Cannot index ${repository.full_name}: ${error.message}`),
+              ),
+            ),
+        { discard: true, concurrency: 4 },
+      );
+    });
+
+  const IndexRepository = (job: JobOf<"IndexRepository">) =>
+    recorded(
+      "index",
+      job,
+      Effect.gen(function* () {
+        const context = yield* repoContext(job);
+        const config = yield* context.config(job.sha);
+        if (!config.codeGraph.enabled) {
+          return { status: "skipped", summary: "code graph disabled" } satisfies RunReport;
+        }
+        const stats = yield* graph.index({
+          target: { installationId: job.installationId, owner: job.owner, repo: job.repo },
+          repoId: job.repoId,
+          sha: job.sha,
+          maxFileBytes: config.codeGraph.maxFileBytes,
+          ...(job.changedPaths === undefined ? {} : { changedPaths: job.changedPaths }),
+          ...(job.removedPaths === undefined ? {} : { removedPaths: job.removedPaths }),
+        });
+        yield* tenancy.markIndexed(job.repoId, job.sha);
+        return {
+          summary: `${stats.parsed} files, ${stats.symbols} symbols, ${stats.edges} edges`,
+          details: { ...stats, sha: job.sha },
+        } satisfies RunReport;
+      }),
+    );
+
+  const ReviewPullRequest = (job: JobOf<"ReviewPullRequest">) =>
+    Effect.gen(function* () {
+      const context = yield* repoContext(job);
+      const pull = yield* context.client.getPull(context.coordinates, job.number);
+      const config = yield* context.config(pull.base.ref);
+      if (!shouldAutoReview(job.trigger, config)) {
+        return;
+      }
+      const llm = yield* llmFor(job.installationId, "review", config);
+      const jira = config.integrations.jiraValidation
+        ? yield* integrations.jiraCheck(job.installationId, pull.title, pull.head.ref)
+        : { key: Option.none<string>(), section: Option.none<string>() };
+      const outcome = yield* reviewer.review({
+        installationId: job.installationId,
+        repoId: job.repoId,
+        coordinates: context.coordinates,
+        number: job.number,
+        mode: job.mode,
+        manual: job.trigger === "command",
+        client: context.client,
+        config,
+        llm,
+        jiraKey: Option.getOrNull(jira.key),
+        extraSections: Option.toArray(jira.section),
+      });
+      if (outcome._tag === "Skipped") {
+        yield* Effect.logInfo(`Review skipped: ${outcome.reason}`);
+      }
+    });
+
+  const SummarizePullRequest = (job: JobOf<"SummarizePullRequest">) =>
+    Effect.gen(function* () {
+      const context = yield* repoContext(job);
+      const pull = yield* context.client.getPull(context.coordinates, job.number);
+      const config = yield* context.config(pull.base.ref);
+      if (!job.manual && !config.summary.auto) {
+        return;
+      }
+      yield* recorded(
+        "summary",
+        job,
+        Effect.gen(function* () {
+          const llm = yield* llmFor(job.installationId, "fast", config);
+          const files = yield* reviewer.changedFiles(
+            context.client,
+            context.coordinates,
+            job.number,
+          );
+          const graphContext = yield* reviewer.contextFor(
+            job.repoId,
+            files,
+            (path) => context.client.getFileContent(context.coordinates, path, pull.head.sha),
+            config,
+          );
+          const summary = yield* generateSummary(llm, {
+            title: pull.title,
+            description: pull.body ?? "",
+            files,
+            context: graphContext,
+          });
+          const body = renderSummary(summary, config.summary.level, files);
+          const key = { repoId: job.repoId, number: job.number };
+          const row = yield* store.getPull(key);
+          const known = Option.flatMap(row, (value) =>
+            Option.fromNullishOr(value.summaryCommentId),
+          );
+          const existing = Option.isSome(known)
+            ? known
+            : Option.map(
+                Option.fromNullishOr(
+                  (yield* context.client.listIssueComments(context.coordinates, job.number)).find(
+                    (comment) => hasMarker("summary", comment.body),
+                  ),
+                ),
+                (comment) => comment.id,
+              );
+          const comment = Option.isSome(existing)
+            ? yield* context.client.updateIssueComment(context.coordinates, existing.value, body)
+            : yield* context.client.createIssueComment(context.coordinates, job.number, body);
+          yield* store.upsertPull(job.installationId, job.repoId, pull);
+          yield* store.setSummaryComment(key, comment.id);
+          return { summary: "summary posted", model: llm.model } satisfies RunReport;
+        }),
+      );
+    });
+
+  const AnswerQuestion = (job: JobOf<"AnswerQuestion">) =>
+    recorded(
+      "answer",
+      job,
+      Effect.gen(function* () {
+        const context = yield* repoContext(job);
+        const pull = yield* context.client.getPull(context.coordinates, job.number);
+        const config = yield* context.config(pull.base.ref);
+        const llm = yield* llmFor(job.installationId, "review", config);
+        const files = yield* reviewer.changedFiles(context.client, context.coordinates, job.number);
+        const readFile = (path: string) =>
+          context.client.getFileContent(context.coordinates, path, pull.head.sha);
+        const graphContext = yield* reviewer.contextFor(job.repoId, files, readFile, config);
+        const learned = yield* memories.relevant(
+          job.installationId,
+          job.repoId,
+          files.map((file) => file.path),
+          job.question,
+          8,
+        );
+        yield* answerQuestion({
+          client: context.client,
+          coordinates: context.coordinates,
+          number: job.number,
+          commentId: job.commentId,
+          commentKind: job.commentKind,
+          question: job.question,
+          author: job.author,
+          files,
+          context: graphContext,
+          memories: renderMemories(learned),
+          llm,
+        });
+        return { summary: "answered question", model: llm.model } satisfies RunReport;
+      }),
+    );
+
+  const ApplyReviewFix = (job: JobOf<"ApplyReviewFix">) =>
+    recorded(
+      "review_fix",
+      job,
+      Effect.gen(function* () {
+        const context = yield* repoContext(job);
+        const pull = yield* context.client.getPull(context.coordinates, job.number);
+        const config = yield* context.config(pull.base.ref);
+        if (!config.agents.reviewFixer) {
+          yield* context.client.replyToReviewComment(
+            context.coordinates,
+            job.number,
+            job.commentId,
+            "The review fixer is disabled for this repository (`agents.reviewFixer`).",
+          );
+          return { status: "skipped", summary: "review fixer disabled" } satisfies RunReport;
+        }
+        const llm = yield* llmFor(job.installationId, "review", config);
+        const outcome = yield* applyReviewFix({
+          client: context.client,
+          coordinates: context.coordinates,
+          number: job.number,
+          commentId: job.commentId,
+          instruction: job.instruction,
+          author: job.author,
+          llm,
+          context: "",
+        });
+        return {
+          status: outcome._tag === "Committed" ? "succeeded" : "skipped",
+          summary: outcome._tag === "Committed" ? `committed ${outcome.sha}` : outcome.reason,
+          model: llm.model,
+        } satisfies RunReport;
+      }),
+    );
+
+  const GenerateReleaseNotes = (job: JobOf<"GenerateReleaseNotes">) =>
+    recorded(
+      "release_notes",
+      job,
+      Effect.gen(function* () {
+        const context = yield* repoContext(job);
+        const pull = yield* context.client.getPull(context.coordinates, job.number);
+        const config = yield* context.config(pull.base.ref);
+        const llm = yield* llmFor(job.installationId, "fast", config);
+        yield* generateReleaseNotes({
+          client: context.client,
+          coordinates: context.coordinates,
+          number: job.number,
+          llm,
+        });
+        return { summary: "release notes posted", model: llm.model } satisfies RunReport;
+      }),
+    );
+
+  const RunComplianceScan = (job: JobOf<"RunComplianceScan">) =>
+    recorded(
+      "compliance",
+      job,
+      Effect.gen(function* () {
+        const context = yield* repoContext(job);
+        const pull = yield* context.client.getPull(context.coordinates, job.number);
+        const config = yield* context.config(pull.base.ref);
+        const llm = yield* llmFor(job.installationId, "review", config);
+        const files = yield* reviewer.changedFiles(context.client, context.coordinates, job.number);
+        const graphContext = yield* reviewer.contextFor(
+          job.repoId,
+          files,
+          (path) => context.client.getFileContent(context.coordinates, path, pull.head.sha),
+          config,
+        );
+        const report = yield* runComplianceScan(
+          llm,
+          truncateDiff(files.map(renderNumberedDiff).join("\n\n")),
+          graphContext,
+        );
+        yield* context.client.createIssueComment(
+          context.coordinates,
+          job.number,
+          renderComplianceReport(report),
+        );
+        return {
+          summary: `${report.findings.length} compliance finding(s)`,
+          model: llm.model,
+        } satisfies RunReport;
+      }),
+    );
+
+  const FixCi = (job: JobOf<"FixCi">) =>
+    Effect.gen(function* () {
+      const context = yield* repoContext(job);
+      const pull = yield* context.client.getPull(context.coordinates, job.number);
+      const config = yield* context.config(pull.base.ref);
+      const isFork = pull.head.repo === null || pull.head.repo.id !== pull.base.repo.id;
+      if (
+        !config.agents.ciFixer ||
+        isFork ||
+        pull.state !== "open" ||
+        pull.head.sha !== job.headSha
+      ) {
+        return;
+      }
+      const attempts = yield* store.countRuns(job.installationId, job.repoId, job.number, "ci_fix");
+      if (attempts >= config.agents.maxCiFixAttempts) {
+        yield* Effect.logInfo(`CI fixer attempt limit reached for #${job.number}`);
+        return;
+      }
+      yield* recorded(
+        "ci_fix",
+        job,
+        Effect.gen(function* () {
+          const llm = yield* llmFor(job.installationId, "review", config);
+          const files = yield* reviewer.changedFiles(
+            context.client,
+            context.coordinates,
+            job.number,
+          );
+          const outcome = yield* fixCi({
+            client: context.client,
+            coordinates: context.coordinates,
+            runId: job.runId,
+            prNumber: job.number,
+            headBranch: job.headBranch,
+            headSha: job.headSha,
+            changedPaths: files.map((file) => file.path),
+            llm,
+          });
+          return {
+            status: outcome._tag === "Committed" ? "succeeded" : "skipped",
+            summary:
+              outcome._tag === "Committed"
+                ? `pushed ${outcome.sha}: ${outcome.rootCause}`
+                : outcome._tag,
+            model: llm.model,
+            details: { headSha: job.headSha, runId: job.runId, outcome: outcome._tag },
+          } satisfies RunReport;
+        }),
+      );
+    });
+
+  const ExtractMemories = (job: JobOf<"ExtractMemories">) =>
+    recorded(
+      "memory",
+      job,
+      Effect.gen(function* () {
+        const context = yield* repoContext(job);
+        const repository = yield* context.client.getRepository(context.coordinates);
+        const config = yield* context.config(repository.default_branch);
+        const acted = (yield* store.findingsFor({ repoId: job.repoId, number: job.number })).filter(
+          (finding) => finding.status === "fixed",
+        );
+        if (acted.length === 0) {
+          return { status: "skipped", summary: "no acted-on feedback" } satisfies RunReport;
+        }
+        const llm = yield* llmFor(job.installationId, "fast", config);
+        const learned = yield* memories.learn({
+          installationId: job.installationId,
+          repoId: job.repoId,
+          source: `${job.owner}/${job.repo}#${job.number}`,
+          findings: acted.map((finding) => ({
+            path: finding.path,
+            category: finding.category,
+            severity: finding.severity,
+            title: finding.title,
+            body: finding.body,
+          })),
+          llm,
+        });
+        return {
+          summary: `${learned} memories learned or reinforced`,
+          model: llm.model,
+        } satisfies RunReport;
+      }),
+    );
+
+  const BundleDependencies = (job: JobOf<"BundleDependencies">) =>
+    Effect.gen(function* () {
+      const context = yield* repoContext(job);
+      const repository = yield* context.client.getRepository(context.coordinates);
+      const config = yield* context.config(repository.default_branch);
+      if (!config.agents.dependencyBundler) {
+        return;
+      }
+      yield* recorded(
+        "dependency_bundle",
+        job,
+        Effect.gen(function* () {
+          const llm = yield* llmFor(job.installationId, "fast", config);
+          const outcome = yield* bundleDependencies({
+            checkout,
+            target: { installationId: job.installationId, owner: job.owner, repo: job.repo },
+            client: context.client,
+            coordinates: context.coordinates,
+            defaultBranch: repository.default_branch,
+            llm,
+          });
+          return outcome._tag === "Skipped"
+            ? ({ status: "skipped", summary: outcome.reason } satisfies RunReport)
+            : ({
+                summary: `bundled ${outcome.merged.length} PRs into #${outcome.pullNumber ?? "?"}`,
+                details: { merged: outcome.merged, conflicts: outcome.conflicts },
+              } satisfies RunReport);
+        }),
+      );
+    });
+
+  const SyncSharedRules = (job: JobOf<"SyncSharedRules">) =>
+    Effect.gen(function* () {
+      const settings = yield* tenancy.settings(job.installationId);
+      if (settings.sharedRules === undefined) {
+        return;
+      }
+      const result = yield* guidelines.syncSharedRules({
+        client: github.forInstallation(job.installationId),
+        installationId: job.installationId,
+        repo: settings.sharedRules.repo,
+        ...(settings.sharedRules.branch === undefined
+          ? {}
+          : { branch: settings.sharedRules.branch }),
+        ...(settings.sharedRules.root === undefined ? {} : { root: settings.sharedRules.root }),
+      });
+      yield* Effect.logInfo(
+        `Shared rules mapped: ${result.mapped}, skipped: ${result.skipped.length}`,
+      );
+    });
+
+  const MaintainMemories = (job: JobOf<"MaintainMemories">) =>
+    memories.maintain(job.installationId).pipe(
+      Effect.tap((result) => Effect.logInfo("Memory maintenance", result)),
+      Effect.asVoid,
+    );
+
+  const SendDigest = (job: JobOf<"SendDigest">) =>
+    recorded(
+      "digest",
+      job,
+      Effect.gen(function* () {
+        const installation = yield* tenancy.getInstallation(job.installationId);
+        if (Option.isNone(installation)) {
+          return { status: "skipped", summary: "installation not found" } satisfies RunReport;
+        }
+        const settings = yield* tenancy.settings(job.installationId);
+        const defaults = yield* resolveRepoConfig([settings.defaults ?? {}]);
+        if (!defaults.integrations.slackDigest) {
+          return { status: "skipped", summary: "slack digest disabled" } satisfies RunReport;
+        }
+        const data = yield* insights.overview(job.installationId, 7);
+        const delivered = yield* integrations.postSlack(
+          job.installationId,
+          digestText(installation.value.accountLogin, data),
+        );
+        return delivered
+          ? ({ summary: "digest delivered" } satisfies RunReport)
+          : ({ status: "skipped", summary: "slack not configured" } satisfies RunReport);
+      }),
+    );
+
+  const handlers: JobHandlers<never> = {
+    SyncInstallation,
+    IndexRepository,
+    ReviewPullRequest,
+    SummarizePullRequest,
+    AnswerQuestion,
+    ApplyReviewFix,
+    GenerateReleaseNotes,
+    RunComplianceScan,
+    FixCi,
+    ExtractMemories,
+    BundleDependencies,
+    SyncSharedRules,
+    MaintainMemories,
+    SendDigest,
+  };
+  return handlers;
+});

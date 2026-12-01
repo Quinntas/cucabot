@@ -1,0 +1,22 @@
+{
+  "name": "@cucabot/review",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/code-graph": "workspace:*",
+    "@cucabot/config": "workspace:*",
+    "@cucabot/core": "workspace:*",
+    "@cucabot/db": "workspace:*",
+    "@cucabot/github": "workspace:*",
+    "@cucabot/guidelines": "workspace:*",
+    "@cucabot/llm": "workspace:*",
+    "@cucabot/memory": "workspace:*",
+    "@cucabot/security": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:"
+  }
+}

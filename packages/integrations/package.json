@@ -1,0 +1,15 @@
+{
+  "name": "@cucabot/integrations",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/auth": "workspace:*",
+    "@cucabot/db": "workspace:*",
+    "@cucabot/tenancy": "workspace:*",
+    "effect": "catalog:"
+  }
+}

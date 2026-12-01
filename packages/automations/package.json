@@ -1,0 +1,27 @@
+{
+  "name": "@cucabot/automations",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/agents": "workspace:*",
+    "@cucabot/code-graph": "workspace:*",
+    "@cucabot/commands": "workspace:*",
+    "@cucabot/config": "workspace:*",
+    "@cucabot/db": "workspace:*",
+    "@cucabot/github": "workspace:*",
+    "@cucabot/guidelines": "workspace:*",
+    "@cucabot/insights": "workspace:*",
+    "@cucabot/integrations": "workspace:*",
+    "@cucabot/jobs": "workspace:*",
+    "@cucabot/llm": "workspace:*",
+    "@cucabot/memory": "workspace:*",
+    "@cucabot/review": "workspace:*",
+    "@cucabot/security": "workspace:*",
+    "@cucabot/tenancy": "workspace:*",
+    "effect": "catalog:"
+  }
+}

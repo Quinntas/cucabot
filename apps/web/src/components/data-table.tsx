@@ -1,0 +1,184 @@
+import { Button } from "@cucabot/ui/components/button";
+import { Input } from "@cucabot/ui/components/input";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@cucabot/ui/components/table";
+import { cn } from "@cucabot/ui/lib/utils";
+import {
+  type ColumnDef,
+  type RowData,
+  columnFilteringFeature,
+  createFilteredRowModel,
+  createPaginatedRowModel,
+  createSortedRowModel,
+  filterFn_includesString,
+  globalFilteringFeature,
+  rowPaginationFeature,
+  rowSortingFeature,
+  sortFn_alphanumeric,
+  sortFn_basic,
+  sortFn_datetime,
+  sortFn_text,
+  tableFeatures,
+  useTable,
+} from "@tanstack/react-table";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { type ReactNode, useMemo } from "react";
+
+/** Features shared by every dashboard table (client-side sort, search, pagination). */
+export const dataTableFeatures = tableFeatures({
+  rowSortingFeature,
+  columnFilteringFeature,
+  globalFilteringFeature,
+  rowPaginationFeature,
+  sortedRowModel: createSortedRowModel(),
+  filteredRowModel: createFilteredRowModel(),
+  paginatedRowModel: createPaginatedRowModel(),
+  sortFns: {
+    alphanumeric: sortFn_alphanumeric,
+    text: sortFn_text,
+    datetime: sortFn_datetime,
+    basic: sortFn_basic,
+  },
+  filterFns: { includesString: filterFn_includesString },
+});
+
+export type DataTableFeatures = typeof dataTableFeatures;
+export type DataTableColumn<TData extends RowData> = ColumnDef<DataTableFeatures, TData>;
+
+export interface DataTableProps<TData extends RowData> {
+  readonly data: ReadonlyArray<TData>;
+  readonly columns: ReadonlyArray<DataTableColumn<TData>>;
+  readonly searchPlaceholder?: string;
+  readonly empty: ReactNode;
+  readonly toolbar?: ReactNode;
+  readonly pageSize?: number;
+}
+
+/** TanStack Table v9 + shadcn table with search, sorting and pagination. */
+export function DataTable<TData extends RowData>({
+  data,
+  columns,
+  searchPlaceholder,
+  empty,
+  toolbar,
+  pageSize = 25,
+}: DataTableProps<TData>) {
+  // Query results and module-level columns are referentially stable; copying
+  // inside memos keeps row models from being invalidated on every render.
+  const rows = useMemo(() => [...data], [data]);
+  const columnDefs = useMemo(() => [...columns], [columns]);
+  const table = useTable({
+    features: dataTableFeatures,
+    columns: columnDefs,
+    data: rows,
+    globalFilterFn: "includesString",
+    initialState: { pagination: { pageIndex: 0, pageSize } },
+  });
+  const pageCount = table.getPageCount();
+  const filtered = table.getFilteredRowModel().rows.length;
+
+  return (
+    <div className="flex flex-col gap-3">
+      {searchPlaceholder === undefined && toolbar === undefined ? null : (
+        <div className="flex flex-wrap items-center gap-2">
+          {searchPlaceholder === undefined ? null : (
+            <div className="relative w-full max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                aria-label={searchPlaceholder}
+                placeholder={searchPlaceholder}
+                className="pl-8"
+                value={String(table.state.globalFilter ?? "")}
+                onChange={(event) => table.setGlobalFilter(event.target.value)}
+              />
+            </div>
+          )}
+          <div className="ml-auto flex items-center gap-2">{toolbar}</div>
+        </div>
+      )}
+      <div className="overflow-hidden rounded-lg border bg-card">
+        <Table>
+          <TableHeader className="bg-muted/60">
+            {table.getHeaderGroups().map((group) => (
+              <TableRow key={group.id} className="hover:bg-transparent">
+                {group.headers.map((header) => {
+                  const sorted = header.column.getIsSorted();
+                  return (
+                    <TableHead key={header.id} className="h-10 px-3 text-xs font-medium">
+                      {header.isPlaceholder ? null : header.column.getCanSort() ? (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 hover:text-foreground"
+                          onClick={header.column.getToggleSortingHandler()}
+                        >
+                          <table.FlexRender header={header} />
+                          {sorted === "asc" ? <ArrowUp className="size-3" /> : null}
+                          {sorted === "desc" ? <ArrowDown className="size-3" /> : null}
+                        </button>
+                      ) : (
+                        <table.FlexRender header={header} />
+                      )}
+                    </TableHead>
+                  );
+                })}
+              </TableRow>
+            ))}
+          </TableHeader>
+          <TableBody>
+            {table.getRowModel().rows.length === 0 ? (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={columns.length} className="p-6">
+                  {empty}
+                </TableCell>
+              </TableRow>
+            ) : (
+              table.getRowModel().rows.map((row) => (
+                <TableRow key={row.id}>
+                  {row.getAllCells().map((cell) => (
+                    <TableCell key={cell.id} className={cn("px-3 py-2.5 align-middle")}>
+                      <table.FlexRender cell={cell} />
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </div>
+      {pageCount > 1 ? (
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            {filtered} result{filtered === 1 ? "" : "s"} · page{" "}
+            {table.state.pagination.pageIndex + 1} of {pageCount}
+          </span>
+          <div className="flex gap-1">
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label="Previous page"
+              disabled={!table.getCanPreviousPage()}
+              onClick={() => table.previousPage()}
+            >
+              <ChevronLeft />
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="outline"
+              aria-label="Next page"
+              disabled={!table.getCanNextPage()}
+              onClick={() => table.nextPage()}
+            >
+              <ChevronRight />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@cucabot/llm",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/auth": "workspace:*",
+    "@cucabot/credentials": "workspace:*",
+    "@cucabot/db": "workspace:*",
+    "@effect/ai-anthropic": "catalog:",
+    "@effect/ai-openai-compat": "catalog:",
+    "effect": "catalog:"
+  }
+}

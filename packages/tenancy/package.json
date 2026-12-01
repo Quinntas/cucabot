@@ -1,0 +1,17 @@
+{
+  "name": "@cucabot/tenancy",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/auth": "workspace:*",
+    "@cucabot/contract": "workspace:*",
+    "@cucabot/core": "workspace:*",
+    "@cucabot/db": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:"
+  }
+}

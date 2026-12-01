@@ -1,0 +1,15 @@
+{
+  "name": "@cucabot/security",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/core": "workspace:*",
+    "@cucabot/github": "workspace:*",
+    "@cucabot/llm": "workspace:*",
+    "effect": "catalog:"
+  }
+}

@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.env.*
+node_modules
+**/node_modules
+.cache
+dist
+**/dist
+.tanstack
+.output
+coverage
+*.log
+docs
+assets
+README.md

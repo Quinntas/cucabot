@@ -1,0 +1,196 @@
+import { formatHours, formatNumber, formatPercent } from "@cucabot/client";
+import type { OverviewView } from "@cucabot/contract";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@cucabot/ui/components/card";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@cucabot/ui/components/table";
+import { ToggleGroup, ToggleGroupItem } from "@cucabot/ui/components/toggle-group";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import {
+  CheckCheck,
+  Clock3,
+  GitMerge,
+  GitPullRequestArrow,
+  ScanSearch,
+  Timer,
+  TrendingUp,
+} from "lucide-react";
+import {
+  AgentRunsChart,
+  FindingsByCategoryChart,
+  FindingsBySeverityChart,
+} from "#components/charts";
+import { KpiCard } from "#components/kpi-card";
+import { Page, PageHeader } from "#components/page";
+import { EmptyState } from "#components/states";
+import { DAY_RANGES, OverviewSearch } from "#lib/search";
+
+export const Route = createFileRoute("/_app/$installationId/")({
+  validateSearch: OverviewSearch,
+  loaderDeps: ({ search }) => ({ days: search.days }),
+  loader: ({ context, params, deps }) =>
+    context.queryClient.ensureQueryData(context.queries.insights(params.installationId, deps.days)),
+  head: () => ({ meta: [{ title: "Overview · cucabot" }] }),
+  component: OverviewPage,
+});
+
+function PeriodFilter({ days }: { readonly days: number }) {
+  const navigate = useNavigate({ from: Route.fullPath });
+  return (
+    <ToggleGroup
+      type="single"
+      variant="outline"
+      size="sm"
+      value={String(days)}
+      onValueChange={(value) => {
+        const range = DAY_RANGES.find((candidate) => String(candidate) === value);
+        if (range !== undefined) {
+          void navigate({ search: { days: range } });
+        }
+      }}
+      aria-label="Period"
+    >
+      {DAY_RANGES.map((range) => (
+        <ToggleGroupItem key={range} value={String(range)} className="px-3 font-mono text-xs">
+          {range}d
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
+const hasActivity = (data: OverviewView) =>
+  data.pulls.opened > 0 || data.findings.total > 0 || data.agents.length > 0;
+
+function ChartCard({
+  title,
+  description,
+  children,
+}: {
+  readonly title: string;
+  readonly description: string;
+  readonly children: React.ReactNode;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">{title}</CardTitle>
+        <CardDescription>{description}</CardDescription>
+      </CardHeader>
+      <CardContent>{children}</CardContent>
+    </Card>
+  );
+}
+
+function OverviewPage() {
+  const { installationId } = Route.useParams();
+  const { days } = Route.useSearch();
+  const { data } = useSuspenseQuery(Route.useRouteContext().queries.insights(installationId, days));
+  const { cycleTime, findings, pulls } = data;
+
+  return (
+    <Page>
+      <PageHeader
+        title="Overview"
+        description={`Review activity across your repositories in the last ${days} days.`}
+        actions={<PeriodFilter days={days} />}
+      />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <KpiCard
+          label="Pull requests"
+          value={formatNumber(pulls.opened)}
+          hint={`${formatNumber(pulls.open)} still open`}
+          icon={GitPullRequestArrow}
+        />
+        <KpiCard label="Merged" value={formatNumber(pulls.merged)} icon={GitMerge} />
+        <KpiCard
+          label="Time to first review"
+          value={formatHours(cycleTime.timeToFirstReview.medianHours)}
+          hint={`median · p75 ${formatHours(cycleTime.timeToFirstReview.p75Hours)}`}
+          icon={Timer}
+        />
+        <KpiCard
+          label="Time to merge"
+          value={formatHours(cycleTime.timeToMerge.medianHours)}
+          hint={`median · review → merge ${formatHours(cycleTime.reviewToMerge.medianHours)}`}
+          icon={Clock3}
+        />
+        <KpiCard label="Findings" value={formatNumber(findings.total)} icon={ScanSearch} />
+        <KpiCard
+          label="Acted on"
+          value={formatPercent(findings.acceptanceRate)}
+          hint="fixed ÷ (fixed + dismissed)"
+          icon={CheckCheck}
+        />
+      </div>
+
+      {hasActivity(data) ? (
+        <>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <ChartCard title="Findings by severity" description="Issues raised in reviews.">
+              <FindingsBySeverityChart bySeverity={findings.bySeverity} />
+            </ChartCard>
+            <ChartCard title="Findings by category" description="What cucabot catches most.">
+              <FindingsByCategoryChart byCategory={findings.byCategory} />
+            </ChartCard>
+          </div>
+          <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
+            <ChartCard title="Agent runs" description="Reviews, summaries, fixes and indexing.">
+              <AgentRunsChart agents={data.agents} />
+            </ChartCard>
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Top contributors</CardTitle>
+                <CardDescription>By pull requests opened.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>Author</TableHead>
+                      <TableHead className="text-right">PRs</TableHead>
+                      <TableHead className="text-right">Merge</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.contributors.slice(0, 8).map((contributor) => (
+                      <TableRow key={contributor.author}>
+                        <TableCell className="font-mono text-[13px]">
+                          {contributor.author}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {contributor.opened}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatHours(contributor.medianHoursToMerge)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </div>
+        </>
+      ) : (
+        <EmptyState
+          icon={TrendingUp}
+          title={`No activity in the last ${days} days`}
+          description="Open a pull request on an installed repository and cucabot will review it."
+        />
+      )}
+    </Page>
+  );
+}

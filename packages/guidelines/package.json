@@ -1,0 +1,17 @@
+{
+  "name": "@cucabot/guidelines",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/config": "workspace:*",
+    "@cucabot/core": "workspace:*",
+    "@cucabot/db": "workspace:*",
+    "@cucabot/github": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "effect": "catalog:"
+  }
+}

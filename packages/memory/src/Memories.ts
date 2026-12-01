@@ -1,0 +1,220 @@
+import { Db, dbError, type DbError, memories } from "@cucabot/db";
+import type { Llm, LlmError } from "@cucabot/llm";
+import { and, eq, isNull, or } from "drizzle-orm";
+import { Clock, Context, Effect, Layer } from "effect";
+import {
+  confidenceFor,
+  findMatch,
+  type Memory,
+  MemoryCandidates,
+  nextState,
+  proposeNorms,
+  rankMemories,
+} from "./model.ts";
+
+export interface ActedFinding {
+  readonly path: string;
+  readonly category: string;
+  readonly severity: string;
+  readonly title: string;
+  readonly body: string;
+}
+
+export interface LearnInput {
+  readonly installationId: number;
+  readonly repoId: number;
+  readonly source: string;
+  readonly findings: ReadonlyArray<ActedFinding>;
+  readonly llm: Llm;
+}
+
+export interface MemoryPatch {
+  readonly pattern?: string;
+  readonly rationale?: string;
+  readonly pinned?: boolean;
+  readonly disabled?: boolean;
+  readonly archived?: boolean;
+}
+
+const LEARNABLE = new Set(["bug", "security", "error-handling"]);
+
+const SYSTEM_PROMPT = `You distill code review feedback into durable team knowledge.
+Only keep lessons about bugs, security issues or missing error handling. Ignore style and naming.
+Each memory must be a reusable rule specific to this codebase, phrased as an instruction a reviewer can check.
+Return an empty list when nothing generalizes.`;
+
+const toMemory = (row: typeof memories.$inferSelect): Memory => ({
+  id: row.id,
+  repoId: row.repoId,
+  category: row.category,
+  pattern: row.pattern,
+  rationale: row.rationale,
+  pathGlob: row.pathGlob,
+  confidence: row.confidence,
+  observations: row.observations,
+  state: row.state,
+  pinned: row.pinned,
+  edited: row.edited,
+  disabled: row.disabled,
+  lastSeenAt: row.lastSeenAt,
+});
+
+export class Memories extends Context.Service<
+  Memories,
+  {
+    learn(input: LearnInput): Effect.Effect<number, DbError | LlmError>;
+    relevant(
+      installationId: number,
+      repoId: number,
+      changedPaths: ReadonlyArray<string>,
+      diffText: string,
+      limit: number,
+    ): Effect.Effect<ReadonlyArray<Memory>, DbError>;
+    list(installationId: number, repoId?: number): Effect.Effect<ReadonlyArray<Memory>, DbError>;
+    update(installationId: number, id: string, patch: MemoryPatch): Effect.Effect<void, DbError>;
+    maintain(
+      installationId: number,
+    ): Effect.Effect<{ readonly updated: number; readonly norms: number }, DbError>;
+  }
+>()("@cucabot/memory/Memories") {
+  static readonly layer = Layer.effect(
+    Memories,
+    Effect.gen(function* () {
+      const db = yield* Db;
+
+      const scoped = (installationId: number, repoId: number | undefined) =>
+        db
+          .select()
+          .from(memories)
+          .where(
+            repoId === undefined
+              ? eq(memories.installationId, installationId)
+              : and(
+                  eq(memories.installationId, installationId),
+                  or(eq(memories.repoId, repoId), isNull(memories.repoId)),
+                ),
+          )
+          .pipe(
+            Effect.map((rows) => rows.map(toMemory)),
+            Effect.mapError(dbError),
+          );
+
+      const learn = Effect.fn("Memories.learn")(function* (input: LearnInput) {
+        const findings = input.findings.filter((finding) => LEARNABLE.has(finding.category));
+        if (findings.length === 0) {
+          return 0;
+        }
+        const result = yield* input.llm.generateObject({
+          name: "review_memories",
+          schema: MemoryCandidates,
+          system: SYSTEM_PROMPT,
+          prompt: `Feedback the author acted on before merging ${input.source}:\n\n${findings
+            .map(
+              (finding) =>
+                `- (${finding.category}, ${finding.severity}) ${finding.path}: ${finding.title}\n  ${finding.body}`,
+            )
+            .join("\n")}`,
+        });
+        const existing = yield* scoped(input.installationId, input.repoId);
+        const now = new Date(yield* Clock.currentTimeMillis);
+        yield* Effect.forEach(
+          result.memories,
+          (candidate) => {
+            const match = findMatch(candidate, existing);
+            return match === undefined
+              ? db.insert(memories).values({
+                  installationId: input.installationId,
+                  repoId: input.repoId,
+                  category: candidate.category,
+                  pattern: candidate.pattern,
+                  rationale: candidate.rationale,
+                  pathGlob: candidate.pathGlob,
+                  confidence: confidenceFor(1),
+                  source: input.source,
+                  lastSeenAt: now,
+                })
+              : db
+                  .update(memories)
+                  .set({
+                    observations: match.observations + 1,
+                    confidence: confidenceFor(match.observations + 1),
+                    lastSeenAt: now,
+                    state: match.state === "protected" ? "protected" : "active",
+                  })
+                  .where(eq(memories.id, match.id));
+          },
+          { discard: true },
+        ).pipe(Effect.mapError(dbError));
+        return result.memories.length;
+      });
+
+      const relevant = (
+        installationId: number,
+        repoId: number,
+        changedPaths: ReadonlyArray<string>,
+        diffText: string,
+        limit: number,
+      ) =>
+        scoped(installationId, repoId).pipe(
+          Effect.map((rows) => rankMemories(rows, changedPaths, diffText, limit)),
+        );
+
+      const list = (installationId: number, repoId?: number) => scoped(installationId, repoId);
+
+      const update = (installationId: number, id: string, patch: MemoryPatch) => {
+        const edited = patch.pattern !== undefined || patch.rationale !== undefined;
+        return db
+          .update(memories)
+          .set({
+            ...(patch.pattern === undefined ? {} : { pattern: patch.pattern }),
+            ...(patch.rationale === undefined ? {} : { rationale: patch.rationale }),
+            ...(patch.pinned === undefined ? {} : { pinned: patch.pinned }),
+            ...(patch.disabled === undefined ? {} : { disabled: patch.disabled }),
+            ...(edited ? { edited: true, state: "protected" as const } : {}),
+            ...(patch.archived === true ? { state: "archived" as const } : {}),
+            ...(patch.archived === false
+              ? { state: "active" as const, lastSeenAt: new Date() }
+              : {}),
+          })
+          .where(and(eq(memories.installationId, installationId), eq(memories.id, id)))
+          .pipe(Effect.asVoid, Effect.mapError(dbError));
+      };
+
+      const maintain = Effect.fn("Memories.maintain")(function* (installationId: number) {
+        const all = yield* scoped(installationId, undefined);
+        const now = yield* Clock.currentTimeMillis;
+        const transitions = all
+          .map((memory) => ({ memory, state: nextState(memory, now) }))
+          .filter(({ memory, state }) => memory.state !== state);
+        yield* Effect.forEach(
+          transitions,
+          ({ memory, state }) =>
+            db.update(memories).set({ state }).where(eq(memories.id, memory.id)),
+          { discard: true },
+        ).pipe(Effect.mapError(dbError));
+        const norms = proposeNorms(
+          all.filter((memory) => memory.repoId !== null),
+          all.filter((memory) => memory.repoId === null),
+        );
+        yield* Effect.forEach(
+          norms,
+          (norm) =>
+            db.insert(memories).values({
+              installationId,
+              repoId: null,
+              category: norm.category,
+              pattern: norm.pattern,
+              rationale: norm.rationale,
+              observations: norm.observations,
+              confidence: confidenceFor(norm.observations),
+              source: `norm from ${norm.repoIds.length} repositories`,
+            }),
+          { discard: true },
+        ).pipe(Effect.mapError(dbError));
+        return { updated: transitions.length, norms: norms.length };
+      });
+
+      return Memories.of({ learn, relevant, list, update, maintain });
+    }),
+  );
+}

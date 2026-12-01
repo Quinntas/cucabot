@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cucabot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cucabot}
+      POSTGRES_DB: ${POSTGRES_DB:-cucabot}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cucabot} -d ${POSTGRES_DB:-cucabot}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  server:
+    build:
+      context: .
+      target: server
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-cucabot}:${POSTGRES_PASSWORD:-cucabot}@postgres:5432/${POSTGRES_DB:-cucabot}
+      PORT: "3000"
+      CUCABOT_CACHE_DIR: /data/cache
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-3000}:3000"
+    volumes:
+      - repocache:/data/cache
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "3001"
+      CUCABOT_API_URL: http://server:3000
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3091}:3001"
+    depends_on:
+      server:
+        condition: service_healthy
+
+  # Named Cloudflare Tunnel (stable custom domain):
+  #   docker compose --profile tunnel up -d --build
+  # Point your Cloudflare Tunnel public hostname to http://web:3001
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      web:
+        condition: service_healthy
+
+  # Zero-config Cloudflare Quick Tunnel (ephemeral https://*.trycloudflare.com URL):
+  #   docker compose --profile quick-tunnel up -d --build
+  #   docker compose --profile quick-tunnel logs -f cloudflared-quick
+  cloudflared-quick:
+    image: cloudflare/cloudflared:latest
+    profiles: ["quick-tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://web:3001
+    depends_on:
+      web:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  repocache:

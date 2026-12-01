@@ -1,0 +1,104 @@
+import { Schema } from "effect";
+
+const RepoScope = {
+  installationId: Schema.Number,
+  repoId: Schema.Number,
+  owner: Schema.String,
+  repo: Schema.String,
+};
+
+const PullScope = { ...RepoScope, number: Schema.Int };
+
+export const ReviewMode = Schema.Literals(["auto", "incremental", "full"]);
+export type ReviewMode = typeof ReviewMode.Type;
+
+export const CommentKind = Schema.Literals(["issue", "review"]);
+export type CommentKind = typeof CommentKind.Type;
+
+export const SyncInstallation = Schema.TaggedStruct("SyncInstallation", {
+  installationId: Schema.Number,
+});
+
+export const IndexRepository = Schema.TaggedStruct("IndexRepository", {
+  ...RepoScope,
+  sha: Schema.String,
+  changedPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+  removedPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+export const ReviewPullRequest = Schema.TaggedStruct("ReviewPullRequest", {
+  ...PullScope,
+  mode: ReviewMode,
+  trigger: Schema.String,
+});
+
+export const SummarizePullRequest = Schema.TaggedStruct("SummarizePullRequest", {
+  ...PullScope,
+  manual: Schema.Boolean,
+});
+
+export const AnswerQuestion = Schema.TaggedStruct("AnswerQuestion", {
+  ...PullScope,
+  commentId: Schema.Number,
+  commentKind: CommentKind,
+  question: Schema.String,
+  author: Schema.String,
+});
+
+export const ApplyReviewFix = Schema.TaggedStruct("ApplyReviewFix", {
+  ...PullScope,
+  commentId: Schema.Number,
+  commentKind: CommentKind,
+  instruction: Schema.String,
+  author: Schema.String,
+});
+
+export const GenerateReleaseNotes = Schema.TaggedStruct("GenerateReleaseNotes", PullScope);
+
+export const RunComplianceScan = Schema.TaggedStruct("RunComplianceScan", PullScope);
+
+export const FixCi = Schema.TaggedStruct("FixCi", {
+  ...PullScope,
+  runId: Schema.Number,
+  headSha: Schema.String,
+  headBranch: Schema.String,
+});
+
+export const ExtractMemories = Schema.TaggedStruct("ExtractMemories", PullScope);
+
+export const BundleDependencies = Schema.TaggedStruct("BundleDependencies", RepoScope);
+
+export const SyncSharedRules = Schema.TaggedStruct("SyncSharedRules", {
+  installationId: Schema.Number,
+});
+
+export const MaintainMemories = Schema.TaggedStruct("MaintainMemories", {
+  installationId: Schema.Number,
+});
+
+export const SendDigest = Schema.TaggedStruct("SendDigest", {
+  installationId: Schema.Number,
+});
+
+export const Job = Schema.Union([
+  SyncInstallation,
+  IndexRepository,
+  ReviewPullRequest,
+  SummarizePullRequest,
+  AnswerQuestion,
+  ApplyReviewFix,
+  GenerateReleaseNotes,
+  RunComplianceScan,
+  FixCi,
+  ExtractMemories,
+  BundleDependencies,
+  SyncSharedRules,
+  MaintainMemories,
+  SendDigest,
+]);
+export type Job = typeof Job.Type;
+export type JobTag = Job["_tag"];
+export type JobOf<Tag extends JobTag> = Extract<Job, { readonly _tag: Tag }>;
+
+export const decodeJob = Schema.decodeUnknownEffect(Job);
+export const encodeJob = Schema.encodeEffect(Job);

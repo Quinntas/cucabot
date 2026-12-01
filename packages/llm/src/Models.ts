@@ -1,0 +1,71 @@
+import type { AuthError, VaultError } from "@cucabot/auth";
+import {
+  type CredentialError,
+  Credentials,
+  parseModelSpec,
+  type ResolvedCredential,
+} from "@cucabot/credentials";
+import type { DbError } from "@cucabot/db";
+import { Context, Effect, Layer, Option } from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { fromLanguageModel, type Llm, makeLanguageModel } from "./Llm.ts";
+
+export type ModelTier = "review" | "fast";
+
+export type ModelFailure = CredentialError | DbError | VaultError | AuthError;
+
+/** Pure: picks the model name for a tier, honouring a repo-level override. */
+export const chooseModel = (
+  credential: ResolvedCredential,
+  tier: ModelTier,
+  override: Option.Option<string>,
+): string =>
+  Option.match(override, {
+    onNone: () => (tier === "review" ? credential.reviewModel : credential.fastModel),
+    onSome: (spec) => parseModelSpec(spec).model,
+  });
+
+export class Models extends Context.Service<
+  Models,
+  {
+    /**
+     * Resolves an `Llm` for an installation. `override` is a `provider:model`
+     * or bare model spec from the repository config.
+     */
+    forInstallation(
+      installationId: number,
+      tier: ModelTier,
+      override?: string,
+    ): Effect.Effect<Llm, ModelFailure>;
+  }
+>()("@cucabot/llm/Models") {
+  static readonly layerNoDeps = Layer.effect(
+    Models,
+    Effect.gen(function* () {
+      const credentials = yield* Credentials;
+      const http = yield* HttpClient.HttpClient;
+
+      const forInstallation = Effect.fn("Models.forInstallation")(function* (
+        installationId: number,
+        tier: ModelTier,
+        override?: string,
+      ) {
+        const overrideSpec = Option.fromNullishOr(override);
+        const provider = Option.flatMap(overrideSpec, (spec) => parseModelSpec(spec).provider);
+        const credential = yield* credentials.resolve(
+          installationId,
+          Option.getOrUndefined(provider),
+        );
+        const model = chooseModel(credential, tier, overrideSpec);
+        const languageModel = yield* makeLanguageModel(credential, model).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+        );
+        return fromLanguageModel(languageModel, credential.provider, model);
+      });
+
+      return Models.of({ forInstallation });
+    }),
+  );
+
+  static readonly layer = Models.layerNoDeps.pipe(Layer.provide(FetchHttpClient.layer));
+}

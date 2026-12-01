@@ -1,0 +1,87 @@
+import { describe, expect, test } from "bun:test";
+import {
+  confidenceFor,
+  findMatch,
+  type Memory,
+  nextState,
+  proposeNorms,
+  rankMemories,
+} from "../src/index.ts";
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.UTC(2026, 11, 1);
+
+const memory = (overrides: Partial<Memory>): Memory => ({
+  id: "m1",
+  repoId: 1,
+  category: "bug",
+  pattern: "Always check the result of findUser for null before dereferencing",
+  rationale: "null user crashed checkout",
+  pathGlob: null,
+  confidence: 0.75,
+  observations: 2,
+  state: "active",
+  pinned: false,
+  edited: false,
+  disabled: false,
+  lastSeenAt: new Date(NOW),
+  ...overrides,
+});
+
+describe("memory lifecycle", () => {
+  test("confidence grows with observations", () => {
+    expect(confidenceFor(1)).toBe(0.5);
+    expect(confidenceFor(3)).toBe(0.875);
+  });
+
+  test("transitions by idleness, confidence and protection", () => {
+    expect(nextState(memory({}), NOW)).toBe("active");
+    expect(nextState(memory({ lastSeenAt: new Date(NOW - 90 * DAY) }), NOW)).toBe("aging");
+    expect(nextState(memory({ lastSeenAt: new Date(NOW - 200 * DAY) }), NOW)).toBe("archived");
+    expect(nextState(memory({ confidence: 0.1 }), NOW)).toBe("low_confidence");
+    expect(nextState(memory({ pinned: true, lastSeenAt: new Date(0) }), NOW)).toBe("protected");
+  });
+
+  test("findMatch detects the same rule phrased similarly", () => {
+    const existing = [memory({})];
+    expect(
+      findMatch(
+        { category: "bug", pattern: "check findUser result for null before dereferencing" },
+        existing,
+      ),
+    ).toBeDefined();
+    expect(
+      findMatch({ category: "security", pattern: "check findUser result for null" }, existing),
+    ).toBeUndefined();
+  });
+
+  test("rankMemories respects path scope and usability", () => {
+    const ranked = rankMemories(
+      [
+        memory({ id: "scoped", pathGlob: "billing/**" }),
+        memory({ id: "disabled", disabled: true }),
+        memory({ id: "match" }),
+      ],
+      ["checkout/user.ts"],
+      "const user = findUser(id); user.name",
+      5,
+    );
+    expect(ranked.map((entry) => entry.id)).toEqual(["match"]);
+  });
+
+  test("proposeNorms promotes patterns seen in two repositories", () => {
+    const norms = proposeNorms(
+      [
+        memory({ id: "a", repoId: 1 }),
+        memory({ id: "b", repoId: 2 }),
+        memory({ id: "c", repoId: 3, category: "security" }),
+      ],
+      [],
+    );
+    expect(norms).toHaveLength(1);
+    expect(norms[0]!.repoIds).toEqual([1, 2]);
+    expect(
+      proposeNorms([memory({ repoId: 1 }), memory({ repoId: 2 })], [memory({ repoId: null })]),
+    ).toHaveLength(0);
+  });
+});

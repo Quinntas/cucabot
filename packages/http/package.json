@@ -1,0 +1,23 @@
+{
+  "name": "@cucabot/http",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/auth": "workspace:*",
+    "@cucabot/automations": "workspace:*",
+    "@cucabot/contract": "workspace:*",
+    "@cucabot/core": "workspace:*",
+    "@cucabot/credentials": "workspace:*",
+    "@cucabot/github": "workspace:*",
+    "@cucabot/guidelines": "workspace:*",
+    "@cucabot/insights": "workspace:*",
+    "@cucabot/jobs": "workspace:*",
+    "@cucabot/memory": "workspace:*",
+    "@cucabot/tenancy": "workspace:*",
+    "effect": "catalog:"
+  }
+}
