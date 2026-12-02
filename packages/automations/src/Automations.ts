@@ -1,12 +1,19 @@
 import { helpText } from "@cucabot/commands";
-import { AppConfig, botLogin, defaultRepoConfig, resolveRepoConfig } from "@cucabot/config";
+import { AppConfig, botLogin } from "@cucabot/config";
 import { decodeWebhook, GitHubApp, verifySignature, WebhookError } from "@cucabot/github";
 import { JobQueue } from "@cucabot/jobs";
 import { ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Context, Effect, Layer, Match, Option, Redacted } from "effect";
+import { randomUUID } from "node:crypto";
+import { loadRepoConfig } from "./repoConfig.ts";
 import { type Action, type RepoRef, routeWebhook } from "./route.ts";
-import { clearStatusComment, planPrStatus, upsertStatusComment } from "./status.ts";
+import {
+  clearStatusComment,
+  isAutoPullTrigger,
+  planPrStatus,
+  upsertStatusComment,
+} from "./status.ts";
 
 export interface Delivery {
   readonly event: string;
@@ -52,7 +59,7 @@ export class Automations extends Context.Service<
       const context = { appSlug: config.github.appSlug, botLogin: botLogin(config) };
       const help = helpText(config.github.appSlug);
 
-      const execute = (action: Action) =>
+      const execute = (action: Action, reviewStatusKey?: string, willReview?: boolean) =>
         Effect.gen(function* () {
           const repoId = repoIdOf(action);
           if (repoId !== undefined && !(yield* tenancy.isRepositoryEnabled(repoId))) {
@@ -63,20 +70,27 @@ export class Automations extends Context.Service<
             return { status: "skipped" as const };
           }
           if (action._tag === "NotifyWorking") {
+            const client = github.forInstallation(action.ref.installationId);
+            const coordinates = { owner: action.ref.owner, repo: action.ref.repo };
             let resolvedBody: string | undefined = action.body;
             let ownerJob: "ReviewPullRequest" | "SummarizePullRequest" | "any" = "any";
+            let eligible: boolean | undefined;
             if (action.pull !== undefined && action.trigger !== undefined) {
               const settings = yield* tenancy.effectiveSettings(
                 action.ref.installationId,
                 action.ref.repoId,
               );
-              const repoConfig = yield* resolveRepoConfig([
-                defaultRepoConfig,
-                settings.defaults,
-              ]).pipe(Effect.orElseSucceed(() => defaultRepoConfig));
+              const repoConfig = yield* loadRepoConfig(
+                client,
+                coordinates,
+                action.pull.base.ref,
+                settings,
+                "retry",
+              );
               const plan = planPrStatus(action.pull, action.trigger, repoConfig);
+              eligible = plan.willReview;
               if (Option.isNone(plan.workingBody)) {
-                return { status: "skipped" as const };
+                return { status: "skipped" as const, eligible };
               }
               resolvedBody = plan.workingBody.value;
               ownerJob = plan.owner === "summary" ? "SummarizePullRequest" : "ReviewPullRequest";
@@ -84,17 +98,51 @@ export class Automations extends Context.Service<
             if (resolvedBody === undefined) {
               return { status: "skipped" as const };
             }
-            yield* upsertStatusComment(
-              github.forInstallation(action.ref.installationId),
-              { owner: action.ref.owner, repo: action.ref.repo },
-              action.number,
-              resolvedBody,
-              context.botLogin,
+            const posted = yield* Effect.result(
+              upsertStatusComment(
+                client,
+                coordinates,
+                action.number,
+                resolvedBody,
+                context.botLogin,
+                ownerJob === "SummarizePullRequest" ? undefined : reviewStatusKey,
+              ),
             );
-            return { status: "executed" as const, ownerJob };
+            if (posted._tag === "Failure") {
+              yield* Effect.logError("Action NotifyWorking failed", posted.failure);
+              return { status: "failed" as const, eligible };
+            }
+            return {
+              status: "executed" as const,
+              ownerJob,
+              eligible,
+              commentId: posted.success.id,
+            };
+          }
+          if (action._tag === "Enqueue") {
+            const { job, options } = action;
+            if (job._tag === "ReviewPullRequest") {
+              if (willReview === false) {
+                return { status: "skipped" as const };
+              }
+              // A worker can retry a settings lookup without reserving an eligible event's key.
+              if (willReview === undefined && isAutoPullTrigger(job.trigger)) {
+                const inserted = yield* queue.enqueue(
+                  { ...job, needsEligibilityCheck: true, statusKey: null },
+                  { ...options, dedupeKey: `${options.dedupeKey}:unverified:${job.trigger}` },
+                );
+                return { status: inserted ? ("executed" as const) : ("deduplicated" as const) };
+              }
+              const inserted = yield* queue.enqueue(
+                reviewStatusKey === undefined ? job : { ...job, statusKey: reviewStatusKey },
+                options,
+              );
+              return { status: inserted ? ("executed" as const) : ("deduplicated" as const) };
+            }
+            yield* queue.enqueue(job, options);
+            return { status: "executed" as const };
           }
           yield* Match.valueTags(action, {
-            Enqueue: ({ job, options }) => queue.enqueue(job, options),
             UpsertInstallation: ({ installation, repositories }) =>
               tenancy
                 .upsertInstallation(installation)
@@ -148,25 +196,48 @@ export class Automations extends Context.Service<
             return [];
           }
           const actions = routeWebhook(event.value, context, help);
+          const review = actions.find(
+            (action) => action._tag === "Enqueue" && action.job._tag === "ReviewPullRequest",
+          );
+          const reviewStatusKey =
+            review?._tag === "Enqueue" && actions.some((action) => action._tag === "NotifyWorking")
+              ? randomUUID()
+              : undefined;
           let notified:
             | {
                 readonly ref: RepoRef;
                 readonly number: number;
                 readonly ownerJob: "ReviewPullRequest" | "SummarizePullRequest" | "any";
+                readonly reviewStatusKey: string | undefined;
+                readonly commentId: number;
               }
             | undefined;
           const enqueuedTags = new Set<string>();
           let enqueueFailed = false;
+          let willReview: boolean | undefined;
+          let reviewDeduplicated = false;
           for (const action of actions) {
-            const outcome = yield* execute(action);
-            if (action._tag === "NotifyWorking" && outcome.status === "executed") {
+            const outcome = yield* execute(action, reviewStatusKey, willReview);
+            if (action._tag === "NotifyWorking" && "eligible" in outcome) {
+              willReview = outcome.eligible;
+            }
+            if (
+              action._tag === "NotifyWorking" &&
+              outcome.status === "executed" &&
+              outcome.commentId !== undefined
+            ) {
+              const ownerJob = "ownerJob" in outcome ? outcome.ownerJob : "any";
               notified = {
                 ref: action.ref,
                 number: action.number,
-                ownerJob: "ownerJob" in outcome ? outcome.ownerJob : "any",
+                ownerJob,
+                reviewStatusKey: ownerJob === "SummarizePullRequest" ? undefined : reviewStatusKey,
+                commentId: outcome.commentId,
               };
             } else if (action._tag === "Enqueue") {
-              if (outcome.status === "executed") {
+              if (outcome.status === "deduplicated") {
+                reviewDeduplicated = true;
+              } else if (outcome.status === "executed") {
                 enqueuedTags.add(action.job._tag);
               } else if (outcome.status === "failed") {
                 enqueueFailed = true;
@@ -178,13 +249,19 @@ export class Automations extends Context.Service<
             (notified.ownerJob === "any"
               ? enqueuedTags.size > 0
               : enqueuedTags.has(notified.ownerJob));
-          if (enqueueFailed && notified !== undefined && !ownerEnqueued) {
-            yield* clearStatusComment(
-              github.forInstallation(notified.ref.installationId),
-              { owner: notified.ref.owner, repo: notified.ref.repo },
-              notified.number,
-              context.botLogin,
-            );
+          if (notified !== undefined) {
+            const client = github.forInstallation(notified.ref.installationId);
+            const coordinates = { owner: notified.ref.owner, repo: notified.ref.repo };
+            const ownerFailed = enqueueFailed && !ownerEnqueued;
+            if (notified.reviewStatusKey !== undefined) {
+              if (reviewDeduplicated || ownerFailed) {
+                yield* client
+                  .deleteIssueComment(coordinates, notified.commentId)
+                  .pipe(Effect.ignore);
+              }
+            } else if (ownerFailed) {
+              yield* clearStatusComment(client, coordinates, notified.number, context.botLogin);
+            }
           }
           yield* Effect.logDebug("Webhook processed", {
             event: delivery.event,

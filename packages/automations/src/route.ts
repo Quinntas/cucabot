@@ -78,6 +78,9 @@ const accountType = (type: string): "User" | "Organization" =>
 
 const enqueue = (job: Job, options: EnqueueOptions = {}) => Action.Enqueue({ job, options });
 
+export const pullReviewDedupeKey = (repoId: number, number: number, headSha: string): string =>
+  `review:${repoId}:${number}:${headSha}`;
+
 const refOf = (
   installationId: number,
   repository: {
@@ -247,8 +250,14 @@ export const routeWebhook = (
             track,
             Action.NotifyWorking({ ref, number: pull.number, pull, trigger: action }),
             enqueue(
-              { _tag: "ReviewPullRequest", ...scope, mode: "auto", trigger: action },
-              { dedupeKey: `review:${ref.repoId}:${pull.number}:${pull.head.sha}` },
+              {
+                _tag: "ReviewPullRequest",
+                ...scope,
+                mode: "auto",
+                trigger: action,
+                headSha: pull.head.sha,
+              },
+              { dedupeKey: pullReviewDedupeKey(ref.repoId, pull.number, pull.head.sha) },
             ),
             enqueue(
               { _tag: "SummarizePullRequest", ...scope, manual: false },
@@ -260,8 +269,14 @@ export const routeWebhook = (
             track,
             Action.NotifyWorking({ ref, number: pull.number, pull, trigger: "synchronize" }),
             enqueue(
-              { _tag: "ReviewPullRequest", ...scope, mode: "auto", trigger: "synchronize" },
-              { dedupeKey: `review:${ref.repoId}:${pull.number}:${pull.head.sha}` },
+              {
+                _tag: "ReviewPullRequest",
+                ...scope,
+                mode: "auto",
+                trigger: "synchronize",
+                headSha: pull.head.sha,
+              },
+              { dedupeKey: pullReviewDedupeKey(ref.repoId, pull.number, pull.head.sha) },
             ),
           ];
         case "closed":
@@ -438,8 +453,9 @@ export const routeWebhook = (
                 number: pull.number,
                 mode: "auto",
                 trigger: "workflow",
+                headSha: pull.head.sha,
               },
-              { dedupeKey: `review-workflow:${ref.repoId}:${pull.number}:${run.head_sha}` },
+              { dedupeKey: `review-workflow:${ref.repoId}:${pull.number}:${pull.head.sha}` },
             ),
           ]
         : [];

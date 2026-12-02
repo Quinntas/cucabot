@@ -48,6 +48,8 @@ export interface ReviewRequest {
   readonly mode: ReviewMode;
   /** Manual requests (commands) bypass draft/label/user exclusions. */
   readonly manual: boolean;
+  /** Expected PR head SHA from the triggering event; exits early if already superseded. */
+  readonly expectedHeadSha?: string;
   readonly client: GitHubClient;
   readonly config: RepoConfig;
   readonly llm: Llm;
@@ -86,6 +88,12 @@ export interface LocalReviewOutcome {
 
 export type ReviewOutcome =
   | { readonly _tag: "Skipped"; readonly reason: string }
+  | {
+      readonly _tag: "Superseded";
+      readonly reason: string;
+      readonly reviewedSha: string;
+      readonly latestSha: string;
+    }
   | {
       readonly _tag: "Reviewed";
       readonly reviewId: string;
@@ -221,6 +229,14 @@ const runPasses = (
     return successes.flat() satisfies ReadonlyArray<ReviewFinding>;
   });
 
+const supersededReview = (reviewedSha: string, latestSha: string) =>
+  ({
+    _tag: "Superseded",
+    reason: "superseded by newer commit",
+    reviewedSha,
+    latestSha,
+  }) satisfies ReviewOutcome;
+
 /** Posts the review (falling back to a body-only review on 422) and maps comment ids. */
 const postReview = (
   request: ReviewRequest,
@@ -235,19 +251,25 @@ const postReview = (
     });
     const event = reviewEvent(verdict, request.config.reviews);
     const create = (withComments: boolean) =>
-      request.client.createReview(request.coordinates, request.number, {
-        commitId: pull.head.sha,
-        body: withComments
-          ? body
-          : `${body}\n\n${comments
-              .map((comment) => `---\n\`${comment.path}:${comment.line}\`\n\n${comment.body}`)
-              .join("\n\n")}`,
-        event,
-        comments: withComments ? comments : [],
+      Effect.gen(function* () {
+        const latest = yield* request.client.getPull(request.coordinates, request.number);
+        if (latest.head.sha !== pull.head.sha) {
+          return yield* Effect.fail(supersededReview(pull.head.sha, latest.head.sha));
+        }
+        return yield* request.client.createReview(request.coordinates, request.number, {
+          commitId: pull.head.sha,
+          body: withComments
+            ? body
+            : `${body}\n\n${comments
+                .map((comment) => `---\n\`${comment.path}:${comment.line}\`\n\n${comment.body}`)
+                .join("\n\n")}`,
+          event,
+          comments: withComments ? comments : [],
+        });
       });
     const reviewId = yield* create(true).pipe(
       Effect.catchIf(
-        (error) => error.status === 422 && comments.length > 0,
+        (error) => error._tag === "GitHubError" && error.status === 422 && comments.length > 0,
         () => create(false),
       ),
     );
@@ -315,6 +337,25 @@ export const sanitizedFailureSummary = (cause: Cause.Cause<unknown>): string => 
   }
   return "The review could not be completed due to an internal error.";
 };
+
+const supersedeCheck = (
+  request: ReviewRequest,
+  pull: PullRequest,
+  checkRunId: Option.Option<number>,
+  latestSha: string,
+) =>
+  Option.isSome(checkRunId)
+    ? request.client
+        .updateCheckRun(request.coordinates, checkRunId.value, {
+          name: BRAND.displayName,
+          headSha: pull.head.sha,
+          status: "completed",
+          conclusion: "neutral",
+          title: "Review superseded",
+          summary: `A newer commit (\`${latestSha.slice(0, 7)}\`) was pushed while this review was in progress.`,
+        })
+        .pipe(Effect.ignore)
+    : Effect.void;
 
 const failCheck = (
   request: ReviewRequest,
@@ -410,12 +451,29 @@ export class Reviewer extends Context.Service<
         const startedAt = yield* Clock.currentTimeMillis;
         const key = { repoId: request.repoId, number: request.number };
         const pull = yield* request.client.getPull(request.coordinates, request.number);
+        if (request.expectedHeadSha !== undefined && pull.head.sha !== request.expectedHeadSha) {
+          return supersededReview(request.expectedHeadSha, pull.head.sha);
+        }
         const row = yield* store.upsertPull(
           request.installationId,
           request.repoId,
           pull,
           request.jiraKey ?? null,
         );
+        const markReviewed = Effect.gen(function* () {
+          let previousSha = row.lastReviewedSha;
+          while (!(yield* store.markReviewed(key, pull.head.sha, previousSha))) {
+            const tracked = yield* store.getPull(key);
+            const latest = yield* request.client.getPull(request.coordinates, request.number);
+            if (Option.isNone(tracked) || latest.head.sha !== pull.head.sha) {
+              yield* Effect.logInfo(
+                "Review head moved or tracking row was removed before marking reviewed",
+              );
+              return;
+            }
+            previousSha = tracked.value.lastReviewedSha;
+          }
+        });
         const excluded = exclusionReason(pull, request.config.reviews, request.manual);
         if (Option.isSome(excluded)) {
           return { _tag: "Skipped", reason: excluded.value } satisfies ReviewOutcome;
@@ -429,7 +487,11 @@ export class Reviewer extends Context.Service<
           request.config.reviews,
         );
         if (files.length === 0) {
-          yield* store.markReviewed(key, pull.head.sha);
+          const latest = yield* request.client.getPull(request.coordinates, request.number);
+          if (latest.head.sha !== pull.head.sha) {
+            return supersededReview(pull.head.sha, latest.head.sha);
+          }
+          yield* markReviewed;
           return {
             _tag: "Skipped",
             reason:
@@ -528,7 +590,22 @@ export class Reviewer extends Context.Service<
             ...(detailsUrl === undefined ? {} : { detailsUrl }),
           });
 
-          const saved = yield* postReview(request, pull, body, prepared, verdict);
+          const published = yield* Effect.result(
+            postReview(request, pull, body, prepared, verdict),
+          );
+          if (Result.isFailure(published)) {
+            const outcome = published.failure;
+            if (outcome._tag === "GitHubError") {
+              return yield* outcome;
+            }
+            checkCompleted = true;
+            yield* supersedeCheck(request, pull, checkRunId, outcome.latestSha).pipe(
+              Effect.uninterruptible,
+            );
+            return outcome;
+          }
+
+          const saved = published.success;
           const fresh = saved.filter(({ finding }) => finding.placement !== "suppressed");
           yield* store.saveFindings(key, pull.head.sha, fresh);
 
@@ -536,7 +613,7 @@ export class Reviewer extends Context.Service<
             fixed.map((finding) => finding.id),
             "fixed",
           );
-          yield* store.markReviewed(key, pull.head.sha);
+          yield* markReviewed;
           yield* publishCheck(request, pull, verdict, prepared.length, checkRunId);
           checkCompleted = true;
 

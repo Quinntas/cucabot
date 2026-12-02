@@ -10,6 +10,8 @@ import { exclusionReason } from "@cucabot/review";
 import { Effect, Option } from "effect";
 
 export const STATUS_MARKER = "status";
+const REVIEW_STATUS_MARKER = "review-status";
+const reviewStatusMarker = (key: string) => `${REVIEW_STATUS_MARKER}:${encodeURIComponent(key)}`;
 
 export type WorkingStatusKind =
   | "pr_open"
@@ -157,6 +159,11 @@ const findStatusComments = (
       ),
     );
 
+const ownedStatus = (body: string, reviewKey?: string): boolean =>
+  reviewKey === undefined
+    ? !hasMarker(REVIEW_STATUS_MARKER, body)
+    : hasMarker(reviewStatusMarker(reviewKey), body);
+
 /**
  * Posts (or updates) a single sticky status comment authored by this bot on a PR
  * so the user sees immediate feedback without accumulating duplicates.
@@ -167,12 +174,25 @@ export const upsertStatusComment = (
   number: number,
   body: string,
   ownerBotLogin: string,
+  reviewKey?: string,
 ) =>
   Effect.gen(function* () {
     const existing = yield* findStatusComments(client, coordinates, number, ownerBotLogin).pipe(
       Effect.orElseSucceed(() => []),
     );
-    const latest = existing.at(-1);
+    const latest = existing.findLast((comment) => ownedStatus(comment.body, reviewKey));
+    if (reviewKey !== undefined) {
+      if (latest !== undefined) {
+        return latest;
+      }
+      // Each review owns a distinct comment ID so older jobs can safely finish
+      // while a newer job is taking over the working status.
+      return yield* client.createIssueComment(
+        coordinates,
+        number,
+        withMarker(REVIEW_STATUS_MARKER, withMarker(reviewStatusMarker(reviewKey), body)),
+      );
+    }
     if (latest !== undefined) {
       return yield* client.updateIssueComment(coordinates, latest.id, body).pipe(
         Effect.catchIf(
@@ -190,14 +210,33 @@ export const clearStatusComment = (
   coordinates: RepoCoordinates,
   number: number,
   ownerBotLogin: string,
+  reviewKey?: string,
 ): Effect.Effect<void> =>
   findStatusComments(client, coordinates, number, ownerBotLogin).pipe(
     Effect.flatMap((comments) =>
       Effect.forEach(
-        comments,
+        comments.filter((comment) => ownedStatus(comment.body, reviewKey)),
         (comment) => client.deleteIssueComment(coordinates, comment.id).pipe(Effect.ignore),
         { discard: true },
       ),
     ),
+    Effect.ignore,
+  );
+
+export const updateReviewStatus = (
+  client: StatusClient,
+  coordinates: RepoCoordinates,
+  number: number,
+  body: string,
+  ownerBotLogin: string,
+  reviewKey?: string,
+): Effect.Effect<void> =>
+  findStatusComments(client, coordinates, number, ownerBotLogin).pipe(
+    Effect.flatMap((comments) => {
+      const comment = comments.findLast((entry) => ownedStatus(entry.body, reviewKey));
+      return comment === undefined
+        ? Effect.void
+        : client.updateIssueComment(coordinates, comment.id, body).pipe(Effect.asVoid);
+    }),
     Effect.ignore,
   );

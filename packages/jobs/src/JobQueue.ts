@@ -30,7 +30,8 @@ export const backoffFor = (attempt: number): Duration.Duration =>
 export class JobQueue extends Context.Service<
   JobQueue,
   {
-    enqueue(job: Job, options?: EnqueueOptions): Effect.Effect<void, DbError>;
+    /** Returns whether this call inserted a new job. */
+    enqueue(job: Job, options?: EnqueueOptions): Effect.Effect<boolean, DbError>;
     claim(limit: number): Effect.Effect<ReadonlyArray<ClaimedJob>, DbError>;
     complete(id: number): Effect.Effect<void, DbError>;
     fail(job: ClaimedJob, error: string, retryable: boolean): Effect.Effect<void, DbError>;
@@ -56,11 +57,11 @@ export class JobQueue extends Context.Service<
       ) {
         const { dedupeKey, once = false } = options;
         if (once && dedupeKey !== undefined && (yield* exists(dedupeKey))) {
-          return;
+          return false;
         }
         const payload = yield* encodeJob(job).pipe(Effect.orDie);
         const runAt = new Date(Date.now() + Duration.toMillis(options.delay ?? Duration.zero));
-        yield* db
+        const inserted = yield* db
           .insert(jobs)
           .values({
             kind: job._tag,
@@ -69,7 +70,9 @@ export class JobQueue extends Context.Service<
             dedupeKey: dedupeKey ?? null,
             maxAttempts: options.maxAttempts ?? 5,
           })
-          .onConflictDoNothing();
+          .onConflictDoNothing()
+          .returning({ id: jobs.id });
+        return inserted.length > 0;
       }, Effect.mapError(dbError));
 
       const claim = Effect.fn("JobQueue.claim")(function* (limit: number) {

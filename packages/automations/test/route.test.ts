@@ -1,17 +1,31 @@
 import { describe, expect, test } from "bun:test";
-import { defaultRepoConfig, type RepoConfig } from "@cucabot/config";
-import { GitHubError, hasMarker, type PullRequest, type WebhookEvent } from "@cucabot/github";
-import { Effect, Option } from "effect";
+import { AppConfig, defaultRepoConfig, type RepoConfig } from "@cucabot/config";
 import {
+  GitHubApp,
+  GitHubError,
+  hasMarker,
+  makeGitHubClient,
+  type PullRequest,
+  type WebhookEvent,
+} from "@cucabot/github";
+import { JobQueue } from "@cucabot/jobs";
+import { ReviewStore } from "@cucabot/review";
+import { Tenancy } from "@cucabot/tenancy";
+import { Effect, Layer, Option, Redacted } from "effect";
+import { createHmac } from "node:crypto";
+import {
+  Automations,
   clearStatusComment,
   isoWeek,
   planPrStatus,
+  renderStatusNotice,
   renderWorkingStatus,
   reviewOwnsStatus,
   routeWebhook,
   shouldAutoReview,
   STATUS_MARKER,
   type StatusClient,
+  updateReviewStatus,
   upsertStatusComment,
 } from "../src/index.ts";
 
@@ -54,6 +68,171 @@ const jobs = (event: WebhookEvent) =>
     action._tag === "Enqueue" ? [action.job._tag] : [],
   );
 
+const unexpectedRequest = () => Effect.die("Unexpected GitHub request");
+
+test("a deduplicated delivery removes its acknowledgment after the running job cleared its own", async () => {
+  const botUser = { login: context.botLogin, id: 2, type: "Bot" };
+  const coordinates = { owner: "acme", repo: "app" };
+  const comments = new Map<number, string>();
+  let nextId = 100;
+  let configUnavailable = false;
+  const date = new Date(pull.created_at);
+  const secret = "test-webhook";
+  const client = {
+    ...makeGitHubClient({
+      request: unexpectedRequest,
+      json: unexpectedRequest,
+      text: unexpectedRequest,
+      noContent: unexpectedRequest,
+      paginate: unexpectedRequest,
+    }),
+    getFileContent: () =>
+      configUnavailable
+        ? Effect.fail(
+            new GitHubError({
+              method: "GET",
+              path: "/repos/acme/app/contents/.cucabot.json",
+              status: 503,
+              message: "Temporarily unavailable",
+            }),
+          )
+        : Effect.succeed(Option.none()),
+    listIssueComments: () =>
+      Effect.sync(() =>
+        [...comments].map(([id, body]) => ({
+          id,
+          body,
+          user: botUser,
+          created_at: pull.created_at,
+          html_url: `https://example.com/${id}`,
+        })),
+      ),
+    createIssueComment: (_coordinates: typeof coordinates, _number: number, body: string) =>
+      Effect.sync(() => {
+        const id = nextId++;
+        comments.set(id, body);
+        return { id, html_url: `https://example.com/${id}` };
+      }),
+    deleteIssueComment: (_coordinates: typeof coordinates, id: number) =>
+      Effect.sync(() => {
+        comments.delete(id);
+      }),
+  };
+  let runningStatusKey: string | undefined;
+  const unverified: Array<{ statusKey: string | null | undefined; dedupeKey: string | undefined }> =
+    [];
+  const layer = Automations.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        AppConfig.layerFrom({
+          role: "all",
+          port: 0,
+          publicUrl: "http://localhost",
+          trustedOrigins: [],
+          databaseUrl: Redacted.make(""),
+          authSecret: Redacted.make(""),
+          encryptionKey: Redacted.make(""),
+          cacheDir: "",
+          google: Option.none(),
+          fallbackModel: Option.none(),
+          github: {
+            appId: "1",
+            appSlug: context.appSlug,
+            privateKey: Redacted.make(""),
+            webhookSecret: Redacted.make(secret),
+            clientId: "",
+            clientSecret: Redacted.make(""),
+            apiUrl: "https://api.github.com",
+          },
+          worker: { concurrency: 1, pollIntervalMillis: 1 },
+        }),
+        Layer.mock(GitHubApp, {
+          app: client,
+          forInstallation: () => client,
+          forUser: () => client,
+        }),
+        Layer.mock(Tenancy, {
+          isRepositoryEnabled: () => Effect.succeed(true),
+          effectiveSettings: () =>
+            Effect.succeed({ defaults: { summary: { auto: false }, reviews: { onPush: true } } }),
+        }),
+        Layer.mock(ReviewStore, {
+          upsertPull: (installationId, repoId, requestPull) =>
+            Effect.succeed({
+              installationId,
+              repoId,
+              number: requestPull.number,
+              title: requestPull.title,
+              author: requestPull.user.login,
+              state: requestPull.state,
+              draft: requestPull.draft,
+              headSha: requestPull.head.sha,
+              headRef: requestPull.head.ref,
+              baseRef: requestPull.base.ref,
+              additions: 1,
+              deletions: 0,
+              jiraKey: null,
+              openedAt: date,
+              firstReviewAt: null,
+              mergedAt: null,
+              closedAt: null,
+              lastReviewedSha: null,
+              summaryCommentId: null,
+              updatedAt: date,
+            }),
+        }),
+        Layer.mock(JobQueue, {
+          enqueue: (job, options) =>
+            Effect.sync(() => {
+              if (job._tag === "ReviewPullRequest" && job.needsEligibilityCheck) {
+                unverified.push({ statusKey: job.statusKey, dedupeKey: options?.dedupeKey });
+                return true;
+              }
+              if (job._tag !== "ReviewPullRequest" || runningStatusKey !== undefined) {
+                return false;
+              }
+              runningStatusKey = job.statusKey ?? undefined;
+              return true;
+            }),
+        }),
+      ),
+    ),
+  );
+  const body = JSON.stringify({
+    action: "synchronize",
+    number: 7,
+    pull_request: pull,
+    repository,
+    installation: { id: 1 },
+    sender: user,
+  });
+  const signature = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const automations = yield* Automations;
+      yield* automations.ingest({ event: "pull_request", deliveryId: "first", body, signature });
+      expect(comments.size).toBe(1);
+      expect(runningStatusKey).toBeDefined();
+      yield* clearStatusComment(client, coordinates, pull.number, botUser.login, runningStatusKey);
+      expect(comments.size).toBe(0);
+      yield* automations.ingest({
+        event: "pull_request",
+        deliveryId: "duplicate",
+        body,
+        signature,
+      });
+      expect(nextId).toBe(102);
+      expect(comments.size).toBe(0);
+      configUnavailable = true;
+      yield* automations.ingest({ event: "pull_request", deliveryId: "retry", body, signature });
+      expect(unverified).toEqual([
+        { statusKey: null, dedupeKey: "review:10:7:abc:unverified:synchronize" },
+      ]);
+      expect(comments.size).toBe(0);
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
 describe("routeWebhook", () => {
   test("opened PRs are tracked, immediately acknowledged before enqueueing review and summary", () => {
     const event: WebhookEvent = {
@@ -69,6 +248,12 @@ describe("routeWebhook", () => {
     };
     expect(tags(event)).toEqual(["TrackPull", "NotifyWorking", "Enqueue", "Enqueue"]);
     expect(jobs(event)).toEqual(["ReviewPullRequest", "SummarizePullRequest"]);
+    const reviewAction = routeWebhook(event, context, "help")[2];
+    expect(
+      reviewAction?._tag === "Enqueue" &&
+        reviewAction.job._tag === "ReviewPullRequest" &&
+        reviewAction.job.headSha,
+    ).toBe("abc");
   });
 
   test("synchronize PRs post working status before enqueueing review", () => {
@@ -89,8 +274,37 @@ describe("routeWebhook", () => {
     );
     expect(actions.map((action) => action._tag)).toEqual(["TrackPull", "NotifyWorking", "Enqueue"]);
     const notify = actions[1];
+    const enqueue = actions[2];
     expect(notify?._tag === "NotifyWorking" && notify.trigger).toBe("synchronize");
     expect(notify?._tag === "NotifyWorking" && notify.pull?.head.sha).toBe("abcdef123456");
+    expect(
+      enqueue?._tag === "Enqueue" &&
+        enqueue.job._tag === "ReviewPullRequest" &&
+        enqueue.job.headSha,
+    ).toBe("abcdef123456");
+    const readyPull = { ...pull, head: { ...pull.head, sha: "abcdef123456" } };
+    const reviewKeyFor = (action: "opened" | "ready_for_review") => {
+      const review = routeWebhook(
+        {
+          _tag: "PullRequest",
+          payload: {
+            action,
+            number: 7,
+            pull_request: readyPull,
+            repository,
+            installation: { id: 1 },
+            sender: user,
+          },
+        },
+        context,
+        "help",
+      )[2];
+      return review?._tag === "Enqueue" ? review.options.dedupeKey : undefined;
+    };
+    expect(reviewKeyFor("ready_for_review")).toBe(
+      enqueue?._tag === "Enqueue" ? enqueue.options.dedupeKey : undefined,
+    );
+    expect(reviewKeyFor("ready_for_review")).toBe(reviewKeyFor("opened"));
   });
 
   test("merged PRs trigger memory extraction", () => {
@@ -273,7 +487,7 @@ describe("routeWebhook", () => {
     ).toBe(true);
   });
 
-  test("failed workflow runs on PRs enqueue the CI fixer", () => {
+  test("completed workflows enqueue the CI fixer on failure or a review for the PR head on success", () => {
     const event: WebhookEvent = {
       _tag: "WorkflowRun",
       payload: {
@@ -281,7 +495,7 @@ describe("routeWebhook", () => {
         workflow_run: {
           id: 3,
           name: "ci",
-          head_sha: "abc",
+          head_sha: "merge-sha",
           head_branch: "feature",
           status: "completed",
           conclusion: "failure",
@@ -297,6 +511,21 @@ describe("routeWebhook", () => {
       },
     };
     expect(jobs(event)).toEqual(["FixCi"]);
+    const [review] = routeWebhook(
+      {
+        ...event,
+        payload: {
+          ...event.payload,
+          workflow_run: { ...event.payload.workflow_run, conclusion: "success" },
+        },
+      },
+      context,
+      "help",
+    );
+    expect(review?._tag === "Enqueue" && review.job).toMatchObject({
+      _tag: "ReviewPullRequest",
+      headSha: "abc",
+    });
   });
 
   test("pushes to the default branch index incrementally", () => {
@@ -409,6 +638,30 @@ describe("automation helpers", () => {
     );
   });
 
+  test("legacy review jobs respect summary ownership and trigger eligibility", () => {
+    const draft = { ...pull, draft: true };
+    const noSummary = {
+      ...defaultRepoConfig,
+      summary: { ...defaultRepoConfig.summary, auto: false },
+    };
+    const disabled = { ...noSummary, reviews: { ...noSummary.reviews, auto: false } };
+
+    expect(reviewOwnsStatus(pull, "opened", disabled, defaultRepoConfig)).toBe(true);
+    expect(reviewOwnsStatus(draft, "opened", defaultRepoConfig, defaultRepoConfig)).toBe(false);
+    expect(reviewOwnsStatus(draft, "opened", noSummary, noSummary)).toBe(false);
+    expect(reviewOwnsStatus(pull, "synchronize", config({ onPush: true }), defaultRepoConfig)).toBe(
+      true,
+    );
+    expect(reviewOwnsStatus(pull, "ready_for_review", defaultRepoConfig, defaultRepoConfig)).toBe(
+      true,
+    );
+    expect(reviewOwnsStatus(pull, "workflow", defaultRepoConfig, defaultRepoConfig)).toBe(false);
+
+    // New jobs carry the original status key even when the PR later becomes ineligible.
+    expect(planPrStatus(pull, "opened", noSummary).owner).toBe("review");
+    expect(planPrStatus(draft, "opened", noSummary).owner).toBe("none");
+  });
+
   test("status comment only updates and deletes comments authored by this bot", async () => {
     const botUser = { login: "cucabot[bot]", id: 2, type: "Bot" };
     const comments: Array<{
@@ -515,5 +768,88 @@ describe("automation helpers", () => {
     );
     expect(result.id).toBe(51);
     expect(createdBody).toContain("🔄 Re-reviewing your latest changes");
+  });
+
+  test("review status cleanup is limited to the run that posted the comment", async () => {
+    const botUser = { login: "cucabot[bot]", id: 2, type: "Bot" };
+    const comments: Array<{
+      id: number;
+      body: string;
+      user: typeof botUser;
+      created_at: string;
+      html_url: string;
+    }> = [];
+    let nextId = 50;
+    const client: StatusClient = {
+      listIssueComments: () => Effect.sync(() => [...comments]),
+      createIssueComment: (_coords, _number, body) =>
+        Effect.sync(() => {
+          const id = nextId++;
+          const html_url = `https://example.com/${id}`;
+          comments.push({ id, body, user: botUser, created_at: "2026-12-01T00:00:00Z", html_url });
+          return { id, html_url };
+        }),
+      updateIssueComment: (_coords, id, body) =>
+        Effect.sync(() => {
+          const comment = comments.find((entry) => entry.id === id);
+          if (comment !== undefined) {
+            comment.body = body;
+          }
+          return { id, html_url: `https://example.com/${id}` };
+        }),
+      deleteIssueComment: (_coords, id) =>
+        Effect.sync(() => {
+          const index = comments.findIndex((entry) => entry.id === id);
+          if (index >= 0) {
+            comments.splice(index, 1);
+          }
+        }),
+    };
+    const coordinates = { owner: "acme", repo: "app" };
+    const post = (key: string) =>
+      Effect.runPromise(
+        upsertStatusComment(
+          client,
+          coordinates,
+          7,
+          renderWorkingStatus("review"),
+          botUser.login,
+          key,
+        ),
+      );
+    const clear = (key?: string) =>
+      Effect.runPromise(clearStatusComment(client, coordinates, 7, botUser.login, key));
+    const notice = (key: string) =>
+      Effect.runPromise(
+        updateReviewStatus(
+          client,
+          coordinates,
+          7,
+          renderStatusNotice("Skipped this review: superseded by newer commit."),
+          botUser.login,
+          key,
+        ),
+      );
+
+    const newer = await post("new");
+    const old = await post("old");
+    const duplicate = await post("old");
+    expect(duplicate.id).toBe(old.id);
+
+    expect(newer.id).not.toBe(old.id);
+    expect(comments.map(({ id }) => id)).toEqual([newer.id, old.id]);
+    await clear("old");
+    await clear();
+    await notice("old");
+    expect(comments.map(({ id }) => id)).toEqual([newer.id]);
+    expect(comments[0]?.body).toContain("Reviewing your pull request");
+
+    await clear("new");
+    expect(comments).toHaveLength(0);
+
+    await post("manual");
+    await notice("manual");
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain("Skipped this review: superseded by newer commit.");
   });
 });

@@ -14,11 +14,15 @@ export const loadRepoConfig = (
   coordinates: RepoCoordinates,
   ref: string,
   settings: InstallationSettings,
+  readFailure: "retry" | "use-defaults" = "use-defaults",
 ) =>
   Effect.gen(function* () {
-    const raw = yield* client
-      .getFileContent(coordinates, REPO_CONFIG_PATH, ref)
-      .pipe(Effect.orElseSucceed(() => Option.none<string>()));
+    const raw = yield* client.getFileContent(coordinates, REPO_CONFIG_PATH, ref).pipe(
+      Effect.catchIf(
+        () => readFailure === "use-defaults",
+        () => Effect.succeed(Option.none<string>()),
+      ),
+    );
     const repoLayer = Option.flatMap(raw, (text) => parseJson(text));
     if (Option.isSome(raw) && Option.isNone(repoLayer)) {
       yield* Effect.logWarning(

@@ -1,7 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { CodeGraph } from "@cucabot/code-graph";
 import { defaultRepoConfig, type ReviewSettings } from "@cucabot/config";
-import { type PullRequest, toChangedFile } from "@cucabot/github";
-import { Cause, Option } from "effect";
+import {
+  type CheckRunInput,
+  type GitHubClient,
+  GitHubError,
+  makeGitHubClient,
+  type PullRequest,
+  toChangedFile,
+} from "@cucabot/github";
+import { emptyBundle, Guidelines } from "@cucabot/guidelines";
+import { scriptedLlm } from "@cucabot/llm";
+import { Memories } from "@cucabot/memory";
+import { Cause, Effect, Layer, Option } from "effect";
 import {
   applyReviewLimits,
   batchFiles,
@@ -12,7 +23,9 @@ import {
   findingFingerprint,
   nearestLine,
   postProcess,
+  Reviewer,
   type ReviewFinding,
+  ReviewStore,
   renderReviewBody,
   renderSummary,
   reviewableFiles,
@@ -362,5 +375,307 @@ describe("planning", () => {
       sanitizedFailureSummary(Cause.fail({ _tag: "GitHubError", message: "rate limit" })),
     ).toContain("GitHub API error");
     expect(sanitizedFailureSummary(Cause.interrupt(1))).toContain("interrupted");
+  });
+});
+
+const makePull = (sha: string): PullRequest => ({
+  number: 42,
+  title: "Refactor auth",
+  body: null,
+  state: "open",
+  draft: false,
+  merged: false,
+  merged_at: null,
+  closed_at: null,
+  created_at: "2026-12-01T00:00:00Z",
+  html_url: "https://github.com/acme/app/pull/42",
+  user: { login: "ada", id: 1, type: "User" },
+  labels: [],
+  head: { sha, ref: "feat/auth", repo: { id: 10, full_name: "acme/app" } },
+  base: { sha: "base000", ref: "main", repo: { id: 10, full_name: "acme/app" } },
+  additions: 3,
+  deletions: 0,
+  changed_files: 1,
+});
+
+const unexpectedRequest = () => Effect.die("Unexpected GitHub request");
+
+const makeHarness = (
+  pullSequence: ReadonlyArray<PullRequest>,
+  {
+    hasFiles = true,
+    rejectInlineReview = false,
+    concurrentReviewedSha,
+  }: {
+    readonly hasFiles?: boolean;
+    readonly rejectInlineReview?: boolean;
+    readonly concurrentReviewedSha?: string;
+  } = {},
+) => {
+  let pullCalls = 0;
+  let createReviewCalls = 0;
+  let listPullFilesCalls = 0;
+  let llmCalls = 0;
+  let saveFindingsCalls = 0;
+  let markReviewedCalls = 0;
+  let recordRunCalls = 0;
+  const createdChecks: Array<CheckRunInput> = [];
+  const updatedChecks: Array<{ readonly id: number; readonly input: CheckRunInput }> = [];
+
+  const client: GitHubClient = {
+    ...makeGitHubClient({
+      request: unexpectedRequest,
+      json: unexpectedRequest,
+      text: unexpectedRequest,
+      noContent: unexpectedRequest,
+      paginate: unexpectedRequest,
+    }),
+    getPull: () =>
+      Effect.sync(() => {
+        const next = pullSequence[pullCalls];
+        if (next === undefined) {
+          throw new Error("Unexpected getPull call");
+        }
+        pullCalls += 1;
+        return next;
+      }),
+    listPullFiles: () =>
+      Effect.sync(() => {
+        listPullFilesCalls += 1;
+        if (!hasFiles) {
+          return [];
+        }
+        return [
+          {
+            filename: "src/user.ts",
+            status: "modified" as const,
+            additions: 3,
+            deletions: 0,
+            changes: 3,
+            patch:
+              "@@ -10,2 +10,5 @@\n const a = 1;\n+const b = user.name;\n+const c = 3;\n+const d = 4;\n export {};",
+          },
+        ];
+      }),
+    getFileContent: () => Effect.succeed(Option.none()),
+    createCheckRun: (_coords, input: CheckRunInput) =>
+      Effect.sync(() => {
+        createdChecks.push(input);
+        return 777;
+      }),
+    updateCheckRun: (_coords, id: number, input: CheckRunInput) =>
+      Effect.sync(() => {
+        updatedChecks.push({ id, input });
+      }),
+    createReview: (_coords, _number, input) =>
+      Effect.gen(function* () {
+        createReviewCalls += 1;
+        if (rejectInlineReview && input.comments.length > 0) {
+          return yield* new GitHubError({
+            method: "POST",
+            path: "/repos/acme/app/pulls/42/reviews",
+            status: 422,
+            message: "Inline location unavailable",
+          });
+        }
+        return 999;
+      }),
+    listReviewCommentsForReview: () => Effect.succeed([]),
+    listReactions: () => Effect.succeed([]),
+  };
+
+  const llm = scriptedLlm(() => {
+    llmCalls += 1;
+    return { findings: [finding({})] };
+  });
+
+  const now = new Date("2026-12-01T00:00:00Z");
+  const makeRow = (repoId: number, pull: PullRequest, lastReviewedSha: string | null) => ({
+    installationId: 1,
+    repoId,
+    number: pull.number,
+    title: pull.title,
+    author: pull.user.login,
+    state: pull.state,
+    headSha: pull.head.sha,
+    draft: pull.draft,
+    headRef: pull.head.ref,
+    baseRef: pull.base.ref,
+    lastReviewedSha,
+    summaryCommentId: null,
+    jiraKey: null,
+    additions: pull.additions,
+    deletions: pull.deletions,
+    openedAt: now,
+    firstReviewAt: null,
+    mergedAt: null,
+    closedAt: null,
+    updatedAt: now,
+  });
+  const storeLayer = Layer.mock(ReviewStore, {
+    upsertPull: (_installationId, repoId, pull) => Effect.succeed(makeRow(repoId, pull, null)),
+    getPull: () => {
+      const tracked = pullSequence[0];
+      return Effect.succeed(
+        tracked === undefined
+          ? Option.none()
+          : Option.some(makeRow(10, tracked, concurrentReviewedSha ?? null)),
+      );
+    },
+    markReviewed: (_key, _sha, previousSha) =>
+      Effect.sync(() => {
+        markReviewedCalls += 1;
+        return concurrentReviewedSha === undefined || previousSha === concurrentReviewedSha;
+      }),
+    saveFindings: () =>
+      Effect.sync(() => {
+        saveFindingsCalls += 1;
+      }),
+    findingsFor: () => Effect.succeed([]),
+    setStatusByComments: () => Effect.void,
+    setStatus: () => Effect.void,
+    dismissedFingerprints: () => Effect.succeed(new Set()),
+    recordRun: () =>
+      Effect.sync(() => {
+        recordRunCalls += 1;
+        return "run-1";
+      }),
+  });
+
+  const layer = Reviewer.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        storeLayer,
+        Layer.mock(CodeGraph, {
+          isIndexed: () => Effect.succeed(false),
+        }),
+        Layer.mock(Guidelines, {
+          load: () => Effect.succeed(emptyBundle),
+        }),
+        Layer.mock(Memories, {
+          relevant: () => Effect.succeed([]),
+        }),
+      ),
+    ),
+  );
+
+  return {
+    run: (expectedHeadSha?: string) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const reviewer = yield* Reviewer;
+          return yield* reviewer.review({
+            installationId: 1,
+            repoId: 10,
+            coordinates: { owner: "acme", repo: "app" },
+            number: 42,
+            mode: "auto",
+            manual: false,
+            client,
+            config: defaultRepoConfig,
+            llm,
+            ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
+          });
+        }).pipe(Effect.provide(layer)),
+      ),
+    counts: () => ({
+      pullCalls,
+      listPullFilesCalls,
+      llmCalls,
+      createReviewCalls,
+      saveFindingsCalls,
+      markReviewedCalls,
+      recordRunCalls,
+    }),
+    createdChecks,
+    updatedChecks,
+  };
+};
+
+describe("Reviewer superseded commits", () => {
+  const oldSha = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const newSha = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+  test("aborts publishing and finalizes check run neutrally when head SHA moves mid-review", async () => {
+    const harness = makeHarness([makePull(oldSha), makePull(newSha)]);
+
+    expect(await harness.run()).toEqual({
+      _tag: "Superseded",
+      reviewedSha: oldSha,
+      latestSha: newSha,
+      reason: "superseded by newer commit",
+    });
+    expect(harness.counts()).toEqual({
+      pullCalls: 2,
+      listPullFilesCalls: 1,
+      llmCalls: 3,
+      createReviewCalls: 0,
+      saveFindingsCalls: 0,
+      markReviewedCalls: 0,
+      recordRunCalls: 0,
+    });
+    expect(harness.createdChecks).toHaveLength(1);
+    expect(harness.createdChecks[0]?.status).toBe("in_progress");
+    expect(harness.createdChecks[0]?.headSha).toBe(oldSha);
+    expect(harness.updatedChecks).toHaveLength(1);
+    expect(harness.updatedChecks[0]?.id).toBe(777);
+    expect(harness.updatedChecks[0]?.input).toMatchObject({
+      headSha: oldSha,
+      status: "completed",
+      conclusion: "neutral",
+      title: "Review superseded",
+    });
+    expect(harness.updatedChecks[0]?.input.summary).toContain("2222222");
+  });
+
+  test("exits early before LLM or check run when expectedHeadSha is already stale", async () => {
+    const harness = makeHarness([makePull(newSha)]);
+
+    expect((await harness.run(oldSha))._tag).toBe("Superseded");
+    expect(harness.counts()).toEqual({
+      pullCalls: 1,
+      listPullFilesCalls: 0,
+      llmCalls: 0,
+      createReviewCalls: 0,
+      saveFindingsCalls: 0,
+      markReviewedCalls: 0,
+      recordRunCalls: 0,
+    });
+    expect(harness.createdChecks).toHaveLength(0);
+    expect(harness.updatedChecks).toHaveLength(0);
+  });
+
+  test("does not mark an older head reviewed when no files were reviewable", async () => {
+    const harness = makeHarness([makePull(oldSha), makePull(newSha)], { hasFiles: false });
+
+    expect((await harness.run())._tag).toBe("Superseded");
+    expect(harness.counts().markReviewedCalls).toBe(0);
+    expect(harness.createdChecks).toHaveLength(0);
+  });
+
+  test("does not retry a rejected inline review after the head changes", async () => {
+    const harness = makeHarness([makePull(oldSha), makePull(oldSha), makePull(newSha)], {
+      rejectInlineReview: true,
+    });
+
+    expect((await harness.run())._tag).toBe("Superseded");
+    expect(harness.counts()).toMatchObject({
+      pullCalls: 3,
+      createReviewCalls: 1,
+      saveFindingsCalls: 0,
+      markReviewedCalls: 0,
+    });
+    expect(harness.updatedChecks.map(({ input }) => input.conclusion)).toEqual(["neutral"]);
+  });
+
+  test("retries a concurrent review-state update only if the reviewed head is still current", async () => {
+    const old = makePull(oldSha);
+    const current = makeHarness([old, old, old], { concurrentReviewedSha: "prior-sha" });
+    expect((await current.run())._tag).toBe("Reviewed");
+    expect(current.counts().markReviewedCalls).toBe(2);
+
+    const moved = makeHarness([old, old, makePull(newSha)], { concurrentReviewedSha: newSha });
+    expect((await moved.run())._tag).toBe("Reviewed");
+    expect(moved.counts().markReviewedCalls).toBe(1);
   });
 });
