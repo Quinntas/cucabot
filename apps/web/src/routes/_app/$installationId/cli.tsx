@@ -1,20 +1,7 @@
 import { formatTimestamp, queryKeys } from "@cucabot/client";
-import {
-  BRAND,
-  CLI_ENV_API_KEY,
-  CLI_ENV_API_URL,
-  cliInstallCommand,
-  type CliTokenView,
-} from "@cucabot/contract";
+import { BRAND, CLI_ENV_API_KEY, CLI_ENV_API_URL, type CliTokenView } from "@cucabot/contract";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@cucabot/ui/components/card";
 import {
   Dialog,
   DialogContent,
@@ -26,12 +13,13 @@ import {
 import { FieldGroup } from "@cucabot/ui/components/field";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { Schema } from "effect";
-import { Check, Copy, KeyRound, Sparkles, Terminal, Trash2 } from "lucide-react";
+import { BookOpen, KeyRound, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { FeatureLockBadge } from "#components/billing-banner";
+import { CopySnippet } from "#components/copy-snippet";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { useAppForm } from "#components/form";
 import { Page, PageHeader } from "#components/page";
@@ -42,36 +30,6 @@ export const Route = createFileRoute("/_app/$installationId/cli")({
   head: () => ({ meta: [{ title: `CLI & Skill · ${BRAND.displayName}` }] }),
   component: CliPage,
 });
-
-function CopySnippet({ label, command }: { readonly label: string; readonly command: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    await navigator.clipboard.writeText(command);
-    setCopied(true);
-    toast.success(`Copied ${label}`);
-    setTimeout(() => setCopied(false), 1500);
-  };
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      <div className="flex items-start gap-2 rounded-lg border bg-muted/60 px-3 py-2">
-        <code className="min-w-0 flex-1 break-all font-mono text-xs leading-relaxed whitespace-pre-wrap">
-          {command}
-        </code>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          className="shrink-0"
-          aria-label={`Copy ${label}`}
-          onClick={() => void copy()}
-        >
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-        </Button>
-      </div>
-    </div>
-  );
-}
 
 const TokenForm = Schema.Struct({
   label: Schema.NonEmptyString,
@@ -233,10 +191,16 @@ function CliPage() {
   return (
     <Page>
       <PageHeader
-        title="CLI & Agent Skill"
-        description={`Run ${BRAND.displayName} reviews, summaries, security scans, and code-graph queries from your terminal or coding agent.`}
+        title="CLI tokens"
+        description="Manage personal CLI sessions and tokens for CI or headless shells."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" asChild>
+              <Link to="/$installationId/docs" params={{ installationId }} hash="cli">
+                <BookOpen />
+                CLI setup
+              </Link>
+            </Button>
             {billing.features.ciTokens ? null : (
               <FeatureLockBadge installationId={installationId} requiredTier="plus" />
             )}
@@ -248,55 +212,6 @@ function CliPage() {
         }
       />
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Terminal className="size-4" />
-              Install &amp; authenticate the CLI (Bun)
-            </CardTitle>
-            <CardDescription>
-              Thin client only — all reviews, guidelines, memories, and models execute on this
-              server.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <CopySnippet label="1. Install CLI" command={cliInstallCommand()} />
-            <CopySnippet
-              label="2. Log in once in your browser"
-              command={`${BRAND.cliCommand} login --server ${origin}`}
-            />
-            <CopySnippet
-              label="3. Review local changes or branch"
-              command={`${BRAND.cliCommand} review --branch origin/main`}
-            />
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Sparkles className="size-4" />
-              Install the Agent Skill
-            </CardTitle>
-            <CardDescription>
-              Works with Claude Code, Cursor, Antigravity, Codex, and T3 Code. Ask your agent to
-              &ldquo;review my changes&rdquo; and it will install, run, and help fix findings.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <CopySnippet
-              label="Claude Code marketplace"
-              command={`claude plugin marketplace add ${BRAND.githubRepo} && claude plugin install ${BRAND.name}@${BRAND.name}`}
-            />
-            <CopySnippet
-              label="Or run the bundled installer script with Bun"
-              command={`bun skills/${BRAND.name}/scripts/install.ts`}
-            />
-          </CardContent>
-        </Card>
-      </div>
-
       <DataTable
         data={tokens}
         columns={columns}
@@ -305,7 +220,7 @@ function CliPage() {
           <EmptyState
             icon={KeyRound}
             title="No CLI tokens yet"
-            description={`Run \`${BRAND.cliCommand} login --server ${origin}\` or create a CI token above.`}
+            description="Sign in from the CLI to create a personal token, or create a CI token above."
           />
         }
       />

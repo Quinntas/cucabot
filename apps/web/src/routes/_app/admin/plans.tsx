@@ -28,20 +28,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@cucabot/ui/components/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@cucabot/ui/components/table";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createColumnHelper } from "@tanstack/react-table";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowLeft, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { PlanTierBadge } from "#components/billing-banner";
+import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { Page, PageHeader } from "#components/page";
 import { EmptyState, PageSkeleton } from "#components/states";
 
@@ -341,6 +335,74 @@ function OverrideDialog({
   );
 }
 
+const planColumn = createColumnHelper<DataTableFeatures, AdminInstallationBillingView>();
+
+const planColumns = (onEdit: (row: AdminInstallationBillingView) => void) =>
+  planColumn.columns([
+    planColumn.display({
+      id: "installation",
+      header: "Installation",
+      cell: ({ row: { original: row } }) => (
+        <>
+          <div className="font-medium">{row.accountLogin}</div>
+          <div className="font-mono text-xs text-muted-foreground">
+            #{row.installationId} · {row.accountType}
+          </div>
+        </>
+      ),
+    }),
+    planColumn.display({
+      id: "basePlan",
+      header: "Polar base",
+      cell: ({ row: { original: row } }) => (
+        <div className="flex items-center gap-1.5">
+          <PlanTierBadge tier={row.basePlan} />
+          <span className="text-xs text-muted-foreground">{row.status}</span>
+        </div>
+      ),
+    }),
+    planColumn.display({
+      id: "effectivePlan",
+      header: "Effective plan",
+      cell: ({ row }) => <PlanTierBadge tier={row.original.effectivePlan} />,
+    }),
+    planColumn.display({
+      id: "usage",
+      header: "Usage (reviews / agents / repos)",
+      cell: ({ row: { original: row } }) => (
+        <span className="font-mono text-xs tabular-nums">
+          {row.usage.reviewsUsed}/{row.limits.reviewsPerMonth ?? "∞"} · {row.usage.agentRunsUsed}/
+          {row.limits.agentRunsPerMonth ?? "∞"} · {row.usage.enabledRepos}/
+          {row.limits.maxEnabledRepos ?? "∞"}
+        </span>
+      ),
+    }),
+    planColumn.display({
+      id: "override",
+      header: "Override",
+      cell: ({ row: { original: row } }) =>
+        row.override === null ? (
+          <span className="text-xs text-muted-foreground">None</span>
+        ) : (
+          <Badge variant="outline" className="max-w-[200px] truncate text-xs">
+            {row.override.note ?? "Custom"}
+          </Badge>
+        ),
+    }),
+    planColumn.display({
+      id: "actions",
+      header: () => <div className="text-right">Actions</div>,
+      cell: ({ row }) => (
+        <div className="text-right">
+          <Button size="sm" variant="outline" onClick={() => onEdit(row.original)}>
+            <SlidersHorizontal className="size-3.5" />
+            Edit overrides
+          </Button>
+        </div>
+      ),
+    }),
+  ]);
+
 function AdminPlansPage() {
   const { me, queries } = Route.useRouteContext();
   const [search, setSearch] = useState("");
@@ -362,6 +424,8 @@ function AdminPlansPage() {
         row.accountLogin.toLowerCase().includes(term) || String(row.installationId).includes(term),
     );
   }, [query.data, search]);
+
+  const columns = useMemo(() => planColumns(setEditing), []);
 
   if (me.isSuperAdmin !== true) {
     return (
@@ -405,64 +469,25 @@ function AdminPlansPage() {
         <Input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
+          aria-label="Filter installations"
           placeholder="Filter by org login or installation ID…"
         />
       </div>
-      <div className="rounded-lg border">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Installation</TableHead>
-              <TableHead>Polar base</TableHead>
-              <TableHead>Effective plan</TableHead>
-              <TableHead>Usage (reviews / agents / repos)</TableHead>
-              <TableHead>Override</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.installationId}>
-                <TableCell>
-                  <div className="font-medium">{row.accountLogin}</div>
-                  <div className="font-mono text-xs text-muted-foreground">
-                    #{row.installationId} · {row.accountType}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-1.5">
-                    <PlanTierBadge tier={row.basePlan} />
-                    <span className="text-xs text-muted-foreground">{row.status}</span>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <PlanTierBadge tier={row.effectivePlan} />
-                </TableCell>
-                <TableCell className="font-mono text-xs tabular-nums">
-                  {row.usage.reviewsUsed}/{row.limits.reviewsPerMonth ?? "∞"} ·{" "}
-                  {row.usage.agentRunsUsed}/{row.limits.agentRunsPerMonth ?? "∞"} ·{" "}
-                  {row.usage.enabledRepos}/{row.limits.maxEnabledRepos ?? "∞"}
-                </TableCell>
-                <TableCell>
-                  {row.override === null ? (
-                    <span className="text-xs text-muted-foreground">None</span>
-                  ) : (
-                    <Badge variant="outline" className="max-w-[200px] truncate text-xs">
-                      {row.override.note ?? "Custom"}
-                    </Badge>
-                  )}
-                </TableCell>
-                <TableCell className="text-right">
-                  <Button size="sm" variant="outline" onClick={() => setEditing(row)}>
-                    <SlidersHorizontal className="size-3.5" />
-                    Edit overrides
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
+      <DataTable
+        data={rows}
+        columns={columns}
+        empty={
+          <EmptyState
+            icon={Shield}
+            title={search.trim() === "" ? "No installations" : "No matching installations"}
+            description={
+              search.trim() === ""
+                ? "Installations will appear here as they connect."
+                : "Try another organization login or installation ID."
+            }
+          />
+        }
+      />
       {editing === null ? null : <OverrideDialog row={editing} onClose={() => setEditing(null)} />}
     </Page>
   );

@@ -27,8 +27,9 @@ import {
   tableFeatures,
   useTable,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, Search } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
+import { TablePagination } from "#components/table-pagination";
 
 /** Features shared by every dashboard table (client-side sort, search, pagination). */
 export const dataTableFeatures = tableFeatures({
@@ -67,7 +68,7 @@ export function DataTable<TData extends RowData>({
   searchPlaceholder,
   empty,
   toolbar,
-  pageSize = 25,
+  pageSize = 10,
 }: DataTableProps<TData>) {
   // Query results and module-level columns are referentially stable; copying
   // inside memos keeps row models from being invalidated on every render.
@@ -81,7 +82,7 @@ export function DataTable<TData extends RowData>({
     initialState: { pagination: { pageIndex: 0, pageSize } },
   });
   const pageCount = table.getPageCount();
-  const filtered = table.getFilteredRowModel().rows.length;
+  const pageRows = table.getRowModel().rows;
 
   return (
     <div className="flex flex-col gap-3">
@@ -133,14 +134,14 @@ export function DataTable<TData extends RowData>({
             ))}
           </TableHeader>
           <TableBody>
-            {table.getRowModel().rows.length === 0 ? (
+            {pageRows.length === 0 ? (
               <TableRow className="hover:bg-transparent">
                 <TableCell colSpan={columns.length} className="p-6">
                   {empty}
                 </TableCell>
               </TableRow>
             ) : (
-              table.getRowModel().rows.map((row) => (
+              pageRows.map((row) => (
                 <TableRow key={row.id}>
                   {row.getAllCells().map((cell) => (
                     <TableCell
@@ -156,34 +157,13 @@ export function DataTable<TData extends RowData>({
           </TableBody>
         </Table>
       </div>
-      {pageCount > 1 ? (
-        <div className="flex items-center justify-between text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {filtered} result{filtered === 1 ? "" : "s"} · page{" "}
-            {table.state.pagination.pageIndex + 1} of {pageCount}
-          </span>
-          <div className="flex gap-1">
-            <Button
-              size="icon-sm"
-              variant="outline"
-              aria-label="Previous page"
-              disabled={!table.getCanPreviousPage()}
-              onClick={() => table.previousPage()}
-            >
-              <ChevronLeft />
-            </Button>
-            <Button
-              size="icon-sm"
-              variant="outline"
-              aria-label="Next page"
-              disabled={!table.getCanNextPage()}
-              onClick={() => table.nextPage()}
-            >
-              <ChevronRight />
-            </Button>
-          </div>
-        </div>
-      ) : null}
+      <TablePagination
+        pageIndex={table.state.pagination.pageIndex}
+        pageCount={pageCount}
+        rowCount={table.getRowCount()}
+        pageSize={table.state.pagination.pageSize}
+        onPageChange={(pageIndex) => table.setPageIndex(pageIndex)}
+      />
     </div>
   );
 }
