@@ -30,6 +30,10 @@ export const ReviewPullRequest = Schema.TaggedStruct("ReviewPullRequest", {
   ...PullScope,
   mode: ReviewMode,
   trigger: Schema.String,
+  headSha: Schema.optionalKey(Schema.String),
+  /** Null means this delivery posted no status comment. */
+  statusKey: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  needsEligibilityCheck: Schema.optionalKey(Schema.Boolean),
 });
 
 export const SummarizePullRequest = Schema.TaggedStruct("SummarizePullRequest", {

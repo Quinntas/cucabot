@@ -9,7 +9,7 @@ import {
 import type { EnqueueOptions, Job } from "@cucabot/jobs";
 import type { InstallationInput, RepositoryInput } from "@cucabot/tenancy";
 import { Data, Option } from "effect";
-import { type AutoPullTrigger, renderWorkingStatus } from "./status.ts";
+import { type AutoPullTrigger, renderWorkingStatus, type WorkingStatusKind } from "./status.ts";
 
 export interface RepoRef {
   readonly installationId: number;
@@ -78,6 +78,9 @@ const accountType = (type: string): "User" | "Organization" =>
 
 const enqueue = (job: Job, options: EnqueueOptions = {}) => Action.Enqueue({ job, options });
 
+export const pullReviewDedupeKey = (repoId: number, number: number, headSha: string): string =>
+  `review:${repoId}:${number}:${headSha}`;
+
 const refOf = (
   installationId: number,
   repository: {
@@ -102,19 +105,17 @@ export const commandActions = (
 ): ReadonlyArray<Action> => {
   const scope = { ...ref, number };
   const ack = Action.React({ ref, commentId: comment.id, kind: comment.kind, content: "eyes" });
-  const working = (
-    kind: "review" | "summary" | "release_notes" | "compliance" | "answer" | "review_fix",
-  ) =>
+  const working = (kind: WorkingStatusKind) =>
     Action.NotifyWorking({
       ref,
       number,
-      body: renderWorkingStatus({ kind, author: comment.author }),
+      body: renderWorkingStatus(kind),
     });
   switch (command._tag) {
     case "Review":
       return [
         ack,
-        working("review"),
+        working(command.full ? "rereview_full" : "rereview"),
         enqueue({
           _tag: "ReviewPullRequest",
           ...scope,
@@ -249,8 +250,14 @@ export const routeWebhook = (
             track,
             Action.NotifyWorking({ ref, number: pull.number, pull, trigger: action }),
             enqueue(
-              { _tag: "ReviewPullRequest", ...scope, mode: "auto", trigger: action },
-              { dedupeKey: `review:${ref.repoId}:${pull.number}:${pull.head.sha}` },
+              {
+                _tag: "ReviewPullRequest",
+                ...scope,
+                mode: "auto",
+                trigger: action,
+                headSha: pull.head.sha,
+              },
+              { dedupeKey: pullReviewDedupeKey(ref.repoId, pull.number, pull.head.sha) },
             ),
             enqueue(
               { _tag: "SummarizePullRequest", ...scope, manual: false },
@@ -262,8 +269,14 @@ export const routeWebhook = (
             track,
             Action.NotifyWorking({ ref, number: pull.number, pull, trigger: "synchronize" }),
             enqueue(
-              { _tag: "ReviewPullRequest", ...scope, mode: "auto", trigger: "synchronize" },
-              { dedupeKey: `review:${ref.repoId}:${pull.number}:${pull.head.sha}` },
+              {
+                _tag: "ReviewPullRequest",
+                ...scope,
+                mode: "auto",
+                trigger: "synchronize",
+                headSha: pull.head.sha,
+              },
+              { dedupeKey: pullReviewDedupeKey(ref.repoId, pull.number, pull.head.sha) },
             ),
           ];
         case "closed":
@@ -295,7 +308,7 @@ export const routeWebhook = (
           Action.NotifyWorking({
             ref,
             number: issue.number,
-            body: renderWorkingStatus({ kind: "review" }),
+            body: renderWorkingStatus("rereview_full"),
           }),
           enqueue({
             _tag: "ReviewPullRequest",
@@ -336,7 +349,7 @@ export const routeWebhook = (
         Action.NotifyWorking({
           ref,
           number: pull_request.number,
-          body: renderWorkingStatus({ kind: "review" }),
+          body: renderWorkingStatus("rereview_full"),
         }),
         enqueue({
           _tag: "ReviewPullRequest",
@@ -440,8 +453,9 @@ export const routeWebhook = (
                 number: pull.number,
                 mode: "auto",
                 trigger: "workflow",
+                headSha: pull.head.sha,
               },
-              { dedupeKey: `review-workflow:${ref.repoId}:${pull.number}:${run.head_sha}` },
+              { dedupeKey: `review-workflow:${ref.repoId}:${pull.number}:${pull.head.sha}` },
             ),
           ]
         : [];

@@ -25,7 +25,7 @@ describe("RepoConfig", () => {
       resolveRepoConfig([{ reviews: { sensitivity: "high" } }, { agents: { ciFixer: true } }]),
     );
     expect(config.reviews.sensitivity).toBe("high");
-    expect(config.reviews.onPush).toBe(true);
+    expect(config.reviews.onPush).toBe(false);
     expect(config.agents.ciFixer).toBe(true);
   });
 

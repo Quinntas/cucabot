@@ -25,7 +25,7 @@ export type PatternInstruction = typeof PatternInstruction.Type;
 
 export const ReviewSettings = Schema.Struct({
   auto: Schema.Boolean.pipe(withDefault(true)),
-  onPush: Schema.Boolean.pipe(withDefault(true)),
+  onPush: Schema.Boolean.pipe(withDefault(false)),
   onDraft: Schema.Boolean.pipe(withDefault(false)),
   afterWorkflow: Schema.Boolean.pipe(withDefault(false)),
   allowApprove: Schema.Boolean.pipe(withDefault(false)),

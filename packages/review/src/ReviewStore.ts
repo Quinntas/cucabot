@@ -10,7 +10,7 @@ import {
   pullRequests,
 } from "@cucabot/db";
 import type { PullRequest } from "@cucabot/github";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Option } from "effect";
 import type { PreparedFinding } from "./finding.ts";
 
@@ -60,7 +60,11 @@ export class ReviewStore extends Context.Service<
       jiraKey?: string | null,
     ): Effect.Effect<PullRequestRow, DbError>;
     getPull(key: PullKey): Effect.Effect<Option.Option<PullRequestRow>, DbError>;
-    markReviewed(key: PullKey, sha: string): Effect.Effect<void, DbError>;
+    markReviewed(
+      key: PullKey,
+      sha: string,
+      previousSha: string | null,
+    ): Effect.Effect<boolean, DbError>;
     setSummaryComment(key: PullKey, commentId: number): Effect.Effect<void, DbError>;
     saveFindings(
       key: PullKey,
@@ -145,22 +149,29 @@ export class ReviewStore extends Context.Service<
             Effect.mapError(dbError),
           );
 
-      const markReviewed = (key: PullKey, sha: string) =>
-        getPull(key).pipe(
-          Effect.flatMap((row) =>
-            db
-              .update(pullRequests)
-              .set({
-                lastReviewedSha: sha,
-                ...(Option.isSome(row) && row.value.firstReviewAt !== null
-                  ? {}
-                  : { firstReviewAt: new Date() }),
-              })
-              .where(byKey(key))
-              .pipe(Effect.mapError(dbError)),
-          ),
-          Effect.asVoid,
-        );
+      const markReviewed = (key: PullKey, sha: string, previousSha: string | null) =>
+        db
+          .update(pullRequests)
+          .set({
+            lastReviewedSha: sha,
+            firstReviewAt: sql`coalesce(${pullRequests.firstReviewAt}, now())`,
+          })
+          .where(
+            and(
+              byKey(key),
+              or(
+                eq(pullRequests.lastReviewedSha, sha),
+                previousSha === null
+                  ? isNull(pullRequests.lastReviewedSha)
+                  : eq(pullRequests.lastReviewedSha, previousSha),
+              ),
+            ),
+          )
+          .returning({ lastReviewedSha: pullRequests.lastReviewedSha })
+          .pipe(
+            Effect.map((rows) => rows.length > 0),
+            Effect.mapError(dbError),
+          );
 
       const setSummaryComment = (key: PullKey, commentId: number) =>
         db

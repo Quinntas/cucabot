@@ -12,7 +12,13 @@ import {
   toPlanErrorPayload,
 } from "@cucabot/billing";
 import { CodeGraph } from "@cucabot/code-graph";
-import { AppConfig, botLogin, type RepoConfig, resolveRepoConfig } from "@cucabot/config";
+import {
+  AppConfig,
+  botLogin,
+  defaultRepoConfig,
+  type RepoConfig,
+  resolveRepoConfig,
+} from "@cucabot/config";
 import { BRAND } from "@cucabot/contract";
 import type { AgentRunKind, AgentRunStatus, DbError } from "@cucabot/db";
 import {
@@ -33,13 +39,16 @@ import { renderComplianceReport, runComplianceScan } from "@cucabot/security";
 import { Tenancy } from "@cucabot/tenancy";
 import { Clock, Effect, Option } from "effect";
 import { loadRepoConfig } from "./repoConfig.ts";
+import { pullReviewDedupeKey } from "./route.ts";
 import {
   clearStatusComment,
   isAutoPullTrigger,
   planPrStatus,
   renderStatusNotice,
   renderWorkingStatus,
+  reviewOwnsStatus,
   shouldAutoReview,
+  updateReviewStatus,
   upsertStatusComment,
 } from "./status.ts";
 
@@ -78,15 +87,17 @@ const reportNonRetryableStatus = (
   number: number,
   action: string,
   ownerBotLogin: string,
+  reviewKey?: string,
 ) =>
   Effect.tapError((error: unknown) =>
     error instanceof NonRetryableError
-      ? upsertStatusComment(
+      ? (reviewKey === undefined ? upsertStatusComment : updateReviewStatus)(
           client,
           coordinates,
           number,
-          renderStatusNotice(`⚠️ **${BRAND.displayName}** could not ${action}: ${error.message}`),
+          renderStatusNotice(`⚠️ Could not ${action}: ${error.message}`),
           ownerBotLogin,
+          reviewKey,
         ).pipe(Effect.ignore)
       : Effect.void,
   );
@@ -275,17 +286,50 @@ export const makeJobHandlers = Effect.gen(function* () {
         return;
       }
       const pull = yield* context.client.getPull(context.coordinates, job.number);
-      const rawConfig = yield* context.config(pull.base.ref);
-      const statusPlan = isAutoPullTrigger(job.trigger)
-        ? planPrStatus(pull, job.trigger, rawConfig)
-        : undefined;
-      const ownsStatus = job.trigger === "command" || statusPlan?.owner === "review";
+      const rawConfig = yield* loadRepoConfig(
+        context.client,
+        context.coordinates,
+        pull.base.ref,
+        context.settings,
+        "retry",
+      );
+      const dbConfig = yield* resolveRepoConfig([
+        defaultRepoConfig,
+        context.settings.defaults,
+      ]).pipe(Effect.orElseSucceed(() => defaultRepoConfig));
+      const statusKey = job.statusKey ?? undefined;
+      const ownsStatus =
+        job.statusKey === undefined
+          ? reviewOwnsStatus(pull, job.trigger, rawConfig, dbConfig)
+          : job.statusKey !== null;
       const clearStatus = () =>
-        ownsStatus || statusPlan?.owner === "none"
-          ? clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin)
+        ownsStatus
+          ? clearStatusComment(
+              context.client,
+              context.coordinates,
+              job.number,
+              ownBotLogin,
+              statusKey,
+            )
           : Effect.void;
+      if (job.headSha !== undefined && pull.head.sha !== job.headSha) {
+        yield* Effect.logInfo(
+          `Review skipped: superseded by newer commit (${job.headSha.slice(0, 7)} -> ${pull.head.sha.slice(0, 7)})`,
+        );
+        yield* clearStatus();
+        return;
+      }
       if (!shouldAutoReview(job.trigger, rawConfig)) {
         yield* clearStatus();
+        return;
+      }
+      if (job.needsEligibilityCheck && isAutoPullTrigger(job.trigger)) {
+        if (planPrStatus(pull, job.trigger, rawConfig).willReview) {
+          yield* queue.enqueue(
+            { ...job, headSha: pull.head.sha, needsEligibilityCheck: false },
+            { dedupeKey: pullReviewDedupeKey(job.repoId, job.number, pull.head.sha) },
+          );
+        }
         return;
       }
       const gate = yield* checkGate(
@@ -333,6 +377,7 @@ export const makeJobHandlers = Effect.gen(function* () {
               job.number,
               "review this PR",
               ownBotLogin,
+              statusKey,
             )
           : (effect) => effect,
       );
@@ -366,6 +411,7 @@ export const makeJobHandlers = Effect.gen(function* () {
         number: job.number,
         mode: job.mode,
         manual: job.trigger === "command",
+        expectedHeadSha: pull.head.sha,
         client: context.client,
         config,
         llm,
@@ -377,24 +423,27 @@ export const makeJobHandlers = Effect.gen(function* () {
           ...Option.toArray(notion),
         ],
       });
-      if (outcome._tag === "Skipped") {
+      if (outcome._tag !== "Reviewed") {
         yield* Effect.logInfo(`Review skipped: ${outcome.reason}`);
-        if (job.trigger === "command") {
-          yield* upsertStatusComment(
+        if (job.trigger === "command" && ownsStatus) {
+          const postNotice =
+            outcome._tag === "Superseded" || job.statusKey !== undefined
+              ? updateReviewStatus
+              : upsertStatusComment;
+          yield* postNotice(
             context.client,
             context.coordinates,
             job.number,
-            renderStatusNotice(
-              `⏭️ **${BRAND.displayName}** skipped this review: ${outcome.reason}.`,
-            ),
+            renderStatusNotice(`⏭️ Skipped this review: ${outcome.reason}.`),
             ownBotLogin,
+            statusKey,
           ).pipe(Effect.ignore);
         } else {
           yield* clearStatus();
         }
-      } else {
-        yield* clearStatus();
+        return;
       }
+      yield* clearStatus();
     });
 
   const SummarizePullRequest = (job: JobOf<"SummarizePullRequest">) =>
@@ -546,7 +595,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           context.client,
           context.coordinates,
           job.number,
-          renderWorkingStatus({ kind: "answer", author: job.author }),
+          renderWorkingStatus("answer"),
           ownBotLogin,
         ).pipe(Effect.ignore);
       }

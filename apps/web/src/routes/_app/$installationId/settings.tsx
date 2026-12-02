@@ -258,7 +258,7 @@ function SettingsForm({
                 {(field) => (
                   <field.SwitchField
                     label="Review new pushes"
-                    description="Incremental review of commits pushed after the last review."
+                    description="Automatically review new commits pushed to an open PR (off by default — request re-reviews with @cucabot review or the re-review checkbox)."
                   />
                 )}
               </form.AppField>

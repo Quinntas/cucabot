@@ -45,9 +45,9 @@ describe.skipIf(databaseUrl === undefined)("JobQueue (Postgres)", () => {
         yield* db.delete(jobs);
         const queue = yield* JobQueue;
         const job = { _tag: "SendDigest", installationId } as const;
-        yield* queue.enqueue(job, { dedupeKey: `digest:${installationId}` });
-        yield* queue.enqueue(job, { dedupeKey: `digest:${installationId}` });
+        const inserted = yield* queue.enqueue(job, { dedupeKey: `digest:${installationId}` });
         const [first] = yield* queue.claim(5);
+        const duplicate = yield* queue.enqueue(job, { dedupeKey: `digest:${installationId}` });
         const secondClaim = yield* queue.claim(5);
         if (first === undefined) {
           return yield* Effect.die("nothing claimed");
@@ -64,13 +64,29 @@ describe.skipIf(databaseUrl === undefined)("JobQueue (Postgres)", () => {
           return yield* Effect.die("retry not claimed");
         }
         yield* queue.complete(retry.id);
-        yield* queue.enqueue(job, { dedupeKey: `digest:${installationId}`, once: true });
+        const once = yield* queue.enqueue(job, {
+          dedupeKey: `digest:${installationId}`,
+          once: true,
+        });
         const total = yield* db.select().from(jobs);
-        return { first, secondClaim, afterFailure, claimWhileBackingOff, retry, total };
+        return {
+          inserted,
+          duplicate,
+          once,
+          first,
+          secondClaim,
+          afterFailure,
+          claimWhileBackingOff,
+          retry,
+          total,
+        };
       }).pipe(Effect.provide(layer)),
     );
 
     expect(outcome.first.kind).toBe("SendDigest");
+    expect(outcome.inserted).toBe(true);
+    expect(outcome.duplicate).toBe(false);
+    expect(outcome.once).toBe(false);
     expect(outcome.secondClaim).toEqual([]);
     expect(outcome.afterFailure?.status).toBe("queued");
     expect(outcome.afterFailure?.lastError).toBe("boom");
