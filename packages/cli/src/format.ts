@@ -45,6 +45,14 @@ export const formatReviewOutput = (result: CliReviewResponse): string => {
     }
   }
 
+  const omitted = result.omittedFiles ?? [];
+  if (omitted.length > 0) {
+    lines.push("", `Not reviewed (over the review limits): ${omitted.length} file(s)`);
+    for (const file of omitted) {
+      lines.push(`  - ${file.path} (${file.changes} lines, ${file.reason})`);
+    }
+  }
+
   if (result.guidelinesApplied.length > 0) {
     lines.push("", `Guidelines applied: ${result.guidelinesApplied.join(", ")}`);
   }

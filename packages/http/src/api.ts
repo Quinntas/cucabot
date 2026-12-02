@@ -11,6 +11,7 @@ import {
   CreateGuidelineInput,
   MemoryPatch,
   ProviderId,
+  ReviewOmittedFile,
   SecretInput,
   SetRepositoryEnabledInput,
   SharedRuleModeInput,
@@ -62,7 +63,9 @@ const StoredFindingDetail = Schema.Struct({
   title: Schema.String,
   explanation: Schema.String,
   suggestion: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  placement: Schema.optionalKey(Schema.Literals(["inline", "outside-diff", "suppressed"])),
+  placement: Schema.optionalKey(
+    Schema.Literals(["inline", "outside-diff", "suppressed", "overflow"]),
+  ),
   commentId: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 });
 
@@ -85,6 +88,7 @@ const StoredReviewDetails = Schema.Struct({
   sensitivity: Schema.optionalKey(Schema.String),
   reviewedFiles: Schema.optionalKey(Schema.Number),
   filePaths: Schema.optionalKey(Schema.Array(Schema.String)),
+  omittedFiles: Schema.optionalKey(Schema.Array(ReviewOmittedFile)),
   additions: Schema.optionalKey(Schema.Number),
   deletions: Schema.optionalKey(Schema.Number),
   fixed: Schema.optionalKey(Schema.Number),
@@ -1031,6 +1035,7 @@ export const ApiRoutes = Layer.effectDiscard(
               byStatus,
             },
             filePaths,
+            omittedFiles: details.omittedFiles ?? [],
             guidelinesApplied: details.guidelinesApplied ?? [],
             resolvedTitles: details.resolvedTitles ?? [],
             secrets,

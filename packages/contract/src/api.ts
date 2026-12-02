@@ -326,7 +326,7 @@ export const ReviewFindingDetail = Schema.Struct({
   title: Schema.String,
   explanation: Schema.String,
   suggestion: Nullable(Schema.String),
-  placement: Schema.Literals(["inline", "outside-diff", "suppressed"]),
+  placement: Schema.Literals(["inline", "outside-diff", "suppressed", "overflow"]),
   status: Schema.Literals(["open", "fixed", "dismissed", "resolved"]),
   commentId: Nullable(Schema.Number),
 });
@@ -339,6 +339,13 @@ export const ReviewSecretDetail = Schema.Struct({
   preview: Schema.String,
 });
 export type ReviewSecretDetail = typeof ReviewSecretDetail.Type;
+
+export const ReviewOmittedFile = Schema.Struct({
+  path: Schema.String,
+  changes: Schema.Number,
+  reason: Schema.Literals(["max-files", "max-file-lines", "max-total-lines"]),
+});
+export type ReviewOmittedFile = typeof ReviewOmittedFile.Type;
 
 export const ReviewCategoryCount = Schema.Struct({
   category: Schema.String,
@@ -390,6 +397,7 @@ export const ReviewDetailView = Schema.Struct({
     }),
   }),
   filePaths: Schema.Array(Schema.String),
+  omittedFiles: Schema.Array(ReviewOmittedFile),
   guidelinesApplied: Schema.Array(Schema.String),
   resolvedTitles: Schema.Array(Schema.String),
   secrets: Schema.Array(ReviewSecretDetail),

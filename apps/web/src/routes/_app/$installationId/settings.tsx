@@ -134,6 +134,10 @@ function SettingsForm({
         skipFiles: [...config.reviews.skipFiles] as ReadonlyArray<string>,
         excludedLabels: [...config.reviews.excludedLabels] as ReadonlyArray<string>,
         excludedUsers: [...config.reviews.excludedUsers] as ReadonlyArray<string>,
+        maxFiles: config.reviews.maxFiles,
+        maxFileLines: config.reviews.maxFileLines,
+        maxTotalLines: config.reviews.maxTotalLines,
+        maxComments: config.reviews.maxComments,
       },
       summary: { auto: config.summary.auto, level: config.summary.level },
       agents: {
@@ -236,7 +240,7 @@ function SettingsForm({
       <Tabs defaultValue="reviews" className="flex flex-col gap-6">
         <TabsList>
           <TabsTrigger value="reviews">Reviews</TabsTrigger>
-          <TabsTrigger value="exclusions">Exclusions</TabsTrigger>
+          <TabsTrigger value="exclusions">Exclusions & Limits</TabsTrigger>
           <TabsTrigger value="agents">Agents & Summaries</TabsTrigger>
           <TabsTrigger value="code-graph">Code Graph</TabsTrigger>
         </TabsList>
@@ -343,6 +347,50 @@ function SettingsForm({
                     label="Excluded authors"
                     placeholder="renovate[bot]"
                     description="PRs opened by these GitHub usernames are skipped."
+                  />
+                )}
+              </form.AppField>
+            </Section>
+
+            <Section
+              title="Review limits"
+              description="Guardrails for very large pull requests. Anything left out is listed in the review. Set a limit to 0 to turn it off."
+            >
+              <form.AppField name="reviews.maxFiles">
+                {(field) => (
+                  <field.NumberField
+                    label="Max files per review"
+                    min={0}
+                    description="Files past this limit are not reviewed."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="reviews.maxFileLines">
+                {(field) => (
+                  <field.NumberField
+                    label="Max changed lines per file"
+                    min={0}
+                    step={100}
+                    description="Larger files are skipped; they are usually generated or vendored."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="reviews.maxTotalLines">
+                {(field) => (
+                  <field.NumberField
+                    label="Max changed lines per review"
+                    min={0}
+                    step={500}
+                    description="Files that would go past this budget are not reviewed."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="reviews.maxComments">
+                {(field) => (
+                  <field.NumberField
+                    label="Max inline comments per review"
+                    min={0}
+                    description="Blockers and the most severe findings are posted first; the rest go in the review summary."
                   />
                 )}
               </form.AppField>

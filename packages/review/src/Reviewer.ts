@@ -25,7 +25,13 @@ import { scanSecrets } from "@cucabot/security";
 import { Clock, Context, Effect, Layer, Option, Result } from "effect";
 import { randomUUID } from "node:crypto";
 import { type PreparedFinding, type ReviewFinding, ReviewPassResult } from "./finding.ts";
-import { addedText, batchFiles, reviewableFiles } from "./plan.ts";
+import {
+  addedText,
+  applyReviewLimits,
+  batchFiles,
+  type OmittedFile,
+  reviewableFiles,
+} from "./plan.ts";
 import { postProcess } from "./postprocess.ts";
 import { reviewPasses, reviewPrompt, systemPrompt } from "./prompts.ts";
 import { draftComments, renderReviewBody } from "./render.ts";
@@ -74,6 +80,8 @@ export interface LocalReviewOutcome {
   readonly guidelinesApplied: ReadonlyArray<string>;
   readonly model: string;
   readonly durationMillis: number;
+  /** Files left out by the review limits. */
+  readonly omittedFiles: ReadonlyArray<OmittedFile>;
 }
 
 export type ReviewOutcome =
@@ -364,10 +372,19 @@ export class Reviewer extends Context.Service<
         if (Result.isFailure(scope)) {
           return { _tag: "Skipped", reason: scope.failure } satisfies ReviewOutcome;
         }
-        const files = reviewableFiles(scope.success.files, request.config.reviews);
+        const { files, omitted } = applyReviewLimits(
+          reviewableFiles(scope.success.files, request.config.reviews),
+          request.config.reviews,
+        );
         if (files.length === 0) {
           yield* store.markReviewed(key, pull.head.sha);
-          return { _tag: "Skipped", reason: "no reviewable changes" } satisfies ReviewOutcome;
+          return {
+            _tag: "Skipped",
+            reason:
+              omitted.length === 0
+                ? "no reviewable changes"
+                : `all ${omitted.length} changed file(s) exceed the review limits`,
+          } satisfies ReviewOutcome;
         }
 
         const changedPaths = files.map((file) => file.path);
@@ -448,6 +465,7 @@ export class Reviewer extends Context.Service<
           headSha: pull.head.sha,
           durationMillis: completedAt - startedAt,
           resolvedTitles: fixed.map((finding) => finding.title),
+          omittedFiles: omitted,
           ...(detailsUrl === undefined ? {} : { detailsUrl }),
         });
 
@@ -489,6 +507,7 @@ export class Reviewer extends Context.Service<
             sensitivity: request.config.reviews.sensitivity,
             reviewedFiles: files.length,
             filePaths: files.map((file) => file.path),
+            omittedFiles: omitted,
             additions: files.reduce((sum, file) => sum + file.additions, 0),
             deletions: files.reduce((sum, file) => sum + file.deletions, 0),
             fixed: fixed.length,
@@ -532,7 +551,10 @@ export class Reviewer extends Context.Service<
         request: LocalReviewRequest,
       ) {
         const startedAt = yield* Clock.currentTimeMillis;
-        const files = reviewableFiles(request.files, request.config.reviews);
+        const { files, omitted } = applyReviewLimits(
+          reviewableFiles(request.files, request.config.reviews),
+          request.config.reviews,
+        );
         if (files.length === 0) {
           const finishedAt = yield* Clock.currentTimeMillis;
           return {
@@ -543,6 +565,7 @@ export class Reviewer extends Context.Service<
             guidelinesApplied: [],
             model: request.llm.model,
             durationMillis: finishedAt - startedAt,
+            omittedFiles: omitted,
           } satisfies LocalReviewOutcome;
         }
         const changedPaths = files.map((file) => file.path);
@@ -599,6 +622,7 @@ export class Reviewer extends Context.Service<
           guidelinesApplied: guidelineFooter(applied),
           model: request.llm.model,
           durationMillis: finishedAt - startedAt,
+          omittedFiles: omitted,
         } satisfies LocalReviewOutcome;
       });
 

@@ -75,8 +75,9 @@ export interface PostProcessInput {
 const ANCHOR_RADIUS = 3;
 
 /**
- * Pure: filters by sensitivity, drops dismissed issues, de-duplicates, and
- * anchors every finding to a line GitHub accepts.
+ * Pure: filters by sensitivity, drops dismissed issues, de-duplicates, anchors
+ * every finding to a line GitHub accepts and caps inline comments at
+ * `maxComments` (highest priority first; the rest become `overflow`).
  */
 export const postProcess = (input: PostProcessInput): ReadonlyArray<PreparedFinding> => {
   const lineIndex = new Map(input.files.map((file) => [file.path, commentableLines(file)]));
@@ -103,8 +104,16 @@ export const postProcess = (input: PostProcessInput): ReadonlyArray<PreparedFind
       : undefined;
     return [{ ...finding, fingerprint: id, placement: "outside-diff", anchorLine: fallback }];
   });
+  const inline = prepared
+    .filter((finding) => finding.placement === "inline")
+    .toSorted((left, right) => score(right) - score(left));
+  const cap = input.settings.maxComments === 0 ? inline.length : input.settings.maxComments;
+  const overflow = inline
+    .slice(cap)
+    .map((finding): PreparedFinding => ({ ...finding, placement: "overflow" }));
   return [
-    ...prepared.filter((finding) => finding.placement === "inline"),
+    ...inline.slice(0, cap),
+    ...overflow,
     ...prepared.filter((finding) => finding.placement !== "inline"),
   ];
 };

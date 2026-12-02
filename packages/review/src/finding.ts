@@ -37,7 +37,8 @@ export type ReviewFinding = typeof ReviewFinding.Type;
 
 export const ReviewPassResult = Schema.Struct({ findings: Schema.Array(ReviewFinding) });
 
-export type Placement = "inline" | "outside-diff" | "suppressed";
+/** `overflow`: an inline finding past the `maxComments` cap, listed in the review body. */
+export type Placement = "inline" | "outside-diff" | "suppressed" | "overflow";
 
 /** A finding after anchoring and filtering, ready to be posted. */
 export interface PreparedFinding extends ReviewFinding {
