@@ -60,7 +60,36 @@ export class Automations extends Context.Service<
               action: action._tag,
               repoId,
             });
-            return true;
+            return "skipped" as const;
+          }
+          if (action._tag === "NotifyWorking") {
+            let resolvedBody: string | undefined = action.body;
+            if (action.pull !== undefined && action.trigger !== undefined) {
+              const settings = yield* tenancy.effectiveSettings(
+                action.ref.installationId,
+                action.ref.repoId,
+              );
+              const repoConfig = yield* resolveRepoConfig([
+                defaultRepoConfig,
+                settings.defaults,
+              ]).pipe(Effect.orElseSucceed(() => defaultRepoConfig));
+              const plan = planPrStatus(action.pull, action.trigger, repoConfig);
+              if (Option.isNone(plan.workingBody)) {
+                return "skipped" as const;
+              }
+              resolvedBody = plan.workingBody.value;
+            }
+            if (resolvedBody === undefined) {
+              return "skipped" as const;
+            }
+            yield* upsertStatusComment(
+              github.forInstallation(action.ref.installationId),
+              { owner: action.ref.owner, repo: action.ref.repo },
+              action.number,
+              resolvedBody,
+              context.botLogin,
+            );
+            return "executed" as const;
           }
           yield* Match.valueTags(action, {
             Enqueue: ({ job, options }) => queue.enqueue(job, options),
@@ -87,37 +116,13 @@ export class Automations extends Context.Service<
                 .forInstallation(ref.installationId)
                 .createIssueComment({ owner: ref.owner, repo: ref.repo }, number, body)
                 .pipe(Effect.asVoid),
-            NotifyWorking: ({ ref, number, body, pull, trigger }) =>
-              Effect.gen(function* () {
-                let resolvedBody: string | undefined = body;
-                if (pull !== undefined && trigger !== undefined) {
-                  const settings = yield* tenancy.effectiveSettings(ref.installationId, ref.repoId);
-                  const repoConfig = yield* resolveRepoConfig([
-                    defaultRepoConfig,
-                    settings.defaults,
-                  ]).pipe(Effect.orElseSucceed(() => defaultRepoConfig));
-                  const plan = planPrStatus(pull, trigger, repoConfig);
-                  if (Option.isNone(plan.workingBody)) {
-                    return;
-                  }
-                  resolvedBody = plan.workingBody.value;
-                }
-                if (resolvedBody === undefined) {
-                  return;
-                }
-                yield* upsertStatusComment(
-                  github.forInstallation(ref.installationId),
-                  { owner: ref.owner, repo: ref.repo },
-                  number,
-                  resolvedBody,
-                  context.botLogin,
-                );
-              }),
           });
-          return true;
+          return "executed" as const;
         }).pipe(
           Effect.catchCause((cause) =>
-            Effect.logError(`Action ${action._tag} failed`, cause).pipe(Effect.as(false)),
+            Effect.logError(`Action ${action._tag} failed`, cause).pipe(
+              Effect.as("failed" as const),
+            ),
           ),
         );
 
@@ -145,13 +150,13 @@ export class Automations extends Context.Service<
           let enqueuedAny = false;
           let enqueueFailed = false;
           for (const action of actions) {
-            const ok = yield* execute(action);
-            if (action._tag === "NotifyWorking" && ok) {
+            const outcome = yield* execute(action);
+            if (action._tag === "NotifyWorking" && outcome === "executed") {
               notified = { ref: action.ref, number: action.number };
             } else if (action._tag === "Enqueue") {
-              if (ok) {
+              if (outcome === "executed") {
                 enqueuedAny = true;
-              } else {
+              } else if (outcome === "failed") {
                 enqueueFailed = true;
               }
             }

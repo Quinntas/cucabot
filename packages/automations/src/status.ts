@@ -178,7 +178,12 @@ export const upsertStatusComment = (
     );
     const latest = existing.at(-1);
     if (latest !== undefined) {
-      return yield* client.updateIssueComment(coordinates, latest.id, body);
+      return yield* client.updateIssueComment(coordinates, latest.id, body).pipe(
+        Effect.catchIf(
+          (error) => error.status === 404,
+          () => client.createIssueComment(coordinates, number, body),
+        ),
+      );
     }
     return yield* client.createIssueComment(coordinates, number, body);
   });

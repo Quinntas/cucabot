@@ -276,10 +276,11 @@ export const makeJobHandlers = Effect.gen(function* () {
       }
       const pull = yield* context.client.getPull(context.coordinates, job.number);
       const rawConfig = yield* context.config(pull.base.ref);
+      const statusPlan = isAutoPullTrigger(job.trigger)
+        ? planPrStatus(pull, job.trigger, rawConfig)
+        : undefined;
       const ownsStatus =
-        job.trigger === "command" ||
-        (isAutoPullTrigger(job.trigger) &&
-          planPrStatus(pull, job.trigger, rawConfig).owner === "review");
+        job.trigger === "command" || (statusPlan !== undefined && statusPlan.owner !== "summary");
       const clearStatus = () =>
         ownsStatus
           ? clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin)
@@ -405,7 +406,7 @@ export const makeJobHandlers = Effect.gen(function* () {
       }
       const pull = yield* context.client.getPull(context.coordinates, job.number);
       const config = yield* context.config(pull.base.ref);
-      const ownsStatus = job.manual || planPrStatus(pull, "opened", config).owner === "summary";
+      const ownsStatus = job.manual || planPrStatus(pull, "opened", config).owner !== "review";
       if (!job.manual && !config.summary.auto) {
         if (ownsStatus) {
           yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);

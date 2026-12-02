@@ -299,7 +299,8 @@ const publishCheck = (
   ).pipe(Effect.ignore);
 };
 
-const sanitizedFailureSummary = (cause: Cause.Cause<unknown>): string => {
+/** Pure: sanitized failure summary for GitHub Check Runs so internal errors never leak. */
+export const sanitizedFailureSummary = (cause: Cause.Cause<unknown>): string => {
   if (Cause.hasInterruptsOnly(cause)) {
     return "The review was interrupted before completion.";
   }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { defaultRepoConfig, type RepoConfig } from "@cucabot/config";
-import { hasMarker, type PullRequest, type WebhookEvent } from "@cucabot/github";
+import { GitHubError, hasMarker, type PullRequest, type WebhookEvent } from "@cucabot/github";
 import { Effect, Option } from "effect";
 import {
   clearStatusComment,
@@ -425,5 +425,49 @@ describe("automation helpers", () => {
     await Effect.runPromise(clearStatusComment(client, coords, 7, botUser.login));
     expect(comments).toHaveLength(1);
     expect(comments[0]?.id).toBe(1);
+  });
+
+  test("upsertStatusComment falls back to creating a new comment if update returns 404", async () => {
+    const botUser = { login: "cucabot[bot]", id: 2, type: "Bot" };
+    let createdBody: string | undefined;
+    const client: StatusClient = {
+      listIssueComments: () =>
+        Effect.succeed([
+          {
+            id: 50,
+            body: renderWorkingStatus({ kind: "pr_open", headSha: "1111111" }),
+            user: botUser,
+            created_at: "2026-12-01T00:00:00Z",
+            html_url: "https://example.com/50",
+          },
+        ]),
+      updateIssueComment: () =>
+        Effect.fail(
+          new GitHubError({
+            method: "PATCH",
+            path: "/repos/acme/app/issues/comments/50",
+            status: 404,
+            message: "Not Found",
+          }),
+        ),
+      createIssueComment: (_coords, _number, body) =>
+        Effect.sync(() => {
+          createdBody = body;
+          return { id: 51, html_url: "https://example.com/51" };
+        }),
+      deleteIssueComment: () => Effect.void,
+    };
+
+    const result = await Effect.runPromise(
+      upsertStatusComment(
+        client,
+        { owner: "acme", repo: "app" },
+        7,
+        renderWorkingStatus({ kind: "pr_sync", headSha: "2222222" }),
+        botUser.login,
+      ),
+    );
+    expect(result.id).toBe(51);
+    expect(createdBody).toContain("`2222222`");
   });
 });

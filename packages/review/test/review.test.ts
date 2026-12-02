@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { defaultRepoConfig, type ReviewSettings } from "@cucabot/config";
 import { type PullRequest, toChangedFile } from "@cucabot/github";
-import { Option } from "effect";
+import { Cause, Option } from "effect";
 import {
   applyReviewLimits,
   batchFiles,
@@ -17,6 +17,7 @@ import {
   renderSummary,
   reviewableFiles,
   reviewEvent,
+  sanitizedFailureSummary,
 } from "../src/index.ts";
 
 const file = toChangedFile({
@@ -346,5 +347,20 @@ describe("planning", () => {
       ),
     ).toBe('excluded label "wontfix"');
     expect(Option.isNone(exclusionReason(pull, settings(), true))).toBe(true);
+  });
+
+  test("sanitizedFailureSummary hides internal DB/provider details in check runs", () => {
+    const dbFailure = sanitizedFailureSummary(
+      Cause.fail({ _tag: "DbError", message: "connect ECONNREFUSED 10.0.1.92:5432" }),
+    );
+    expect(dbFailure).not.toContain("10.0.1.92");
+    expect(dbFailure).toContain("internal error");
+    expect(
+      sanitizedFailureSummary(Cause.fail({ _tag: "LlmError", message: "secret token" })),
+    ).toContain("LLM provider error");
+    expect(
+      sanitizedFailureSummary(Cause.fail({ _tag: "GitHubError", message: "rate limit" })),
+    ).toContain("GitHub API error");
+    expect(sanitizedFailureSummary(Cause.interrupt(1))).toContain("interrupted");
   });
 });
