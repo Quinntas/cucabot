@@ -10,6 +10,7 @@ describe("startup migrations", () => {
     expect(allSql).toContain('CREATE TABLE "installation_billing"');
     expect(allSql).toContain('CREATE TABLE "billing_webhook_events"');
     expect(allSql).toContain('ALTER TABLE "cli_tokens" ADD COLUMN "kind"');
+    expect(allSql).toContain(`"settings" #- '{defaults,reviews,onPush}'`);
   });
 
   test("uses a safe positive integer advisory lock key", () => {
