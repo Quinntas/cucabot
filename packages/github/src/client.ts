@@ -123,10 +123,26 @@ export const makeGitHubClient = (rest: Rest) => {
     return page(1, []);
   };
 
-  const listUserInstallations = () =>
-    rest
-      .json(UserInstallations, { path: "/user/installations", query: { per_page: 100 } })
-      .pipe(Effect.map((result) => result.installations));
+  const listUserInstallations = () => {
+    const page = (
+      number: number,
+      acc: ReadonlyArray<Installation>,
+    ): Effect.Effect<ReadonlyArray<Installation>, GitHubError> =>
+      rest
+        .json(UserInstallations, {
+          path: "/user/installations",
+          query: { per_page: 100, page: number },
+        })
+        .pipe(
+          Effect.flatMap((result) => {
+            const all = [...acc, ...result.installations];
+            return result.installations.length < 100 || all.length >= result.total_count
+              ? Effect.succeed(all)
+              : page(number + 1, all);
+          }),
+        );
+    return page(1, []);
+  };
 
   const getAuthenticatedUser = () => rest.json(User, { path: "/user" });
 

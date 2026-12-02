@@ -232,17 +232,28 @@ export const ApiRoutes = Layer.effectDiscard(
                   const repos = yield* github
                     .forInstallation(installation.id)
                     .listInstallationRepositories()
-                    .pipe(Effect.orElseSucceed(() => []));
-                  yield* tenancy.upsertRepositories(
-                    installation.id,
-                    repos.map((repo) => ({
-                      id: repo.id,
-                      owner: repo.owner.login,
-                      name: repo.name,
-                      defaultBranch: repo.default_branch,
-                      private: repo.private,
-                    })),
-                  );
+                    .pipe(
+                      Effect.tapError((error) =>
+                        Effect.logWarning("Failed to list installation repositories during sync", {
+                          installationId: installation.id,
+                          account: installation.account.login,
+                          error: String(error),
+                        }),
+                      ),
+                      Effect.option,
+                    );
+                  if (Option.isSome(repos)) {
+                    yield* tenancy.syncRepositories(
+                      installation.id,
+                      repos.value.map((repo) => ({
+                        id: repo.id,
+                        owner: repo.owner.login,
+                        name: repo.name,
+                        defaultBranch: repo.default_branch,
+                        private: repo.private,
+                      })),
+                    );
+                  }
                 }
                 const role =
                   installation.account.type === "Organization"

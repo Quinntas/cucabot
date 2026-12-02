@@ -128,6 +128,10 @@ export class Tenancy extends Context.Service<
       installationId: number,
       repos: ReadonlyArray<RepositoryInput>,
     ): Effect.Effect<void, DbError>;
+    syncRepositories(
+      installationId: number,
+      repos: ReadonlyArray<RepositoryInput>,
+    ): Effect.Effect<void, DbError>;
     removeRepositories(ids: ReadonlyArray<number>): Effect.Effect<void, DbError>;
     getRepository(id: number): Effect.Effect<Option.Option<RepositoryRow>, DbError>;
     listRepositories(installationId: number): Effect.Effect<ReadonlyArray<RepositoryRow>, DbError>;
@@ -313,6 +317,28 @@ export class Tenancy extends Context.Service<
                   }),
               { discard: true },
             ).pipe(Effect.mapError(dbError));
+
+      const syncRepositories = (installationId: number, repos: ReadonlyArray<RepositoryInput>) =>
+        Effect.gen(function* () {
+          yield* upsertRepositories(installationId, repos);
+          if (repos.length === 0) {
+            yield* db
+              .delete(repositories)
+              .where(eq(repositories.installationId, installationId))
+              .pipe(Effect.asVoid, Effect.mapError(dbError));
+            return;
+          }
+          const keepIds = repos.map((repo) => repo.id);
+          yield* db
+            .delete(repositories)
+            .where(
+              and(
+                eq(repositories.installationId, installationId),
+                notInArray(repositories.id, keepIds),
+              ),
+            )
+            .pipe(Effect.asVoid, Effect.mapError(dbError));
+        });
 
       const removeRepositories = (ids: ReadonlyArray<number>) =>
         ids.length === 0
@@ -713,6 +739,7 @@ export class Tenancy extends Context.Service<
         updateRepoSettings,
         effectiveSettings,
         upsertRepositories,
+        syncRepositories,
         removeRepositories,
         getRepository,
         listRepositories,

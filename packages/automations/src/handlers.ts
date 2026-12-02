@@ -152,7 +152,7 @@ export const makeJobHandlers = Effect.gen(function* () {
     Effect.gen(function* () {
       const client = github.forInstallation(job.installationId);
       const repositories = yield* client.listInstallationRepositories();
-      yield* tenancy.upsertRepositories(
+      yield* tenancy.syncRepositories(
         job.installationId,
         repositories.map((repository) => ({
           id: repository.id,
