@@ -12,7 +12,13 @@ export function CopySnippet({
 }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    await navigator.clipboard.writeText(command);
+    try {
+      await navigator.clipboard.writeText(command);
+    } catch {
+      toast.error("Could not copy the snippet. Select the text and copy it manually.");
+      return;
+    }
+
     setCopied(true);
     toast.success(`Copied ${label}`);
     setTimeout(() => setCopied(false), 1500);
