@@ -1,5 +1,7 @@
-import { boolean, index, pgTable, text, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, index, pgTable, text, uuid } from "drizzle-orm/pg-core";
 import { createdAt, timestampTz, updatedAt } from "./columns.ts";
+
+export type CliTokenKind = "personal" | "ci";
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -72,6 +74,8 @@ export const cliTokens = pgTable(
       .references(() => user.id, { onDelete: "cascade" }),
     label: text("label").notNull(),
     prefix: text("prefix").notNull(),
+    kind: text("kind").$type<CliTokenKind>().notNull().default("personal"),
+    installationId: bigint("installation_id", { mode: "number" }),
     tokenHash: text("token_hash").notNull().unique(),
     expiresAt: timestampTz("expires_at").notNull(),
     lastUsedAt: timestampTz("last_used_at"),

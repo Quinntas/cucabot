@@ -8,9 +8,11 @@
   },
   "dependencies": {
     "@cucabot/agents": "workspace:*",
+    "@cucabot/billing": "workspace:*",
     "@cucabot/code-graph": "workspace:*",
     "@cucabot/commands": "workspace:*",
     "@cucabot/config": "workspace:*",
+    "@cucabot/contract": "workspace:*",
     "@cucabot/db": "workspace:*",
     "@cucabot/github": "workspace:*",
     "@cucabot/guidelines": "workspace:*",

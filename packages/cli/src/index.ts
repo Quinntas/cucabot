@@ -1,3 +1,4 @@
+export { isPlanError } from "@cucabot/client";
 export * from "./args.ts";
 export * from "./credentials.ts";
 export * from "./format.ts";

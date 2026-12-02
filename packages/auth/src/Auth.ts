@@ -1,6 +1,14 @@
 import { AppConfig } from "@cucabot/config";
 import { BRAND } from "@cucabot/contract";
-import { account, cliTokens, Db, dbError, type DbError, user } from "@cucabot/db";
+import {
+  account,
+  type CliTokenKind,
+  cliTokens,
+  Db,
+  dbError,
+  type DbError,
+  user,
+} from "@cucabot/db";
 import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { createHash, randomBytes } from "node:crypto";
@@ -27,6 +35,8 @@ export interface CliTokenRecord {
   readonly id: string;
   readonly label: string;
   readonly prefix: string;
+  readonly kind: CliTokenKind;
+  readonly installationId: number | null;
   readonly expiresAt: Date;
   readonly lastUsedAt: Date | null;
   readonly createdAt: Date;
@@ -74,6 +84,8 @@ export class Auth extends Context.Service<
       readonly userId: string;
       readonly label: string;
       readonly ttlDays?: number;
+      readonly kind?: CliTokenKind;
+      readonly installationId?: number | null;
     }): Effect.Effect<CreatedCliToken, DbError>;
     listCliTokens(userId: string): Effect.Effect<ReadonlyArray<CliTokenRecord>, DbError>;
     revokeCliToken(userId: string, id: string): Effect.Effect<void, DbError>;
@@ -181,6 +193,8 @@ export class Auth extends Context.Service<
         readonly userId: string;
         readonly label: string;
         readonly ttlDays?: number;
+        readonly kind?: CliTokenKind;
+        readonly installationId?: number | null;
       }) =>
         Effect.gen(function* () {
           const ttlDays = Math.min(365, Math.max(1, Math.round(input.ttlDays ?? 90)));
@@ -194,6 +208,8 @@ export class Auth extends Context.Service<
               userId: input.userId,
               label: input.label.trim() || "CLI",
               prefix,
+              kind: input.kind ?? "personal",
+              installationId: input.installationId ?? null,
               tokenHash: hashCliToken(rawToken),
               expiresAt,
             })
@@ -201,6 +217,8 @@ export class Auth extends Context.Service<
               id: cliTokens.id,
               label: cliTokens.label,
               prefix: cliTokens.prefix,
+              kind: cliTokens.kind,
+              installationId: cliTokens.installationId,
               expiresAt: cliTokens.expiresAt,
               lastUsedAt: cliTokens.lastUsedAt,
               createdAt: cliTokens.createdAt,
@@ -217,6 +235,8 @@ export class Auth extends Context.Service<
             id: cliTokens.id,
             label: cliTokens.label,
             prefix: cliTokens.prefix,
+            kind: cliTokens.kind,
+            installationId: cliTokens.installationId,
             expiresAt: cliTokens.expiresAt,
             lastUsedAt: cliTokens.lastUsedAt,
             createdAt: cliTokens.createdAt,

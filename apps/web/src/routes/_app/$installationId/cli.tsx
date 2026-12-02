@@ -31,6 +31,7 @@ import { Schema } from "effect";
 import { Check, Copy, KeyRound, Sparkles, Terminal, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { FeatureLockBadge } from "#components/billing-banner";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { useAppForm } from "#components/form";
 import { Page, PageHeader } from "#components/page";
@@ -79,9 +80,11 @@ const TokenForm = Schema.Struct({
 const TokenSchema = Schema.toStandardSchemaV1(TokenForm);
 
 function CreateTokenDialog({
+  installationId,
   serverOrigin,
   onClose,
 }: {
+  readonly installationId: number;
   readonly serverOrigin: string;
   readonly onClose: () => void;
 }) {
@@ -93,7 +96,11 @@ function CreateTokenDialog({
     defaultValues: { label: "CI / Headless", ttlDays: 90 },
     validators: { onChange: TokenSchema },
     onSubmit: async ({ value }) => {
-      const created = await api.createCliToken(value);
+      const created = await api.createCliToken({
+        ...value,
+        kind: "ci",
+        installationId,
+      });
       setCreatedToken(created.token);
       await queryClient.invalidateQueries({ queryKey: queryKeys.cliTokens });
       toast.success("Token created");
@@ -204,9 +211,11 @@ const tokenColumns = (onRevoke: (id: string) => void) =>
   ]);
 
 function CliPage() {
+  const { installationId } = Route.useParams();
   const { queries, api } = Route.useRouteContext();
   const queryClient = useQueryClient();
   const { data: tokens } = useSuspenseQuery(queries.cliTokens());
+  const { data: billing } = useSuspenseQuery(queries.billing(installationId));
   const [creating, setCreating] = useState(false);
   const origin = typeof window === "undefined" ? "http://localhost:3091" : window.location.origin;
 
@@ -227,10 +236,15 @@ function CliPage() {
         title="CLI & Agent Skill"
         description={`Run ${BRAND.displayName} reviews, summaries, security scans, and code-graph queries from your terminal or coding agent.`}
         actions={
-          <Button onClick={() => setCreating(true)}>
-            <KeyRound />
-            New CI token
-          </Button>
+          <div className="flex items-center gap-2">
+            {billing.features.ciTokens ? null : (
+              <FeatureLockBadge installationId={installationId} requiredTier="plus" />
+            )}
+            <Button disabled={!billing.features.ciTokens} onClick={() => setCreating(true)}>
+              <KeyRound />
+              New CI token
+            </Button>
+          </div>
         }
       />
 
@@ -297,7 +311,11 @@ function CliPage() {
       />
 
       {creating ? (
-        <CreateTokenDialog serverOrigin={origin} onClose={() => setCreating(false)} />
+        <CreateTokenDialog
+          installationId={installationId}
+          serverOrigin={origin}
+          onClose={() => setCreating(false)}
+        />
       ) : null}
     </Page>
   );

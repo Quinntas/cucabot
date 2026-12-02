@@ -88,7 +88,10 @@ function AddMemberDialog({ onClose }: { readonly onClose: () => void }) {
     validators: { onChange: InviteSchema },
     onSubmit: async ({ value }) => {
       const result = await api.addMember(installationId, value);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.members(installationId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.members(installationId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.billing(installationId) }),
+      ]);
       toast.success(
         result["invited"] === true
           ? `Invitation saved for ${value.email} — access applies on sign-in`
@@ -328,6 +331,7 @@ function MembersPage() {
   const queryClient = useQueryClient();
   const router = useRouter();
   const { data } = useSuspenseQuery(queries.members(installationId));
+  const { data: billing } = useSuspenseQuery(queries.billing(installationId));
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<MemberView | null>(null);
 
@@ -347,7 +351,10 @@ function MembersPage() {
   const remove = useMutation({
     mutationFn: (userId: string) => api.removeMember(installationId, userId),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.members(installationId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.members(installationId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.billing(installationId) }),
+      ]);
       toast.success("Member removed");
       setRemoving(null);
     },
@@ -365,7 +372,12 @@ function MembersPage() {
         title="Members"
         description="Manage who can view insights and configure cucabot in this organization."
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {billing.billingMode === "enforced" && billing.limits.maxMembers !== null ? (
+              <Badge variant="outline" className="font-mono text-xs">
+                {data.members.length + data.invites.length} / {billing.limits.maxMembers} seats
+              </Badge>
+            ) : null}
             <Button
               type="button"
               variant="outline"

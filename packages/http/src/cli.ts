@@ -1,4 +1,5 @@
 import { Auth } from "@cucabot/auth";
+import { Entitlements } from "@cucabot/billing";
 import { buildReviewContext, CodeGraph, renderContext } from "@cucabot/code-graph";
 import { AppConfig, resolveRepoConfig } from "@cucabot/config";
 import {
@@ -19,7 +20,7 @@ import { Memories, renderMemories } from "@cucabot/memory";
 import { generateSummary, renderSummary, Reviewer, ReviewStore } from "@cucabot/review";
 import { renderComplianceReport, runComplianceScan, scanSecrets } from "@cucabot/security";
 import { Tenancy } from "@cucabot/tenancy";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Clock, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import { randomUUID } from "node:crypto";
 import { currentUser } from "./auth.ts";
@@ -42,6 +43,7 @@ export const CliRoutes = Layer.effectDiscard(
     const auth = yield* Auth;
     const appConfig = yield* AppConfig;
     const tenancy = yield* Tenancy;
+    const entitlements = yield* Entitlements;
     const models = yield* Models;
     const reviewer = yield* Reviewer;
     const store = yield* ReviewStore;
@@ -72,9 +74,21 @@ export const CliRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const session = yield* user;
           const input = yield* body(CreateCliTokenInput);
+          const kind = input.kind ?? "personal";
+          if (kind === "ci") {
+            if (input.installationId === undefined) {
+              return yield* new InvalidInputError({
+                message: "Headless CI tokens require an installationId",
+              });
+            }
+            yield* tenancy.requireMember(session.userId, input.installationId);
+            yield* entitlements.requireFeature(input.installationId, "ciTokens");
+          }
           return yield* auth.createCliToken({
             userId: session.userId,
             label: input.label,
+            kind,
+            installationId: input.installationId ?? null,
             ...(input.ttlDays === undefined ? {} : { ttlDays: input.ttlDays }),
           });
         }),
@@ -148,18 +162,24 @@ export const CliRoutes = Layer.effectDiscard(
           const session = yield* user;
           const input = yield* body(CliReviewInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
+          yield* entitlements.requireWithinRepoLimit(input.installationId);
+          yield* entitlements.checkQuota(input.installationId, "reviews");
           const parsedFiles = parseUnifiedDiff(input.diff);
           if (parsedFiles.length === 0) {
             return yield* new InvalidInputError({ message: "No reviewable diff hunks found" });
           }
           const baseConfig = yield* resolveConfig(input.installationId, input.repoId);
-          const config =
+          const requestedConfig =
             input.sensitivity === undefined
               ? baseConfig
               : {
                   ...baseConfig,
                   reviews: { ...baseConfig.reviews, sensitivity: input.sensitivity },
                 };
+          const config = yield* entitlements.clampReviewConfig(
+            input.installationId,
+            requestedConfig,
+          );
           const llm = yield* models.forInstallation(
             input.installationId,
             "review",
@@ -254,9 +274,11 @@ export const CliRoutes = Layer.effectDiscard(
       "/api/cli/summary",
       respond(
         Effect.gen(function* () {
+          const startedAt = yield* Clock.currentTimeMillis;
           const session = yield* user;
           const input = yield* body(CliSummaryInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
+          yield* entitlements.checkQuota(input.installationId, "agentRuns");
           const files = parseUnifiedDiff(input.diff);
           if (files.length === 0) {
             return yield* new InvalidInputError({ message: "Diff contains no changed files" });
@@ -286,6 +308,17 @@ export const CliRoutes = Layer.effectDiscard(
             files,
             context: graphContext,
           });
+          const durationMillis = (yield* Clock.currentTimeMillis) - startedAt;
+          yield* store.recordRun({
+            installationId: input.installationId,
+            ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
+            kind: "summary",
+            status: "succeeded",
+            model: llm.model,
+            summary: "CLI local summary",
+            details: { source: "cli" },
+            durationMillis,
+          });
           return {
             overview: summary.overview,
             markdown: renderSummary(summary, config.summary.level, files, {
@@ -304,9 +337,12 @@ export const CliRoutes = Layer.effectDiscard(
       "/api/cli/compliance",
       respond(
         Effect.gen(function* () {
+          const startedAt = yield* Clock.currentTimeMillis;
           const session = yield* user;
           const input = yield* body(CliComplianceInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
+          yield* entitlements.requireFeature(input.installationId, "complianceScan");
+          yield* entitlements.checkQuota(input.installationId, "agentRuns");
           const files = parseUnifiedDiff(input.diff);
           if (files.length === 0) {
             return yield* new InvalidInputError({ message: "Diff contains no changed files" });
@@ -341,6 +377,17 @@ export const CliRoutes = Layer.effectDiscard(
             truncate(files.map(renderNumberedDiff).join("\n\n"), 120_000),
             graphContext,
           );
+          const durationMillis = (yield* Clock.currentTimeMillis) - startedAt;
+          yield* store.recordRun({
+            installationId: input.installationId,
+            ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
+            kind: "compliance",
+            status: "succeeded",
+            model: llm.model,
+            summary: `${report.findings.length} compliance finding(s) (CLI)`,
+            details: { source: "cli" },
+            durationMillis,
+          });
           return {
             secrets,
             markdown: renderComplianceReport(report),
@@ -358,9 +405,11 @@ export const CliRoutes = Layer.effectDiscard(
       "/api/cli/ask",
       respond(
         Effect.gen(function* () {
+          const startedAt = yield* Clock.currentTimeMillis;
           const session = yield* user;
           const input = yield* body(CliAskInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
+          yield* entitlements.checkQuota(input.installationId, "agentRuns");
           const config = yield* resolveConfig(input.installationId, input.repoId);
           const llm = yield* models.forInstallation(
             input.installationId,
@@ -402,6 +451,17 @@ export const CliRoutes = Layer.effectDiscard(
             .filter((part) => part !== "")
             .join("\n\n");
           const answer = yield* llm.generateText({ system: ASK_SYSTEM, prompt });
+          const durationMillis = (yield* Clock.currentTimeMillis) - startedAt;
+          yield* store.recordRun({
+            installationId: input.installationId,
+            ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
+            kind: "answer",
+            status: "succeeded",
+            model: llm.model,
+            summary: "CLI question answered",
+            details: { source: "cli" },
+            durationMillis,
+          });
           return { answer, model: llm.model };
         }),
       ),

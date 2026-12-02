@@ -1,14 +1,22 @@
 import { Layer } from "effect";
 import { ApiRoutes } from "./api.ts";
 import { AuthRoutes } from "./auth.ts";
+import { BillingRoutes } from "./billing.ts";
 import { CliRoutes } from "./cli.ts";
 import { WebhookRoutes } from "./webhooks.ts";
 
 export * from "./api.ts";
 export * from "./auth.ts";
+export * from "./billing.ts";
 export * from "./cli.ts";
 export * from "./respond.ts";
 export * from "./webhooks.ts";
 
 /** Every HTTP route served by the API server. */
-export const HttpRoutes = Layer.mergeAll(WebhookRoutes, AuthRoutes, ApiRoutes, CliRoutes);
+export const HttpRoutes = Layer.mergeAll(
+  WebhookRoutes,
+  AuthRoutes,
+  ApiRoutes,
+  BillingRoutes,
+  CliRoutes,
+);

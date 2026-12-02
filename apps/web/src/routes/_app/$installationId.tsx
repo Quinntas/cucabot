@@ -2,6 +2,7 @@ import { SidebarInset, SidebarProvider } from "@cucabot/ui/components/sidebar";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, notFound, Outlet, useNavigate } from "@tanstack/react-router";
 import { AppSidebar } from "#components/app-sidebar";
+import { BillingStatusBanners } from "#components/billing-banner";
 import { PageSkeleton, RouteError } from "#components/states";
 import { ScopeSearch } from "#lib/search";
 
@@ -15,6 +16,7 @@ export const Route = createFileRoute("/_app/$installationId")({
     const [installations] = await Promise.all([
       context.queryClient.ensureQueryData(context.queries.installations()),
       context.queryClient.ensureQueryData(context.queries.repositories(params.installationId)),
+      context.queryClient.ensureQueryData(context.queries.billing(params.installationId)),
     ]);
     const installation = installations.find((candidate) => candidate.id === params.installationId);
     if (installation === undefined) {
@@ -30,8 +32,9 @@ export const Route = createFileRoute("/_app/$installationId")({
 function InstallationLayout() {
   const { installationId } = Route.useParams();
   const { repo } = Route.useSearch();
-  const { me, installation, installations, queries } = Route.useRouteContext();
+  const { me, installation, installations, isAdmin, queries } = Route.useRouteContext();
   const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
+  const { data: billing } = useSuspenseQuery(queries.billing(installationId));
   const navigate = useNavigate();
   const selectedRepo = repositories.find((candidate) => candidate.id === repo);
 
@@ -57,10 +60,12 @@ function InstallationLayout() {
         current={installation}
         installations={installations}
         repositories={repositories}
+        billing={billing}
         repoId={selectedRepo?.id}
         onSelectRepo={handleSelectRepo}
       />
       <SidebarInset>
+        <BillingStatusBanners installationId={installationId} billing={billing} isAdmin={isAdmin} />
         <Outlet />
       </SidebarInset>
     </SidebarProvider>

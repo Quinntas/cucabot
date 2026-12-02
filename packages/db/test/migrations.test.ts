@@ -1,0 +1,19 @@
+import { describe, expect, test } from "bun:test";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import { MIGRATION_LOCK_KEY, migrationsFolder } from "../src/Db.ts";
+
+describe("startup migrations", () => {
+  test("reads all Drizzle migration folders including billing schema", () => {
+    const migrations = readMigrationFiles({ migrationsFolder });
+    expect(migrations.length).toBeGreaterThanOrEqual(4);
+    const allSql = migrations.flatMap((entry) => entry.sql).join("\n");
+    expect(allSql).toContain('CREATE TABLE "installation_billing"');
+    expect(allSql).toContain('CREATE TABLE "billing_webhook_events"');
+    expect(allSql).toContain('ALTER TABLE "cli_tokens" ADD COLUMN "kind"');
+  });
+
+  test("uses a safe positive integer advisory lock key", () => {
+    expect(Number.isSafeInteger(MIGRATION_LOCK_KEY)).toBe(true);
+    expect(MIGRATION_LOCK_KEY).toBeGreaterThan(0);
+  });
+});

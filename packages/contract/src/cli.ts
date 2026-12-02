@@ -6,10 +6,15 @@ const Nullable = Schema.NullOr;
 
 // ── CLI Tokens ─────────────────────────────────────────────────────────────
 
+export const CliTokenKind = Schema.Literals(["personal", "ci"]);
+export type CliTokenKind = typeof CliTokenKind.Type;
+
 export const CliTokenView = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
   prefix: Schema.String,
+  kind: Schema.optionalKey(CliTokenKind),
+  installationId: Schema.optionalKey(Nullable(Schema.Number)),
   expiresAt: Timestamp,
   lastUsedAt: Nullable(Timestamp),
   createdAt: Timestamp,
@@ -20,6 +25,8 @@ export const CreatedCliTokenView = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
   prefix: Schema.String,
+  kind: Schema.optionalKey(CliTokenKind),
+  installationId: Schema.optionalKey(Nullable(Schema.Number)),
   token: Schema.String,
   expiresAt: Timestamp,
   lastUsedAt: Nullable(Timestamp),
@@ -30,6 +37,8 @@ export type CreatedCliTokenView = typeof CreatedCliTokenView.Type;
 export const CreateCliTokenInput = Schema.Struct({
   label: Schema.NonEmptyString,
   ttlDays: Schema.optionalKey(Schema.Int),
+  kind: Schema.optionalKey(CliTokenKind),
+  installationId: Schema.optionalKey(Schema.Number),
 });
 export type CreateCliTokenInput = typeof CreateCliTokenInput.Type;
 

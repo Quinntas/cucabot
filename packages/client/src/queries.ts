@@ -33,6 +33,8 @@ export const queryKeys = {
     ["installations", id, "reviews", reviewId] as const,
   codeGraph: (id: number, repoId: number, query = "") =>
     ["installations", id, "repositories", repoId, "graph", query] as const,
+  billing: (id: number) => ["installations", id, "billing"] as const,
+  adminInstallations: ["admin", "installations"] as const,
 };
 
 const MINUTE = 60_000;
@@ -91,6 +93,17 @@ export const createQueries = (api: Api) => ({
       queryKey: queryKeys.codeGraph(id, repoId, query),
       queryFn: () => api.codeGraph(id, repoId, query),
       staleTime: MINUTE,
+    }),
+  billing: (id: number) =>
+    queryOptions({
+      queryKey: queryKeys.billing(id),
+      queryFn: () => api.billing(id),
+      staleTime: MINUTE,
+    }),
+  adminInstallations: () =>
+    queryOptions({
+      queryKey: queryKeys.adminInstallations,
+      queryFn: api.adminInstallations,
     }),
 });
 

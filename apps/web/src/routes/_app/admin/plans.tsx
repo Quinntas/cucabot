@@ -1,0 +1,469 @@
+import { queryKeys } from "@cucabot/client";
+import {
+  type AdminInstallationBillingView,
+  PLAN_FEATURE_KEYS,
+  PLAN_LIMIT_KEYS,
+  type PartialPlanFeatures,
+  type PartialPlanLimits,
+  type PlanFeatureKey,
+  type PlanLimitKey,
+  type PlanTier,
+} from "@cucabot/contract";
+import { Badge } from "@cucabot/ui/components/badge";
+import { Button } from "@cucabot/ui/components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@cucabot/ui/components/dialog";
+import { Input } from "@cucabot/ui/components/input";
+import { Label } from "@cucabot/ui/components/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@cucabot/ui/components/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@cucabot/ui/components/table";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArrowLeft, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { toast } from "sonner";
+import { PlanTierBadge } from "#components/billing-banner";
+import { Page, PageHeader } from "#components/page";
+import { EmptyState, PageSkeleton } from "#components/states";
+
+export const Route = createFileRoute("/_app/admin/plans")({
+  head: () => ({ meta: [{ title: "Plan Overrides · Admin · cucabot" }] }),
+  component: AdminPlansPage,
+});
+
+type LimitMode = "inherit" | "unlimited" | "custom";
+type FeatureMode = "inherit" | "enabled" | "disabled";
+
+interface LimitDraft {
+  readonly mode: LimitMode;
+  readonly value: string;
+}
+
+const limitDraftFor = (custom: PartialPlanLimits, key: PlanLimitKey): LimitDraft => {
+  if (!Object.hasOwn(custom, key)) {
+    return { mode: "inherit", value: "" };
+  }
+  const value = custom[key];
+  if (value === null || value === undefined) {
+    return { mode: "unlimited", value: "" };
+  }
+  return { mode: "custom", value: String(value) };
+};
+
+const initLimitDrafts = (row: AdminInstallationBillingView): Record<PlanLimitKey, LimitDraft> => {
+  const custom = row.override?.customLimits ?? {};
+  return {
+    maxEnabledRepos: limitDraftFor(custom, "maxEnabledRepos"),
+    maxMembers: limitDraftFor(custom, "maxMembers"),
+    reviewsPerMonth: limitDraftFor(custom, "reviewsPerMonth"),
+    agentRunsPerMonth: limitDraftFor(custom, "agentRunsPerMonth"),
+    insightsHistoryDays: limitDraftFor(custom, "insightsHistoryDays"),
+    maxCustomGuidelines: limitDraftFor(custom, "maxCustomGuidelines"),
+    maxFilesPerReview: limitDraftFor(custom, "maxFilesPerReview"),
+  };
+};
+
+const featureModeFor = (custom: PartialPlanFeatures, key: PlanFeatureKey): FeatureMode => {
+  if (!Object.hasOwn(custom, key)) {
+    return "inherit";
+  }
+  return custom[key] === true ? "enabled" : "disabled";
+};
+
+const initFeatureDrafts = (
+  row: AdminInstallationBillingView,
+): Record<PlanFeatureKey, FeatureMode> => {
+  const custom = row.override?.customFeatures ?? {};
+  return {
+    reviewFixer: featureModeFor(custom, "reviewFixer"),
+    releaseNotes: featureModeFor(custom, "releaseNotes"),
+    threadAutoReply: featureModeFor(custom, "threadAutoReply"),
+    ciTokens: featureModeFor(custom, "ciTokens"),
+    slackDigest: featureModeFor(custom, "slackDigest"),
+    hostedFallbackModel: featureModeFor(custom, "hostedFallbackModel"),
+    ciFixer: featureModeFor(custom, "ciFixer"),
+    dependencyBundler: featureModeFor(custom, "dependencyBundler"),
+    complianceScan: featureModeFor(custom, "complianceScan"),
+    sharedRules: featureModeFor(custom, "sharedRules"),
+    orgMemoryNorms: featureModeFor(custom, "orgMemoryNorms"),
+    jiraIntegration: featureModeFor(custom, "jiraIntegration"),
+    clickupIntegration: featureModeFor(custom, "clickupIntegration"),
+    notionIntegration: featureModeFor(custom, "notionIntegration"),
+  };
+};
+
+const parsePlanOverrideValue = (value: string): PlanTier | null =>
+  value === "free" || value === "plus" || value === "pro" || value === "business" ? value : null;
+
+function OverrideDialog({
+  row,
+  onClose,
+}: {
+  readonly row: AdminInstallationBillingView;
+  readonly onClose: () => void;
+}) {
+  const { api } = Route.useRouteContext();
+  const queryClient = useQueryClient();
+  const [planOverride, setPlanOverride] = useState<string>(row.override?.planOverride ?? "inherit");
+  const [limitDrafts, setLimitDrafts] = useState<Record<PlanLimitKey, LimitDraft>>(() =>
+    initLimitDrafts(row),
+  );
+  const [featureDrafts, setFeatureDrafts] = useState<Record<PlanFeatureKey, FeatureMode>>(() =>
+    initFeatureDrafts(row),
+  );
+  const [note, setNote] = useState(row.override?.note ?? "");
+  const [expiresAt, setExpiresAt] = useState(row.override?.expiresAt ?? "");
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const customLimits: Partial<Record<PlanLimitKey, number | null>> = {};
+      for (const key of PLAN_LIMIT_KEYS) {
+        const draft = limitDrafts[key];
+        if (draft.mode === "unlimited") {
+          customLimits[key] = null;
+        } else if (draft.mode === "custom") {
+          const parsed = Number.parseInt(draft.value, 10);
+          if (!Number.isSafeInteger(parsed) || parsed < 0) {
+            throw new Error(`Enter a valid non-negative integer for ${key}`);
+          }
+          customLimits[key] = parsed;
+        }
+      }
+      const customFeatures: Partial<Record<PlanFeatureKey, boolean>> = {};
+      for (const key of PLAN_FEATURE_KEYS) {
+        const mode = featureDrafts[key];
+        if (mode === "enabled") {
+          customFeatures[key] = true;
+        } else if (mode === "disabled") {
+          customFeatures[key] = false;
+        }
+      }
+      await api.setAdminPlanOverride(row.installationId, {
+        planOverride: parsePlanOverrideValue(planOverride),
+        customLimits,
+        customFeatures,
+        note: note.trim() === "" ? null : note.trim(),
+        expiresAt: expiresAt.trim() === "" ? null : expiresAt.trim(),
+      });
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.adminInstallations }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.billing(row.installationId) }),
+      ]);
+      toast.success(`Saved plan overrides for ${row.accountLogin}`);
+      onClose();
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const clear = useMutation({
+    mutationFn: () => api.clearAdminPlanOverride(row.installationId),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.adminInstallations }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.billing(row.installationId) }),
+      ]);
+      toast.success(`Cleared overrides for ${row.accountLogin}`);
+      onClose();
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Plan overrides · {row.accountLogin}</DialogTitle>
+          <DialogDescription>
+            Installation #{row.installationId} · Polar base tier: {row.basePlan} ({row.status})
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-6 py-2">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Plan tier override</Label>
+              <Select value={planOverride} onValueChange={setPlanOverride}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="inherit">Inherit from Polar ({row.basePlan})</SelectItem>
+                  <SelectItem value="free">Free</SelectItem>
+                  <SelectItem value="plus">Plus</SelectItem>
+                  <SelectItem value="pro">Pro</SelectItem>
+                  <SelectItem value="business">Business</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Expires at (ISO-8601, optional)</Label>
+              <Input
+                value={expiresAt}
+                onChange={(event) => setExpiresAt(event.target.value)}
+                placeholder="2027-01-01T00:00:00Z"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label>Operator note</Label>
+            <Input
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="e.g. Acme annual Business contract — 5,000 reviews/mo"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-sm font-medium">Custom limits</div>
+            <div className="grid gap-2">
+              {PLAN_LIMIT_KEYS.map((key) => {
+                const draft = limitDrafts[key];
+                return (
+                  <div
+                    key={key}
+                    className="grid grid-cols-[1fr_140px_110px] items-center gap-2 rounded-md border px-3 py-2"
+                  >
+                    <span className="font-mono text-xs">{key}</span>
+                    <Select
+                      value={draft.mode}
+                      onValueChange={(mode) => {
+                        if (mode === "inherit" || mode === "unlimited" || mode === "custom") {
+                          setLimitDrafts((prev) => ({
+                            ...prev,
+                            [key]: { ...prev[key], mode },
+                          }));
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="inherit">Inherit</SelectItem>
+                        <SelectItem value="unlimited">Unlimited</SelectItem>
+                        <SelectItem value="custom">Custom</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Input
+                      type="number"
+                      min={0}
+                      disabled={draft.mode !== "custom"}
+                      value={draft.value}
+                      placeholder="—"
+                      onChange={(event) =>
+                        setLimitDrafts((prev) => ({
+                          ...prev,
+                          [key]: { ...prev[key], value: event.target.value },
+                        }))
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-sm font-medium">Custom feature flags</div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {PLAN_FEATURE_KEYS.map((key) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
+                >
+                  <span className="truncate font-mono text-xs">{key}</span>
+                  <Select
+                    value={featureDrafts[key]}
+                    onValueChange={(mode) => {
+                      if (mode === "inherit" || mode === "enabled" || mode === "disabled") {
+                        setFeatureDrafts((prev) => ({ ...prev, [key]: mode }));
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" className="w-28">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="inherit">Inherit</SelectItem>
+                      <SelectItem value="enabled">Enabled</SelectItem>
+                      <SelectItem value="disabled">Disabled</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <DialogFooter className="flex flex-wrap items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={clear.isPending || row.override === null}
+            onClick={() => clear.mutate()}
+          >
+            <Trash2 className="size-3.5" />
+            Clear overrides
+          </Button>
+          <div className="flex items-center gap-2">
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={save.isPending} onClick={() => save.mutate()}>
+              Save overrides
+            </Button>
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AdminPlansPage() {
+  const { me, queries } = Route.useRouteContext();
+  const [search, setSearch] = useState("");
+  const [editing, setEditing] = useState<AdminInstallationBillingView | null>(null);
+
+  const query = useQuery({
+    ...queries.adminInstallations(),
+    enabled: me.isSuperAdmin === true,
+  });
+
+  const rows = useMemo(() => {
+    const all = query.data ?? [];
+    const term = search.trim().toLowerCase();
+    if (term === "") {
+      return all;
+    }
+    return all.filter(
+      (row) =>
+        row.accountLogin.toLowerCase().includes(term) || String(row.installationId).includes(term),
+    );
+  }, [query.data, search]);
+
+  if (me.isSuperAdmin !== true) {
+    return (
+      <Page>
+        <EmptyState
+          icon={Shield}
+          title="Super-admin access required"
+          description="Your email is not listed in SUPER_ADMIN_EMAILS."
+          action={
+            <Button variant="outline" asChild>
+              <Link to="/">
+                <ArrowLeft />
+                Back to dashboard
+              </Link>
+            </Button>
+          }
+        />
+      </Page>
+    );
+  }
+
+  if (query.isPending) {
+    return <PageSkeleton />;
+  }
+
+  return (
+    <Page>
+      <PageHeader
+        title="Plan overrides"
+        description="Assign Business tiers, custom limits, or feature overrides to any installation."
+        actions={
+          <Button variant="outline" size="sm" asChild>
+            <Link to="/">
+              <ArrowLeft />
+              Back to dashboard
+            </Link>
+          </Button>
+        }
+      />
+      <div className="max-w-sm">
+        <Input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Filter by org login or installation ID…"
+        />
+      </div>
+      <div className="rounded-lg border">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Installation</TableHead>
+              <TableHead>Polar base</TableHead>
+              <TableHead>Effective plan</TableHead>
+              <TableHead>Usage (reviews / agents / repos)</TableHead>
+              <TableHead>Override</TableHead>
+              <TableHead className="text-right">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => (
+              <TableRow key={row.installationId}>
+                <TableCell>
+                  <div className="font-medium">{row.accountLogin}</div>
+                  <div className="font-mono text-xs text-muted-foreground">
+                    #{row.installationId} · {row.accountType}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-1.5">
+                    <PlanTierBadge tier={row.basePlan} />
+                    <span className="text-xs text-muted-foreground">{row.status}</span>
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <PlanTierBadge tier={row.effectivePlan} />
+                </TableCell>
+                <TableCell className="font-mono text-xs tabular-nums">
+                  {row.usage.reviewsUsed}/{row.limits.reviewsPerMonth ?? "∞"} ·{" "}
+                  {row.usage.agentRunsUsed}/{row.limits.agentRunsPerMonth ?? "∞"} ·{" "}
+                  {row.usage.enabledRepos}/{row.limits.maxEnabledRepos ?? "∞"}
+                </TableCell>
+                <TableCell>
+                  {row.override === null ? (
+                    <span className="text-xs text-muted-foreground">None</span>
+                  ) : (
+                    <Badge variant="outline" className="max-w-[200px] truncate text-xs">
+                      {row.override.note ?? "Custom"}
+                    </Badge>
+                  )}
+                </TableCell>
+                <TableCell className="text-right">
+                  <Button size="sm" variant="outline" onClick={() => setEditing(row)}>
+                    <SlidersHorizontal className="size-3.5" />
+                    Edit overrides
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      {editing === null ? null : <OverrideDialog row={editing} onClose={() => setEditing(null)} />}
+    </Page>
+  );
+}
