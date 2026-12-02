@@ -38,7 +38,7 @@ import {
 } from "@cucabot/ui/components/select";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { Schema } from "effect";
 import { Mail, RefreshCw, Trash2, UserPlus, Users } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -326,6 +326,7 @@ function MembersPage() {
   const { installationId } = Route.useParams();
   const { queries, api, me, isAdmin } = Route.useRouteContext();
   const queryClient = useQueryClient();
+  const router = useRouter();
   const { data } = useSuspenseQuery(queries.members(installationId));
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<MemberView | null>(null);
@@ -333,7 +334,11 @@ function MembersPage() {
   const sync = useMutation({
     mutationFn: api.syncInstallations,
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.members(installationId) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.installations }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.members(installationId) }),
+      ]);
+      await router.invalidate();
       toast.success("Synced memberships from GitHub");
     },
     onError: (error) => toast.error(error.message),

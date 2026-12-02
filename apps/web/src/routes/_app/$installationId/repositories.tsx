@@ -1,13 +1,14 @@
 import { formatTimestamp, queryKeys, shortSha } from "@cucabot/client";
-import type { RepositoryView } from "@cucabot/contract";
+import { BRAND, type RepositoryView } from "@cucabot/contract";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
+import { Spinner } from "@cucabot/ui/components/spinner";
 import { Switch } from "@cucabot/ui/components/switch";
 import { Tabs, TabsList, TabsTrigger } from "@cucabot/ui/components/tabs";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { FolderGit2, Globe, Lock, Network, Settings2 } from "lucide-react";
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
+import { ExternalLink, FolderGit2, Globe, Lock, Network, RefreshCw, Settings2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
@@ -180,10 +181,29 @@ const repositoryColumns = (isAdmin: boolean) =>
 
 function RepositoriesPage() {
   const { installationId } = Route.useParams();
-  const { queries, isAdmin } = Route.useRouteContext();
+  const { api, me, queries, isAdmin } = Route.useRouteContext();
+  const queryClient = useQueryClient();
+  const router = useRouter();
   const { data } = useSuspenseQuery(queries.repositories(installationId));
   const [filter, setFilter] = useState<FilterTab>("all");
   const columns = useMemo(() => repositoryColumns(isAdmin), [isAdmin]);
+
+  const sync = useMutation({
+    mutationFn: api.syncInstallations,
+    onSuccess: async (result) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.installations }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.repositories(installationId) }),
+      ]);
+      await router.invalidate();
+      toast.success(
+        `Synced ${result.memberships.length} installation${result.memberships.length === 1 ? "" : "s"} from GitHub`,
+      );
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const installUrl = `https://github.com/apps/${me.githubAppSlug ?? BRAND.name}/installations/new`;
 
   const enabledCount = useMemo(() => data.filter((repo) => repo.enabled).length, [data]);
   const rows = useMemo(() => {
@@ -207,6 +227,25 @@ function RepositoriesPage() {
       <PageHeader
         title="Repositories"
         description="cucabot is opt-in per repository. Turn on the repositories you want reviewed, indexed, and automated."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" asChild>
+              <a href={installUrl} target="_blank" rel="noreferrer">
+                <ExternalLink />
+                Manage on GitHub
+              </a>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={sync.isPending}
+              onClick={() => sync.mutate()}
+            >
+              {sync.isPending ? <Spinner /> : <RefreshCw />}
+              Sync from GitHub
+            </Button>
+          </div>
+        }
       />
       <Tabs
         value={filter}

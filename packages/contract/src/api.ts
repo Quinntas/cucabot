@@ -48,6 +48,7 @@ export const Me = Schema.Struct({
   userId: Schema.String,
   email: Schema.String,
   name: Schema.String,
+  githubAppSlug: Schema.optionalKey(Schema.String),
   linkedAccounts: Schema.Array(
     Schema.Struct({ provider: Schema.String, scope: Nullable(Schema.String) }),
   ),

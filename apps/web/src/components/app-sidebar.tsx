@@ -1,4 +1,5 @@
-import type { InstallationSummary, Me, RepositoryView } from "@cucabot/contract";
+import { queryKeys } from "@cucabot/client";
+import { BRAND, type InstallationSummary, type Me, type RepositoryView } from "@cucabot/contract";
 import { Avatar, AvatarFallback } from "@cucabot/ui/components/avatar";
 import {
   DropdownMenu,
@@ -20,8 +21,15 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@cucabot/ui/components/sidebar";
-import { useQueryClient } from "@tanstack/react-query";
-import { Link, useMatchRoute, useNavigate, useRouteContext } from "@tanstack/react-router";
+import { Spinner } from "@cucabot/ui/components/spinner";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  Link,
+  useMatchRoute,
+  useNavigate,
+  useRouteContext,
+  useRouter,
+} from "@tanstack/react-router";
 import {
   Activity,
   BookText,
@@ -29,16 +37,19 @@ import {
   Check,
   ChevronsUpDown,
   Cpu,
+  ExternalLink,
   FolderGit2,
   LayoutDashboard,
   LogOut,
   type LucideIcon,
   Network,
   Plug,
+  RefreshCw,
   Settings2,
   Terminal,
   Users,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Mark } from "#components/brand";
 import { RepoScopePicker } from "#components/repo-scope-picker";
 import { ThemeSubMenu } from "#components/theme-menu";
@@ -103,11 +114,34 @@ const initials = (value: string) =>
 function InstallationSwitcher({
   current,
   installations,
+  githubAppSlug,
 }: {
   readonly current: InstallationSummary;
   readonly installations: ReadonlyArray<InstallationSummary>;
+  readonly githubAppSlug: string;
 }) {
+  const { api } = useRouteContext({ from: "__root__" });
+  const queryClient = useQueryClient();
+  const router = useRouter();
   const navigate = useNavigate();
+
+  const sync = useMutation({
+    mutationFn: api.syncInstallations,
+    onSuccess: async (result) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.installations }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.repositories(current.id) }),
+      ]);
+      await router.invalidate();
+      toast.success(
+        `Synced ${result.memberships.length} installation${result.memberships.length === 1 ? "" : "s"} from GitHub`,
+      );
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const installUrl = `https://github.com/apps/${githubAppSlug}/installations/new`;
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -139,10 +173,26 @@ function InstallationSwitcher({
                 {initials(installation.account)}
               </AvatarFallback>
             </Avatar>
-            <span className="truncate">{installation.account}</span>
-            {installation.id === current.id ? <Check className="ml-auto" /> : null}
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{installation.account}</span>
+              <span className="text-[11px] text-muted-foreground">
+                {installation.type === "Organization" ? "Organization" : "Personal"}
+              </span>
+            </div>
+            {installation.id === current.id ? <Check className="ml-auto shrink-0" /> : null}
           </DropdownMenuItem>
         ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem disabled={sync.isPending} onSelect={() => sync.mutate()}>
+          {sync.isPending ? <Spinner /> : <RefreshCw />}
+          Sync from GitHub
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <a href={installUrl} target="_blank" rel="noreferrer">
+            <ExternalLink />
+            Install on another account
+          </a>
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -207,7 +257,11 @@ export function AppSidebar({
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <InstallationSwitcher current={current} installations={installations} />
+            <InstallationSwitcher
+              current={current}
+              installations={installations}
+              githubAppSlug={me.githubAppSlug ?? BRAND.name}
+            />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>

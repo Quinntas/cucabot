@@ -1,5 +1,6 @@
 import { Auth } from "@cucabot/auth";
 import { CodeGraph } from "@cucabot/code-graph";
+import { AppConfig } from "@cucabot/config";
 import {
   AccountCredentialInput,
   AddMemberInput,
@@ -131,6 +132,7 @@ export const allowWithinWindow = (
 export const ApiRoutes = Layer.effectDiscard(
   Effect.gen(function* () {
     const router = yield* HttpRouter.HttpRouter;
+    const appConfig = yield* AppConfig;
     const auth = yield* Auth;
     const tenancy = yield* Tenancy;
     const credentials = yield* Credentials;
@@ -185,6 +187,7 @@ export const ApiRoutes = Layer.effectDiscard(
           const memberships = yield* tenancy.memberships(session.userId);
           return {
             ...session,
+            githubAppSlug: appConfig.github.appSlug,
             linkedAccounts: accounts.map((account) => ({
               provider: account.providerId,
               scope: account.scope,

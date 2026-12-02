@@ -1,9 +1,10 @@
+import { BRAND } from "@cucabot/contract";
 import { Button } from "@cucabot/ui/components/button";
 import { Card, CardContent } from "@cucabot/ui/components/card";
 import { Spinner } from "@cucabot/ui/components/spinner";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
-import { Check, Cpu, RefreshCw } from "lucide-react";
+import { Check, Cpu, ExternalLink, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Wordmark } from "#components/brand";
 import { GitHubIcon } from "#components/provider-icons";
@@ -41,9 +42,10 @@ const STEPS = [
 
 /** First run: no installation is linked to this user yet. */
 function Onboarding() {
-  const { api, queries } = Route.useRouteContext();
+  const { api, me, queries } = Route.useRouteContext();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const installUrl = `https://github.com/apps/${me.githubAppSlug ?? BRAND.name}/installations/new`;
   const sync = useMutation({
     mutationFn: api.syncInstallations,
     onSuccess: async (result) => {
@@ -91,10 +93,23 @@ function Onboarding() {
             ))}
           </CardContent>
         </Card>
-        <Button size="lg" disabled={sync.isPending} onClick={() => sync.mutate()}>
-          {sync.isPending ? <Spinner /> : <Check />}
-          Sync installations
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button size="lg" variant="outline" className="flex-1" asChild>
+            <a href={installUrl} target="_blank" rel="noreferrer">
+              <ExternalLink />
+              Install GitHub App
+            </a>
+          </Button>
+          <Button
+            size="lg"
+            className="flex-1"
+            disabled={sync.isPending}
+            onClick={() => sync.mutate()}
+          >
+            {sync.isPending ? <Spinner /> : <Check />}
+            Sync installations
+          </Button>
+        </div>
       </div>
     </main>
   );
