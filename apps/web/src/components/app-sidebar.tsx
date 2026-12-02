@@ -1,5 +1,11 @@
 import { queryKeys } from "@cucabot/client";
-import { BRAND, type InstallationSummary, type Me, type RepositoryView } from "@cucabot/contract";
+import {
+  BRAND,
+  type InstallationBillingView,
+  type InstallationSummary,
+  type Me,
+  type RepositoryView,
+} from "@cucabot/contract";
 import { Avatar, AvatarFallback } from "@cucabot/ui/components/avatar";
 import {
   DropdownMenu,
@@ -37,6 +43,7 @@ import {
   Check,
   ChevronsUpDown,
   Cpu,
+  CreditCard,
   ExternalLink,
   FolderGit2,
   LayoutDashboard,
@@ -46,10 +53,12 @@ import {
   Plug,
   RefreshCw,
   Settings2,
+  Shield,
   Terminal,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
+import { PlanTierBadge } from "#components/billing-banner";
 import { Mark } from "#components/brand";
 import { RepoScopePicker } from "#components/repo-scope-picker";
 import { ThemeSubMenu } from "#components/theme-menu";
@@ -65,7 +74,8 @@ type NavPath =
   | "/$installationId/integrations"
   | "/$installationId/settings"
   | "/$installationId/members"
-  | "/$installationId/cli";
+  | "/$installationId/cli"
+  | "/$installationId/billing";
 
 interface NavItem {
   readonly to: NavPath;
@@ -99,6 +109,7 @@ const NAV: ReadonlyArray<{ readonly label: string; readonly items: ReadonlyArray
       { to: "/$installationId/integrations", label: "Integrations", icon: Plug, scoped: true },
       { to: "/$installationId/members", label: "Members", icon: Users },
       { to: "/$installationId/cli", label: "CLI & Skill", icon: Terminal },
+      { to: "/$installationId/billing", label: "Billing & Plan", icon: CreditCard },
     ],
   },
 ];
@@ -225,6 +236,17 @@ function UserMenu({ me }: { readonly me: Me }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" className="w-56">
         <ThemeSubMenu />
+        {me.isSuperAdmin === true ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem asChild>
+              <Link to="/admin/plans">
+                <Shield />
+                Plan overrides (Admin)
+              </Link>
+            </DropdownMenuItem>
+          </>
+        ) : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut />
@@ -240,6 +262,7 @@ export function AppSidebar({
   current,
   installations,
   repositories,
+  billing,
   repoId,
   onSelectRepo,
 }: {
@@ -247,6 +270,7 @@ export function AppSidebar({
   readonly current: InstallationSummary;
   readonly installations: ReadonlyArray<InstallationSummary>;
   readonly repositories: ReadonlyArray<RepositoryView>;
+  readonly billing: InstallationBillingView;
   readonly repoId: number | undefined;
   readonly onSelectRepo: (repoId: number | undefined) => void;
 }) {
@@ -299,7 +323,13 @@ export function AppSidebar({
                         }
                       >
                         <item.icon />
-                        <span>{item.label}</span>
+                        <span className="flex-1 truncate">{item.label}</span>
+                        {item.to === "/$installationId/billing" ? (
+                          <PlanTierBadge
+                            tier={billing.effectivePlan}
+                            selfHosted={billing.billingMode === "self_hosted"}
+                          />
+                        ) : null}
                       </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>

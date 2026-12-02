@@ -24,6 +24,26 @@ export interface FallbackModelSettings {
   readonly baseUrl: Option.Option<string>;
 }
 
+export type PolarServerMode = "production" | "sandbox";
+
+export interface PolarProductIds {
+  readonly plusMonthly: Option.Option<string>;
+  readonly plusYearly: Option.Option<string>;
+  readonly proMonthly: Option.Option<string>;
+  readonly proYearly: Option.Option<string>;
+  readonly businessMonthly: Option.Option<string>;
+  readonly businessYearly: Option.Option<string>;
+}
+
+export interface BillingSettings {
+  readonly enabled: boolean;
+  readonly polarAccessToken: Option.Option<Redacted.Redacted>;
+  readonly polarWebhookSecret: Option.Option<Redacted.Redacted>;
+  readonly polarServer: PolarServerMode;
+  readonly products: PolarProductIds;
+  readonly salesUrl: Option.Option<string>;
+}
+
 export interface AppConfigShape {
   readonly role: Role;
   readonly port: number;
@@ -36,6 +56,8 @@ export interface AppConfigShape {
   readonly github: GitHubAppSettings;
   readonly google: Option.Option<GoogleSettings>;
   readonly fallbackModel: Option.Option<FallbackModelSettings>;
+  readonly billing?: BillingSettings;
+  readonly superAdminEmails?: ReadonlyArray<string>;
   readonly worker: {
     readonly concurrency: number;
     readonly pollIntervalMillis: number;
@@ -68,6 +90,39 @@ const fallbackModelConfig: Config.Config<Option.Option<FallbackModelSettings>> =
   }),
 );
 
+const optionalNonEmpty = (name: string): Config.Config<Option.Option<string>> =>
+  Config.option(Config.String(name)).pipe(
+    Config.map((value) =>
+      Option.flatMap(value, (raw) => {
+        const trimmed = raw.trim();
+        return trimmed === "" ? Option.none() : Option.some(trimmed);
+      }),
+    ),
+  );
+
+const billingConfig: Config.Config<BillingSettings> = Config.all({
+  enabledOverride: Config.option(Config.Boolean("BILLING_ENABLED")),
+  polarAccessToken: Config.option(Config.Redacted("POLAR_ACCESS_TOKEN")),
+  polarWebhookSecret: Config.option(Config.Redacted("POLAR_WEBHOOK_SECRET")),
+  polarServer: Config.Literals(["production", "sandbox"], "POLAR_SERVER").pipe(
+    Config.withDefault<PolarServerMode>("production"),
+  ),
+  products: Config.all({
+    plusMonthly: optionalNonEmpty("POLAR_PRODUCT_PLUS_MONTHLY"),
+    plusYearly: optionalNonEmpty("POLAR_PRODUCT_PLUS_YEARLY"),
+    proMonthly: optionalNonEmpty("POLAR_PRODUCT_PRO_MONTHLY"),
+    proYearly: optionalNonEmpty("POLAR_PRODUCT_PRO_YEARLY"),
+    businessMonthly: optionalNonEmpty("POLAR_PRODUCT_BUSINESS_MONTHLY"),
+    businessYearly: optionalNonEmpty("POLAR_PRODUCT_BUSINESS_YEARLY"),
+  }),
+  salesUrl: optionalNonEmpty("BILLING_SALES_URL"),
+}).pipe(
+  Config.map(({ enabledOverride, ...rest }) => ({
+    ...rest,
+    enabled: Option.getOrElse(enabledOverride, () => Option.isSome(rest.polarAccessToken)),
+  })),
+);
+
 export const appConfig: Config.Config<AppConfigShape> = Config.all({
   role: Config.Literals(["server", "worker", "all"], "CUCABOT_ROLE").pipe(
     Config.withDefault<Role>("all"),
@@ -93,6 +148,16 @@ export const appConfig: Config.Config<AppConfigShape> = Config.all({
   github: githubConfig,
   google: googleConfig,
   fallbackModel: fallbackModelConfig,
+  billing: billingConfig,
+  superAdminEmails: Config.String("SUPER_ADMIN_EMAILS").pipe(
+    Config.withDefault(""),
+    Config.map((value) =>
+      value
+        .split(",")
+        .map((email) => email.trim().toLowerCase())
+        .filter((email) => email.length > 0),
+    ),
+  ),
   worker: Config.all({
     concurrency: Config.Int("WORKER_CONCURRENCY").pipe(Config.withDefault(4)),
     pollIntervalMillis: Config.Int("WORKER_POLL_INTERVAL_MS").pipe(Config.withDefault(1000)),
@@ -115,3 +180,14 @@ export class AppConfig extends Context.Service<AppConfig, AppConfigShape>()(
 export const botLogin = (config: AppConfigShape): string => `${config.github.appSlug}[bot]`;
 
 export const isGoogleEnabled = (config: AppConfigShape): boolean => Option.isSome(config.google);
+
+export const isBillingEnabled = (config: AppConfigShape): boolean =>
+  config.billing?.enabled === true;
+
+export const isSuperAdmin = (config: AppConfigShape, email: string): boolean => {
+  const normalized = email.trim().toLowerCase();
+  return (
+    normalized.length > 0 &&
+    (config.superAdminEmails ?? []).some((entry) => entry.toLowerCase() === normalized)
+  );
+};

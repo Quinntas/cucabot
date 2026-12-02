@@ -1,6 +1,7 @@
 import { Auth } from "@cucabot/auth";
+import { Entitlements } from "@cucabot/billing";
 import { CodeGraph } from "@cucabot/code-graph";
-import { AppConfig } from "@cucabot/config";
+import { AppConfig, isSuperAdmin } from "@cucabot/config";
 import {
   AccountCredentialInput,
   AddMemberInput,
@@ -10,6 +11,7 @@ import {
   CopyTargetInput,
   CreateGuidelineInput,
   MemoryPatch,
+  type PlanFeatureKey,
   ProviderId,
   ReviewOmittedFile,
   SecretInput,
@@ -27,7 +29,7 @@ import { JobQueue } from "@cucabot/jobs";
 import { Memories } from "@cucabot/memory";
 import { ReviewStore } from "@cucabot/review";
 import { InstallationSettings, SecretName, Tenancy } from "@cucabot/tenancy";
-import { Clock, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Clock, Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import { currentUser } from "./auth.ts";
 import { respond } from "./respond.ts";
@@ -132,6 +134,83 @@ export const allowWithinWindow = (
     : { allowed: true, history: [...recent, now] };
 };
 
+const asRecord = (value: unknown): Readonly<Record<string, unknown>> =>
+  Predicate.isObject(value) && !Array.isArray(value) ? value : {};
+
+const enabledGatedFeatures = (
+  settings: InstallationSettings,
+  includeDefaults: boolean,
+): ReadonlySet<PlanFeatureKey> => {
+  const needed = new Set<PlanFeatureKey>();
+  if (settings.sharedRules !== undefined) {
+    needed.add("sharedRules");
+  }
+  if (settings.jira !== undefined) {
+    needed.add("jiraIntegration");
+  }
+  if (settings.clickup !== undefined) {
+    needed.add("clickupIntegration");
+  }
+  if (settings.notion !== undefined) {
+    needed.add("notionIntegration");
+  }
+  if (settings.digestChannel !== undefined) {
+    needed.add("slackDigest");
+  }
+  const defaults = asRecord(settings.defaults);
+  const reviews = asRecord(defaults["reviews"]);
+  const agents = asRecord(defaults["agents"]);
+  const integrations = asRecord(defaults["integrations"]);
+  if (reviews["replyToThreads"] === true) {
+    needed.add("threadAutoReply");
+  }
+  if (agents["reviewFixer"] === true || (includeDefaults && agents["reviewFixer"] === undefined)) {
+    needed.add("reviewFixer");
+  }
+  if (agents["ciFixer"] === true) {
+    needed.add("ciFixer");
+  }
+  if (agents["dependencyBundler"] === true) {
+    needed.add("dependencyBundler");
+  }
+  if (integrations["jiraValidation"] === true) {
+    needed.add("jiraIntegration");
+  }
+  if (integrations["clickupValidation"] === true) {
+    needed.add("clickupIntegration");
+  }
+  if (integrations["notionSync"] === true) {
+    needed.add("notionIntegration");
+  }
+  if (integrations["slackDigest"] === true) {
+    needed.add("slackDigest");
+  }
+  return needed;
+};
+
+/** Pure: returns plan-gated features newly enabled by a settings update. */
+export const newlyEnabledGatedFeatures = (
+  previous: InstallationSettings,
+  next: InstallationSettings,
+): ReadonlyArray<PlanFeatureKey> => {
+  const prevFeatures = enabledGatedFeatures(previous, true);
+  const nextFeatures = enabledGatedFeatures(next, false);
+  return [...nextFeatures].filter((feature) => !prevFeatures.has(feature));
+};
+
+const secretFeatureFor = (name: SecretName): PlanFeatureKey => {
+  switch (name) {
+    case "jira_token":
+      return "jiraIntegration";
+    case "clickup_token":
+      return "clickupIntegration";
+    case "notion_token":
+      return "notionIntegration";
+    case "slack_webhook_url":
+      return "slackDigest";
+  }
+};
+
 /** REST API for the dashboard: installations, repositories, credentials, settings, guidelines, memory, members, insights. */
 export const ApiRoutes = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -139,6 +218,7 @@ export const ApiRoutes = Layer.effectDiscard(
     const appConfig = yield* AppConfig;
     const auth = yield* Auth;
     const tenancy = yield* Tenancy;
+    const entitlements = yield* Entitlements;
     const credentials = yield* Credentials;
     const memories = yield* Memories;
     const guidelines = yield* Guidelines;
@@ -191,6 +271,7 @@ export const ApiRoutes = Layer.effectDiscard(
           const memberships = yield* tenancy.memberships(session.userId);
           return {
             ...session,
+            isSuperAdmin: isSuperAdmin(appConfig, session.email),
             githubAppSlug: appConfig.github.appSlug,
             linkedAccounts: accounts.map((account) => ({
               provider: account.providerId,
@@ -329,6 +410,9 @@ export const ApiRoutes = Layer.effectDiscard(
           if (Option.isNone(existing) || existing.value.installationId !== params.id) {
             return yield* new NotFoundError({ entity: "repository", id: String(params.repoId) });
           }
+          if (input.enabled && !existing.value.enabled) {
+            yield* entitlements.checkRepoLimit(params.id);
+          }
           yield* tenancy.setRepositoryEnabled(params.id, params.repoId, input.enabled);
           if (input.enabled && existing.value.indexedSha === null) {
             const client = github.forInstallation(params.id);
@@ -433,6 +517,13 @@ export const ApiRoutes = Layer.effectDiscard(
           const { params } = yield* authorize(InstallationParams, "admin");
           const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
           const settings = yield* body(InstallationSettings);
+          const previous =
+            query.repoId === undefined
+              ? yield* tenancy.settings(params.id)
+              : yield* tenancy.repoSettings(query.repoId);
+          for (const feature of newlyEnabledGatedFeatures(previous, settings)) {
+            yield* entitlements.requireFeature(params.id, feature);
+          }
           if (query.repoId === undefined) {
             yield* tenancy.updateSettings(params.id, settings);
             if (settings.sharedRules !== undefined) {
@@ -454,6 +545,7 @@ export const ApiRoutes = Layer.effectDiscard(
           const { params } = yield* authorize(SecretParams, "admin");
           const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
           const { value } = yield* body(SecretInput);
+          yield* entitlements.requireFeature(params.id, secretFeatureFor(params.name));
           yield* tenancy.putSecret(params.id, params.name, Redacted.make(value), query.repoId);
           return { saved: params.name };
         }),
@@ -593,6 +685,9 @@ export const ApiRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { params } = yield* authorize(MemoryParams, "admin");
           const input = yield* body(CopyTargetInput);
+          if (input.targetRepoId === null) {
+            yield* entitlements.requireFeature(params.id, "orgMemoryNorms");
+          }
           const id = yield* memories.copy(params.id, params.memoryId, input.targetRepoId);
           return { id };
         }),
@@ -607,6 +702,9 @@ export const ApiRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams, "admin");
           const input = yield* body(CopyBulkInput);
+          if (input.targetRepoId === null) {
+            yield* entitlements.requireFeature(params.id, "orgMemoryNorms");
+          }
           const copied = yield* memories.copyAll(params.id, input.sourceRepoId, input.targetRepoId);
           return { copied };
         }),
@@ -632,6 +730,7 @@ export const ApiRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams, "admin");
           const input = yield* body(CreateGuidelineInput);
+          yield* entitlements.checkGuidelineLimit(params.id);
           const id = yield* guidelines.createRepoGuideline({
             installationId: params.id,
             title: input.title,
@@ -679,6 +778,7 @@ export const ApiRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { params } = yield* authorize(GuidelineParams, "admin");
           const input = yield* body(CopyTargetInput);
+          yield* entitlements.checkGuidelineLimit(params.id);
           const id = yield* guidelines.copyRepoGuideline(
             params.id,
             params.guidelineId,
@@ -697,6 +797,7 @@ export const ApiRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams, "admin");
           const input = yield* body(CopyBulkInput);
+          yield* entitlements.checkGuidelineLimit(params.id);
           const copied = yield* guidelines.copyAllRepoGuidelines(
             params.id,
             input.sourceRepoId,
@@ -723,6 +824,7 @@ export const ApiRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams, "admin");
+          yield* entitlements.requireFeature(params.id, "sharedRules");
           const now = yield* Clock.currentTimeMillis;
           const decision = allowWithinWindow(
             remapHistory.get(params.id) ?? [],
@@ -749,6 +851,7 @@ export const ApiRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams, "admin");
+          yield* entitlements.requireFeature(params.id, "sharedRules");
           const input = yield* body(SharedRuleModeInput);
           yield* guidelines.setSharedRuleMode(params.id, input.path, input.mode);
           return input;
@@ -792,6 +895,17 @@ export const ApiRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { params, session } = yield* authorize(InstallationParams, "admin");
           const input = yield* body(AddMemberInput);
+          const normalizedEmail = input.email.trim().toLowerCase();
+          const [members, invites] = yield* Effect.all([
+            tenancy.listMembers(params.id),
+            tenancy.listInvites(params.id),
+          ]);
+          const alreadyExists =
+            members.some((member) => member.email.toLowerCase() === normalizedEmail) ||
+            invites.some((invite) => invite.email.toLowerCase() === normalizedEmail);
+          if (!alreadyExists) {
+            yield* entitlements.checkMemberLimit(params.id);
+          }
           return yield* tenancy.addOrInviteMember(
             params.id,
             input.email,
@@ -845,11 +959,9 @@ export const ApiRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams);
           const query = yield* HttpServerRequest.schemaSearchParams(InsightsQuery);
-          return yield* insights.overview(
-            params.id,
-            Math.min(365, Math.max(1, query.days ?? 30)),
-            query.repoId,
-          );
+          const requested = Math.min(365, Math.max(1, query.days ?? 30));
+          const { days } = yield* entitlements.clampInsightsDays(params.id, requested);
+          return yield* insights.overview(params.id, days, query.repoId);
         }),
       ),
     );

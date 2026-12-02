@@ -18,6 +18,7 @@ import { Route as CliAuthRouteImport } from './routes/cli/auth'
 import { Route as WebhooksSplatRouteImport } from './routes/webhooks/$'
 import { Route as AppInstallationIdIndexRouteImport } from './routes/_app/$installationId/index'
 import { Route as AppInstallationIdActivityRouteImport } from './routes/_app/$installationId/activity'
+import { Route as AppInstallationIdBillingRouteImport } from './routes/_app/$installationId/billing'
 import { Route as AppInstallationIdCliRouteImport } from './routes/_app/$installationId/cli'
 import { Route as AppInstallationIdCodeGraphRouteImport } from './routes/_app/$installationId/code-graph'
 import { Route as AppInstallationIdGuidelinesRouteImport } from './routes/_app/$installationId/guidelines'
@@ -27,6 +28,7 @@ import { Route as AppInstallationIdMemoryRouteImport } from './routes/_app/$inst
 import { Route as AppInstallationIdModelsRouteImport } from './routes/_app/$installationId/models'
 import { Route as AppInstallationIdRepositoriesRouteImport } from './routes/_app/$installationId/repositories'
 import { Route as AppInstallationIdSettingsRouteImport } from './routes/_app/$installationId/settings'
+import { Route as AppAdminPlansRouteImport } from './routes/_app/admin/plans'
 import { Route as AppInstallationIdReviewsReviewIdRouteImport } from './routes/_app/$installationId/reviews/$reviewId'
 
 const AppRoute = AppRouteImport.update({
@@ -72,6 +74,12 @@ const AppInstallationIdActivityRoute =
   AppInstallationIdActivityRouteImport.update({
     id: '/activity',
     path: '/activity',
+    getParentRoute: () => AppInstallationIdRoute,
+  } as any)
+const AppInstallationIdBillingRoute =
+  AppInstallationIdBillingRouteImport.update({
+    id: '/billing',
+    path: '/billing',
     getParentRoute: () => AppInstallationIdRoute,
   } as any)
 const AppInstallationIdCliRoute = AppInstallationIdCliRouteImport.update({
@@ -125,6 +133,11 @@ const AppInstallationIdSettingsRoute =
     path: '/settings',
     getParentRoute: () => AppInstallationIdRoute,
   } as any)
+const AppAdminPlansRoute = AppAdminPlansRouteImport.update({
+  id: '/admin/plans',
+  path: '/admin/plans',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppInstallationIdReviewsReviewIdRoute =
   AppInstallationIdReviewsReviewIdRouteImport.update({
     id: '/reviews/$reviewId',
@@ -140,6 +153,7 @@ export interface FileRoutesByFullPath {
   '/cli/auth': typeof CliAuthRoute
   '/webhooks/$': typeof WebhooksSplatRoute
   '/$installationId/activity': typeof AppInstallationIdActivityRoute
+  '/$installationId/billing': typeof AppInstallationIdBillingRoute
   '/$installationId/cli': typeof AppInstallationIdCliRoute
   '/$installationId/code-graph': typeof AppInstallationIdCodeGraphRoute
   '/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
@@ -149,6 +163,7 @@ export interface FileRoutesByFullPath {
   '/$installationId/models': typeof AppInstallationIdModelsRoute
   '/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
   '/$installationId/settings': typeof AppInstallationIdSettingsRoute
+  '/admin/plans': typeof AppAdminPlansRoute
   '/$installationId/': typeof AppInstallationIdIndexRoute
   '/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
@@ -159,6 +174,7 @@ export interface FileRoutesByTo {
   '/webhooks/$': typeof WebhooksSplatRoute
   '/': typeof AppIndexRoute
   '/$installationId/activity': typeof AppInstallationIdActivityRoute
+  '/$installationId/billing': typeof AppInstallationIdBillingRoute
   '/$installationId/cli': typeof AppInstallationIdCliRoute
   '/$installationId/code-graph': typeof AppInstallationIdCodeGraphRoute
   '/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
@@ -168,6 +184,7 @@ export interface FileRoutesByTo {
   '/$installationId/models': typeof AppInstallationIdModelsRoute
   '/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
   '/$installationId/settings': typeof AppInstallationIdSettingsRoute
+  '/admin/plans': typeof AppAdminPlansRoute
   '/$installationId': typeof AppInstallationIdIndexRoute
   '/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
@@ -181,6 +198,7 @@ export interface FileRoutesById {
   '/webhooks/$': typeof WebhooksSplatRoute
   '/_app/': typeof AppIndexRoute
   '/_app/$installationId/activity': typeof AppInstallationIdActivityRoute
+  '/_app/$installationId/billing': typeof AppInstallationIdBillingRoute
   '/_app/$installationId/cli': typeof AppInstallationIdCliRoute
   '/_app/$installationId/code-graph': typeof AppInstallationIdCodeGraphRoute
   '/_app/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
@@ -190,6 +208,7 @@ export interface FileRoutesById {
   '/_app/$installationId/models': typeof AppInstallationIdModelsRoute
   '/_app/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
   '/_app/$installationId/settings': typeof AppInstallationIdSettingsRoute
+  '/_app/admin/plans': typeof AppAdminPlansRoute
   '/_app/$installationId/': typeof AppInstallationIdIndexRoute
   '/_app/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
@@ -203,6 +222,7 @@ export interface FileRouteTypes {
     | '/cli/auth'
     | '/webhooks/$'
     | '/$installationId/activity'
+    | '/$installationId/billing'
     | '/$installationId/cli'
     | '/$installationId/code-graph'
     | '/$installationId/guidelines'
@@ -212,6 +232,7 @@ export interface FileRouteTypes {
     | '/$installationId/models'
     | '/$installationId/repositories'
     | '/$installationId/settings'
+    | '/admin/plans'
     | '/$installationId/'
     | '/$installationId/reviews/$reviewId'
   fileRoutesByTo: FileRoutesByTo
@@ -222,6 +243,7 @@ export interface FileRouteTypes {
     | '/webhooks/$'
     | '/'
     | '/$installationId/activity'
+    | '/$installationId/billing'
     | '/$installationId/cli'
     | '/$installationId/code-graph'
     | '/$installationId/guidelines'
@@ -231,6 +253,7 @@ export interface FileRouteTypes {
     | '/$installationId/models'
     | '/$installationId/repositories'
     | '/$installationId/settings'
+    | '/admin/plans'
     | '/$installationId'
     | '/$installationId/reviews/$reviewId'
   id:
@@ -243,6 +266,7 @@ export interface FileRouteTypes {
     | '/webhooks/$'
     | '/_app/'
     | '/_app/$installationId/activity'
+    | '/_app/$installationId/billing'
     | '/_app/$installationId/cli'
     | '/_app/$installationId/code-graph'
     | '/_app/$installationId/guidelines'
@@ -252,6 +276,7 @@ export interface FileRouteTypes {
     | '/_app/$installationId/models'
     | '/_app/$installationId/repositories'
     | '/_app/$installationId/settings'
+    | '/_app/admin/plans'
     | '/_app/$installationId/'
     | '/_app/$installationId/reviews/$reviewId'
   fileRoutesById: FileRoutesById
@@ -329,6 +354,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInstallationIdActivityRouteImport
       parentRoute: typeof AppInstallationIdRoute
     }
+    '/_app/$installationId/billing': {
+      id: '/_app/$installationId/billing'
+      path: '/billing'
+      fullPath: '/$installationId/billing'
+      preLoaderRoute: typeof AppInstallationIdBillingRouteImport
+      parentRoute: typeof AppInstallationIdRoute
+    }
     '/_app/$installationId/cli': {
       id: '/_app/$installationId/cli'
       path: '/cli'
@@ -392,6 +424,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInstallationIdSettingsRouteImport
       parentRoute: typeof AppInstallationIdRoute
     }
+    '/_app/admin/plans': {
+      id: '/_app/admin/plans'
+      path: '/admin/plans'
+      fullPath: '/admin/plans'
+      preLoaderRoute: typeof AppAdminPlansRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/$installationId/reviews/$reviewId': {
       id: '/_app/$installationId/reviews/$reviewId'
       path: '/reviews/$reviewId'
@@ -404,6 +443,7 @@ declare module '@tanstack/react-router' {
 
 interface AppInstallationIdRouteChildren {
   AppInstallationIdActivityRoute: typeof AppInstallationIdActivityRoute
+  AppInstallationIdBillingRoute: typeof AppInstallationIdBillingRoute
   AppInstallationIdCliRoute: typeof AppInstallationIdCliRoute
   AppInstallationIdCodeGraphRoute: typeof AppInstallationIdCodeGraphRoute
   AppInstallationIdGuidelinesRoute: typeof AppInstallationIdGuidelinesRoute
@@ -419,6 +459,7 @@ interface AppInstallationIdRouteChildren {
 
 const AppInstallationIdRouteChildren: AppInstallationIdRouteChildren = {
   AppInstallationIdActivityRoute: AppInstallationIdActivityRoute,
+  AppInstallationIdBillingRoute: AppInstallationIdBillingRoute,
   AppInstallationIdCliRoute: AppInstallationIdCliRoute,
   AppInstallationIdCodeGraphRoute: AppInstallationIdCodeGraphRoute,
   AppInstallationIdGuidelinesRoute: AppInstallationIdGuidelinesRoute,
@@ -438,11 +479,13 @@ const AppInstallationIdRouteWithChildren =
 interface AppRouteChildren {
   AppInstallationIdRoute: typeof AppInstallationIdRouteWithChildren
   AppIndexRoute: typeof AppIndexRoute
+  AppAdminPlansRoute: typeof AppAdminPlansRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppInstallationIdRoute: AppInstallationIdRouteWithChildren,
   AppIndexRoute: AppIndexRoute,
+  AppAdminPlansRoute: AppAdminPlansRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

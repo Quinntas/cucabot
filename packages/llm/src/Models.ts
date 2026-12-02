@@ -1,4 +1,5 @@
 import type { AuthError, VaultError } from "@cucabot/auth";
+import { Entitlements } from "@cucabot/billing";
 import {
   type CredentialError,
   Credentials,
@@ -44,6 +45,7 @@ export class Models extends Context.Service<
     Models,
     Effect.gen(function* () {
       const credentials = yield* Credentials;
+      const entitlements = yield* Entitlements;
       const http = yield* HttpClient.HttpClient;
 
       const forInstallation = Effect.fn("Models.forInstallation")(function* (
@@ -54,10 +56,12 @@ export class Models extends Context.Service<
       ) {
         const overrideSpec = Option.fromNullishOr(override);
         const provider = Option.flatMap(overrideSpec, (spec) => parseModelSpec(spec).provider);
+        const allowFallback = yield* entitlements.hasFeature(installationId, "hostedFallbackModel");
         const credential = yield* credentials.resolve(
           installationId,
           Option.getOrUndefined(provider),
           repoId,
+          { allowFallback },
         );
         const model = chooseModel(credential, tier, overrideSpec);
         const languageModel = yield* makeLanguageModel(credential, model).pipe(

@@ -1,0 +1,270 @@
+import { describe, expect, test } from "bun:test";
+import { Option } from "effect";
+import {
+  clampInsightsDays,
+  clampMaxFiles,
+  currentQuotaWindow,
+  externalCustomerIdFor,
+  type InstallationBillingRow,
+  matchProductToPlan,
+  parseExternalCustomerId,
+  parsePolarMetadata,
+  PLAN_DEFINITIONS,
+  requiredPlanForFeature,
+  resolveEffectivePlan,
+} from "../src/catalog.ts";
+import {
+  OverRepoLimitError,
+  PlanFeatureError,
+  PlanLimitError,
+  toPlanErrorPayload,
+} from "../src/errors.ts";
+
+const makeRow = (overrides: Partial<InstallationBillingRow> = {}): InstallationBillingRow => ({
+  installationId: 42,
+  plan: "free",
+  billingInterval: null,
+  status: "free",
+  polarCustomerId: null,
+  polarSubscriptionId: null,
+  polarProductId: null,
+  currentPeriodStart: null,
+  currentPeriodEnd: null,
+  cancelAtPeriodEnd: false,
+  polarMetadataFeatures: {},
+  polarMetadataLimits: {},
+  planOverride: null,
+  customFeatures: {},
+  customLimits: {},
+  overrideNote: null,
+  overrideExpiresAt: null,
+  overrideUpdatedBy: null,
+  lastPolarEventAt: null,
+  createdAt: new Date("2026-01-01T00:00:00Z"),
+  updatedAt: new Date("2026-01-01T00:00:00Z"),
+  ...overrides,
+});
+
+describe("billing catalog & entitlement resolution", () => {
+  const now = new Date("2026-06-15T12:00:00Z");
+
+  test("self-hosted bypass enables every feature and unlimited limits", () => {
+    const resolved = resolveEffectivePlan(null, now, false);
+    expect(resolved.billingMode).toBe("self_hosted");
+    expect(resolved.effectivePlan).toBe("business");
+    expect(resolved.features.ciFixer).toBe(true);
+    expect(resolved.features.jiraIntegration).toBe(true);
+    expect(resolved.limits.maxEnabledRepos).toBeNull();
+    expect(resolved.limits.reviewsPerMonth).toBeNull();
+  });
+
+  test("null row defaults to Free tier when enforced", () => {
+    const resolved = resolveEffectivePlan(null, now, true);
+    expect(resolved.billingMode).toBe("enforced");
+    expect(resolved.effectivePlan).toBe("free");
+    expect(resolved.features.reviewFixer).toBe(false);
+    expect(resolved.features.ciFixer).toBe(false);
+    expect(resolved.limits.maxEnabledRepos).toBe(PLAN_DEFINITIONS.free.limits.maxEnabledRepos);
+    expect(resolved.limits.reviewsPerMonth).toBe(PLAN_DEFINITIONS.free.limits.reviewsPerMonth);
+  });
+
+  test("past_due keeps paid tier active while canceled/revoked/unpaid drops to Free", () => {
+    const pastDue = resolveEffectivePlan(
+      makeRow({ plan: "pro", status: "past_due", billingInterval: "month" }),
+      now,
+      true,
+    );
+    expect(pastDue.basePlan).toBe("pro");
+    expect(pastDue.effectivePlan).toBe("pro");
+    expect(pastDue.features.ciFixer).toBe(true);
+
+    for (const status of ["canceled", "revoked", "unpaid"] as const) {
+      const inactive = resolveEffectivePlan(makeRow({ plan: "pro", status }), now, true);
+      expect(inactive.basePlan).toBe("free");
+      expect(inactive.effectivePlan).toBe("free");
+      expect(inactive.features.ciFixer).toBe(false);
+    }
+  });
+
+  test("precedence: tier defaults < polar metadata < operator overrides", () => {
+    const resolved = resolveEffectivePlan(
+      makeRow({
+        plan: "plus",
+        status: "active",
+        polarMetadataFeatures: { ciFixer: true, jiraIntegration: true },
+        polarMetadataLimits: { maxEnabledRepos: 25, reviewsPerMonth: 500 },
+        planOverride: "business",
+        customFeatures: { jiraIntegration: false },
+        customLimits: { maxEnabledRepos: 100, reviewsPerMonth: null },
+        overrideNote: "Custom annual deal",
+        overrideUpdatedBy: "ops@cucabot.com",
+      }),
+      now,
+      true,
+    );
+
+    expect(resolved.basePlan).toBe("plus");
+    expect(resolved.effectivePlan).toBe("business");
+    expect(resolved.features.ciFixer).toBe(true);
+    expect(resolved.features.jiraIntegration).toBe(false);
+    expect(resolved.limits.maxEnabledRepos).toBe(100);
+    expect(resolved.limits.reviewsPerMonth).toBeNull();
+    expect(resolved.override?.note).toBe("Custom annual deal");
+  });
+
+  test("expired operator overrides stop taking effect", () => {
+    const resolved = resolveEffectivePlan(
+      makeRow({
+        plan: "free",
+        status: "free",
+        planOverride: "pro",
+        customLimits: { maxEnabledRepos: 99 },
+        overrideExpiresAt: new Date("2026-06-01T00:00:00Z"),
+      }),
+      now,
+      true,
+    );
+    expect(resolved.effectivePlan).toBe("free");
+    expect(resolved.limits.maxEnabledRepos).toBe(PLAN_DEFINITIONS.free.limits.maxEnabledRepos);
+  });
+
+  test("requiredPlanForFeature returns lowest tier enabling each feature", () => {
+    expect(requiredPlanForFeature("reviewFixer")).toBe("plus");
+    expect(requiredPlanForFeature("hostedFallbackModel")).toBe("plus");
+    expect(requiredPlanForFeature("ciFixer")).toBe("pro");
+    expect(requiredPlanForFeature("jiraIntegration")).toBe("pro");
+  });
+});
+
+describe("quota windows, clamping & polar metadata", () => {
+  test("currentQuotaWindow uses Polar billing period for active subscriptions and UTC month for Free", () => {
+    const now = new Date("2026-06-15T12:00:00Z");
+    const freeWindow = currentQuotaWindow(null, now);
+    expect(freeWindow.start.toISOString()).toBe("2026-06-01T00:00:00.000Z");
+    expect(freeWindow.end.toISOString()).toBe("2026-07-01T00:00:00.000Z");
+
+    const paidStart = new Date("2026-06-10T08:30:00Z");
+    const paidEnd = new Date("2026-07-10T08:30:00Z");
+    const paidWindow = currentQuotaWindow(
+      makeRow({
+        plan: "plus",
+        status: "active",
+        currentPeriodStart: paidStart,
+        currentPeriodEnd: paidEnd,
+      }),
+      now,
+    );
+    expect(paidWindow.start.toISOString()).toBe(paidStart.toISOString());
+    expect(paidWindow.end.toISOString()).toBe(paidEnd.toISOString());
+  });
+
+  test("clampMaxFiles treats 0 as unbounded and caps to plan ceiling", () => {
+    expect(clampMaxFiles(0, 50)).toBe(50);
+    expect(clampMaxFiles(150, 50)).toBe(50);
+    expect(clampMaxFiles(25, 50)).toBe(25);
+    expect(clampMaxFiles(0, null)).toBe(0);
+    expect(clampMaxFiles(500, null)).toBe(500);
+  });
+
+  test("clampInsightsDays caps requested days to plan window", () => {
+    expect(clampInsightsDays(30, 7)).toBe(7);
+    expect(clampInsightsDays(7, 30)).toBe(7);
+    expect(clampInsightsDays(365, null)).toBe(365);
+  });
+
+  test("parsePolarMetadata parses installationId, plan, features, and limits including unlimited", () => {
+    const parsed = parsePolarMetadata({
+      installationId: "12345",
+      plan: "business",
+      feature_ciFixer: "true",
+      slackDigest: false,
+      limit_maxEnabledRepos: "200",
+      reviewsPerMonth: "unlimited",
+      agentRunsPerMonth: -1,
+      ignoredKey: "abc",
+    });
+    expect(parsed.installationId).toBe(12345);
+    expect(parsed.plan).toBe("business");
+    expect(parsed.features).toEqual({ ciFixer: true, slackDigest: false });
+    expect(parsed.limits).toEqual({
+      maxEnabledRepos: 200,
+      reviewsPerMonth: null,
+      agentRunsPerMonth: null,
+    });
+  });
+
+  test("externalCustomerId round-trips cleanly", () => {
+    const ext = externalCustomerIdFor(987654);
+    expect(ext).toBe("inst_987654");
+    expect(parseExternalCustomerId(ext)).toBe(987654);
+    expect(parseExternalCustomerId("user_123")).toBeNull();
+  });
+
+  test("matchProductToPlan maps configured Polar product IDs", () => {
+    const products = {
+      plusMonthly: Option.some("prod_plus_m"),
+      plusYearly: Option.some("prod_plus_y"),
+      proMonthly: Option.some("prod_pro_m"),
+      proYearly: Option.none(),
+      businessMonthly: Option.some("prod_biz_m"),
+      businessYearly: Option.none(),
+    };
+    expect(matchProductToPlan(products, "prod_plus_m")).toEqual({
+      tier: "plus",
+      interval: "month",
+    });
+    expect(matchProductToPlan(products, "prod_biz_m")).toEqual({
+      tier: "business",
+      interval: "month",
+    });
+    expect(matchProductToPlan(products, "unknown")).toBeNull();
+  });
+
+  test("toPlanErrorPayload formats structured 402 responses", () => {
+    const featurePayload = toPlanErrorPayload(
+      new PlanFeatureError({
+        installationId: 7,
+        feature: "ciFixer",
+        currentPlan: "plus",
+        requiredPlan: "pro",
+        message: "CI Fixer requires Pro",
+      }),
+      "https://cucabot.com/",
+    );
+    expect(featurePayload).toEqual({
+      error: "CI Fixer requires Pro",
+      code: "PLAN_FEATURE_LOCKED",
+      currentPlan: "plus",
+      requiredPlan: "pro",
+      feature: "ciFixer",
+      billingUrl: "https://cucabot.com/7/billing",
+    });
+
+    const limitPayload = toPlanErrorPayload(
+      new PlanLimitError({
+        installationId: 7,
+        limit: "reviewsPerMonth",
+        current: 30,
+        allowed: 30,
+        currentPlan: "free",
+        message: "Limit reached",
+      }),
+      "https://cucabot.com",
+    );
+    expect(limitPayload.code).toBe("PLAN_LIMIT_EXCEEDED");
+    expect(limitPayload.allowed).toBe(30);
+
+    const overPayload = toPlanErrorPayload(
+      new OverRepoLimitError({
+        installationId: 7,
+        enabledRepos: 5,
+        maxEnabledRepos: 2,
+        currentPlan: "free",
+        message: "Over repo limit",
+      }),
+      "https://cucabot.com",
+    );
+    expect(overPayload.code).toBe("OVER_REPO_LIMIT");
+    expect(overPayload.current).toBe(5);
+  });
+});

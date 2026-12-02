@@ -23,6 +23,7 @@ import {
   Clock3,
   GitMerge,
   GitPullRequestArrow,
+  Lock,
   ScanSearch,
   Timer,
   TrendingUp,
@@ -50,31 +51,44 @@ export const Route = createFileRoute("/_app/$installationId/")({
 
 function PeriodFilter({
   days,
+  maxDays,
   repo,
 }: {
   readonly days: number;
+  readonly maxDays: number | null;
   readonly repo: number | undefined;
 }) {
   const navigate = useNavigate({ from: Route.fullPath });
+  const activeValue = maxDays !== null && days > maxDays ? String(maxDays) : String(days);
   return (
     <ToggleGroup
       type="single"
       variant="outline"
       size="sm"
-      value={String(days)}
+      value={activeValue}
       onValueChange={(value) => {
         const range = DAY_RANGES.find((candidate) => String(candidate) === value);
-        if (range !== undefined) {
+        if (range !== undefined && (maxDays === null || range <= maxDays)) {
           void navigate({ search: repo === undefined ? { days: range } : { days: range, repo } });
         }
       }}
       aria-label="Period"
     >
-      {DAY_RANGES.map((range) => (
-        <ToggleGroupItem key={range} value={String(range)} className="px-3 font-mono text-xs">
-          {range}d
-        </ToggleGroupItem>
-      ))}
+      {DAY_RANGES.map((range) => {
+        const locked = maxDays !== null && range > maxDays;
+        return (
+          <ToggleGroupItem
+            key={range}
+            value={String(range)}
+            disabled={locked}
+            title={locked ? `Requires a plan with ${range}+ days insights history` : undefined}
+            className="gap-1 px-3 font-mono text-xs"
+          >
+            {locked ? <Lock className="size-3" /> : null}
+            {range}d
+          </ToggleGroupItem>
+        );
+      })}
     </ToggleGroup>
   );
 }
@@ -108,8 +122,10 @@ function OverviewPage() {
   const { queries } = Route.useRouteContext();
   const { data } = useSuspenseQuery(queries.insights(installationId, days, repo));
   const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
+  const { data: billing } = useSuspenseQuery(queries.billing(installationId));
   const activeRepo = repositories.find((candidate) => candidate.id === repo);
   const { cycleTime, findings, pulls } = data;
+  const effectiveDays = data.sinceDays;
 
   return (
     <Page>
@@ -117,10 +133,16 @@ function OverviewPage() {
         title="Overview"
         description={
           activeRepo === undefined
-            ? `Review activity across all repositories in the last ${days} days.`
-            : `Review activity for ${activeRepo.owner}/${activeRepo.name} in the last ${days} days.`
+            ? `Review activity across all repositories in the last ${effectiveDays} days.`
+            : `Review activity for ${activeRepo.owner}/${activeRepo.name} in the last ${effectiveDays} days.`
         }
-        actions={<PeriodFilter days={days} repo={repo} />}
+        actions={
+          <PeriodFilter
+            days={effectiveDays}
+            maxDays={billing.limits.insightsHistoryDays}
+            repo={repo}
+          />
+        }
       />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <KpiCard

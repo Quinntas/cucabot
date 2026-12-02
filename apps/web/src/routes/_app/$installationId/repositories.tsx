@@ -40,9 +40,14 @@ function EnableSwitch({
     mutationFn: (enabled: boolean) =>
       api.setRepositoryEnabled(repository.installationId, repository.id, enabled),
     onSuccess: async (_result, enabled) => {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.repositories(repository.installationId),
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.repositories(repository.installationId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.billing(repository.installationId),
+        }),
+      ]);
       toast.success(
         enabled
           ? `Enabled cucabot on ${repository.name}`
@@ -185,6 +190,7 @@ function RepositoriesPage() {
   const queryClient = useQueryClient();
   const router = useRouter();
   const { data } = useSuspenseQuery(queries.repositories(installationId));
+  const { data: billing } = useSuspenseQuery(queries.billing(installationId));
   const [filter, setFilter] = useState<FilterTab>("all");
   const columns = useMemo(() => repositoryColumns(isAdmin), [isAdmin]);
 
@@ -229,6 +235,20 @@ function RepositoriesPage() {
         description="cucabot is opt-in per repository. Turn on the repositories you want reviewed, indexed, and automated."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {billing.billingMode === "enforced" && billing.limits.maxEnabledRepos !== null ? (
+              <Badge
+                variant={
+                  enabledCount > billing.limits.maxEnabledRepos
+                    ? "destructive"
+                    : enabledCount >= billing.limits.maxEnabledRepos
+                      ? "secondary"
+                      : "outline"
+                }
+                className="font-mono text-xs"
+              >
+                {enabledCount} / {billing.limits.maxEnabledRepos} enabled
+              </Badge>
+            ) : null}
             <Button variant="outline" size="sm" asChild>
               <a href={installUrl} target="_blank" rel="noreferrer">
                 <ExternalLink />

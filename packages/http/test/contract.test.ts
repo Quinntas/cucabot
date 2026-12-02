@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { OverviewView, RunView } from "@cucabot/contract";
+import { OverviewView, PlanErrorPayload, RunView } from "@cucabot/contract";
 import { overview } from "@cucabot/insights";
 import { Schema } from "effect";
-import { allowWithinWindow, statusFor } from "../src/index.ts";
+import { allowWithinWindow, newlyEnabledGatedFeatures, statusFor } from "../src/index.ts";
 
 /** Simulates the wire: what the server serializes is what the dashboard decodes. */
 const overTheWire = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
@@ -48,7 +48,39 @@ describe("http helpers", () => {
   test("statusFor maps tagged errors", () => {
     expect(statusFor({ _tag: "ForbiddenError" })).toBe(403);
     expect(statusFor({ _tag: "UnauthorizedError" })).toBe(401);
+    expect(statusFor({ _tag: "BillingWebhookError" })).toBe(401);
+    expect(statusFor({ _tag: "PlanFeatureError" })).toBe(402);
+    expect(statusFor({ _tag: "PlanLimitError" })).toBe(402);
+    expect(statusFor({ _tag: "OverRepoLimitError" })).toBe(402);
+    expect(statusFor({ _tag: "BillingError" })).toBe(400);
     expect(statusFor(new Error("x"))).toBe(500);
+  });
+
+  test("PlanErrorPayload decodes structured 402 responses", () => {
+    const payload = {
+      error: "CI Fixer requires Pro",
+      code: "PLAN_FEATURE_LOCKED",
+      currentPlan: "free",
+      requiredPlan: "pro",
+      feature: "ciFixer",
+      billingUrl: "/42/billing",
+    };
+    expect(Schema.decodeUnknownOption(PlanErrorPayload)(overTheWire(payload))._tag).toBe("Some");
+  });
+
+  test("newlyEnabledGatedFeatures ignores unchanged default reviewFixer but catches newly enabled gated toggles", () => {
+    expect(
+      newlyEnabledGatedFeatures(
+        {},
+        { defaults: { reviews: { sensitivity: "high" }, agents: { reviewFixer: true } } },
+      ),
+    ).toEqual([]);
+    expect(
+      newlyEnabledGatedFeatures(
+        { defaults: { agents: { reviewFixer: false } } },
+        { defaults: { agents: { reviewFixer: true, ciFixer: true } } },
+      ),
+    ).toEqual(["reviewFixer", "ciFixer"]);
   });
 
   test("re-map limiter allows 3 calls per window", () => {

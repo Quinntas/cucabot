@@ -1,3 +1,9 @@
+import {
+  OverRepoLimitError,
+  PlanFeatureError,
+  PlanLimitError,
+  toPlanErrorPayload,
+} from "@cucabot/billing";
 import { Cause, Effect, Predicate, Schema } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -11,9 +17,14 @@ export class UnauthorizedError extends Schema.TaggedError<UnauthorizedError>()(
 const STATUS_BY_TAG: Readonly<Record<string, number>> = {
   UnauthorizedError: 401,
   WebhookError: 401,
+  BillingWebhookError: 401,
+  PlanFeatureError: 402,
+  PlanLimitError: 402,
+  OverRepoLimitError: 402,
   ForbiddenError: 403,
   NotFoundError: 404,
   InvalidInputError: 400,
+  BillingError: 400,
   CredentialError: 400,
   InvalidRepoConfigError: 400,
   HttpServerError: 400,
@@ -36,6 +47,15 @@ export const statusFor = (error: unknown): number => {
 };
 
 export const errorResponse = (error: unknown) => {
+  if (
+    error instanceof PlanFeatureError ||
+    error instanceof PlanLimitError ||
+    error instanceof OverRepoLimitError
+  ) {
+    return Effect.succeed(
+      HttpServerResponse.jsonUnsafe(toPlanErrorPayload(error, ""), { status: 402 }),
+    );
+  }
   const status = statusFor(error);
   const message = status === 500 ? "Internal server error" : messageOf(error);
   return (status === 500 ? Effect.logError("Request failed", error) : Effect.void).pipe(

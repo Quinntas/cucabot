@@ -28,6 +28,8 @@ import { runBrowserLogin } from "./login.ts";
 
 const print = (text: string) => process.stdout.write(`${text}\n`);
 const printJson = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+const formatCap = (used: number, max: number | null) =>
+  max === null ? `${used}/∞` : `${used}/${max}`;
 
 const requireAuth = (serverOverride?: string): ActiveAuth => {
   const auth = resolveAuth(serverOverride);
@@ -228,6 +230,11 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
       const resolved = Option.isSome(detected)
         ? await api.cliResolveRepo(detected.value).catch(() => undefined)
         : undefined;
+      const activeInstallationId = resolved?.installationId ?? installations[0]?.id;
+      const billing =
+        activeInstallationId !== undefined
+          ? await api.billing(activeInstallationId).catch(() => undefined)
+          : undefined;
       if (json) {
         printJson({
           authenticated: true,
@@ -236,6 +243,15 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
           user: { name: me.name, email: me.email },
           installations,
           repository: resolved ?? null,
+          billing: billing
+            ? {
+                billingMode: billing.billingMode,
+                plan: billing.effectivePlan,
+                status: billing.status,
+                usage: billing.usage,
+                limits: billing.limits,
+              }
+            : null,
         });
       } else {
         print(`Server: ${auth.value.serverUrl} (${auth.value.source})`);
@@ -248,6 +264,13 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
             `Repo:   ${resolved.owner}/${resolved.name} (${resolved.enabled ? "enabled" : "disabled"}${resolved.indexedSha ? `, indexed ${resolved.indexedSha.slice(0, 7)}` : ""})`,
           );
         }
+        if (billing !== undefined) {
+          const planSummary =
+            billing.billingMode === "self_hosted"
+              ? "self-hosted (unlimited)"
+              : `${billing.effectivePlan} (${billing.status}) · reviews ${formatCap(billing.usage.reviewsUsed, billing.limits.reviewsPerMonth)} · agents ${formatCap(billing.usage.agentRunsUsed, billing.limits.agentRunsPerMonth)} · repos ${formatCap(billing.usage.enabledRepos, billing.limits.maxEnabledRepos)}`;
+          print(`Plan:   ${planSummary}`);
+        }
       }
       return 0;
     }
@@ -258,10 +281,20 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
       }
       const auth = requireAuth(serverOverride);
       const api = createApi(auth.serverUrl, undefined, auth.token);
+      const scope = await resolveScope(
+        api,
+        stringFlag(parsed, "repo"),
+        stringFlag(parsed, "installation"),
+      );
       const label = stringFlag(parsed, "label") ?? "CI";
       const ttlRaw = stringFlag(parsed, "ttl");
       const ttlDays = ttlRaw === undefined ? 180 : Number(ttlRaw);
-      const created = await api.createCliToken({ label, ttlDays });
+      const created = await api.createCliToken({
+        label,
+        ttlDays,
+        kind: "ci",
+        installationId: scope.installationId,
+      });
       if (json) {
         printJson({ ...created, serverUrl: auth.serverUrl });
       } else {

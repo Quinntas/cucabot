@@ -99,12 +99,13 @@ export class Credentials extends Context.Service<
     setDefault(installationId: number, id: string): Effect.Effect<void, DbError>;
     /**
      * Resolves the credential to use: repo-scoped credentials first (when `repoId` is given),
-     * then org-wide credentials, then the env fallback.
+     * then org-wide credentials, then the env fallback (when `allowFallback` is true).
      */
     resolve(
       installationId: number,
       provider?: ProviderId,
       repoId?: number,
+      options?: { readonly allowFallback?: boolean },
     ): Effect.Effect<ResolvedCredential, CredentialFailure>;
   }
 >()("@cucabot/credentials/Credentials") {
@@ -332,6 +333,7 @@ export class Credentials extends Context.Service<
         installationId: number,
         provider?: ProviderId,
         repoId?: number,
+        options?: { readonly allowFallback?: boolean },
       ) {
         const rows = yield* db
           .select()
@@ -362,6 +364,12 @@ export class Credentials extends Context.Service<
         const chosenProvider =
           chosen === undefined ? Option.none() : decodeProvider(chosen.provider);
         if (chosen === undefined || Option.isNone(chosenProvider)) {
+          if (options?.allowFallback === false) {
+            return yield* new CredentialError({
+              message:
+                "No BYOK model credential configured. Add a model credential in Models or upgrade to Plus to use the hosted fallback model.",
+            });
+          }
           return yield* fallback();
         }
         return yield* toResolved(chosen, chosenProvider.value);

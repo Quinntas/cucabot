@@ -5,9 +5,16 @@ import {
   fixCi,
   generateReleaseNotes,
 } from "@cucabot/agents";
+import {
+  billingUrlFor,
+  Entitlements,
+  type PlanGateError,
+  toPlanErrorPayload,
+} from "@cucabot/billing";
 import { CodeGraph } from "@cucabot/code-graph";
 import { AppConfig, botLogin, type RepoConfig, resolveRepoConfig } from "@cucabot/config";
-import type { AgentRunKind, AgentRunStatus } from "@cucabot/db";
+import { BRAND } from "@cucabot/contract";
+import type { AgentRunKind, AgentRunStatus, DbError } from "@cucabot/db";
 import {
   Checkout,
   GitHubApp,
@@ -44,6 +51,18 @@ interface RunReport {
 const truncateDiff = (text: string) =>
   text.length > 120_000 ? `${text.slice(0, 120_000)}\n…` : text;
 
+const checkGate = (
+  effect: Effect.Effect<void, PlanGateError | DbError>,
+): Effect.Effect<Option.Option<PlanGateError>, DbError> =>
+  effect.pipe(
+    Effect.as(Option.none<PlanGateError>()),
+    Effect.catchTags({
+      PlanFeatureError: (error) => Effect.succeed(Option.some<PlanGateError>(error)),
+      PlanLimitError: (error) => Effect.succeed(Option.some<PlanGateError>(error)),
+      OverRepoLimitError: (error) => Effect.succeed(Option.some<PlanGateError>(error)),
+    }),
+  );
+
 /** Pure: whether a review trigger should run under the repository settings. */
 export const shouldAutoReview = (trigger: string, config: RepoConfig): boolean => {
   const { auto, onPush, afterWorkflow } = config.reviews;
@@ -69,6 +88,7 @@ export const makeJobHandlers = Effect.gen(function* () {
   const github = yield* GitHubApp;
   const checkout = yield* Checkout;
   const tenancy = yield* Tenancy;
+  const entitlements = yield* Entitlements;
   const models = yield* Models;
   const reviewer = yield* Reviewer;
   const store = yield* ReviewStore;
@@ -223,6 +243,17 @@ export const makeJobHandlers = Effect.gen(function* () {
       }),
     );
 
+  const formatPlanNotice = (error: PlanGateError): string => {
+    const url = billingUrlFor(appConfig.publicUrl, error.installationId);
+    return `${error.message}\n\n[Manage plan & billing](${url})`;
+  };
+
+  const planSkipReport = (error: PlanGateError): RunReport => ({
+    status: "skipped",
+    summary: error.message,
+    details: { planGate: toPlanErrorPayload(error, appConfig.publicUrl) },
+  });
+
   const ReviewPullRequest = (job: JobOf<"ReviewPullRequest">) =>
     Effect.gen(function* () {
       const context = yield* repoContext(job);
@@ -230,26 +261,70 @@ export const makeJobHandlers = Effect.gen(function* () {
         return;
       }
       const pull = yield* context.client.getPull(context.coordinates, job.number);
-      const config = yield* context.config(pull.base.ref);
-      if (!shouldAutoReview(job.trigger, config)) {
+      const rawConfig = yield* context.config(pull.base.ref);
+      if (!shouldAutoReview(job.trigger, rawConfig)) {
         return;
       }
+      const gate = yield* checkGate(
+        entitlements
+          .requireWithinRepoLimit(job.installationId)
+          .pipe(Effect.andThen(entitlements.checkQuota(job.installationId, "reviews"))),
+      );
+      if (Option.isSome(gate)) {
+        const notice = formatPlanNotice(gate.value);
+        yield* store.recordRun({
+          installationId: job.installationId,
+          repoId: job.repoId,
+          prNumber: job.number,
+          kind: "review",
+          status: "skipped",
+          summary: gate.value.message,
+          details: { planGate: toPlanErrorPayload(gate.value, appConfig.publicUrl) },
+          durationMillis: 0,
+        });
+        if (job.trigger === "command") {
+          yield* context.client
+            .createIssueComment(context.coordinates, job.number, notice)
+            .pipe(Effect.ignore);
+        } else {
+          yield* context.client
+            .createCheckRun(context.coordinates, {
+              name: BRAND.displayName,
+              headSha: pull.head.sha,
+              status: "completed",
+              conclusion: "neutral",
+              title: "Review skipped (plan limit)",
+              summary: notice,
+            })
+            .pipe(Effect.ignore);
+        }
+        return;
+      }
+      const config = yield* entitlements.clampReviewConfig(job.installationId, rawConfig);
       const llm = yield* llmFor(job.installationId, "review", config, job.repoId);
-      const jira = config.integrations.jiraValidation
-        ? yield* integrations.jiraCheck(job.installationId, pull.title, pull.head.ref, job.repoId)
-        : { key: Option.none<string>(), section: Option.none<string>() };
-      const clickup = config.integrations.clickupValidation
-        ? yield* integrations.clickupCheck(
-            job.installationId,
-            pull.title,
-            pull.head.ref,
-            pull.body ?? "",
-            job.repoId,
-          )
-        : Option.none<string>();
-      const notion = config.integrations.notionSync
-        ? yield* integrations.notionCheck(job.installationId, pull.body ?? "", job.repoId)
-        : Option.none<string>();
+      const [allowJira, allowClickup, allowNotion] = yield* Effect.all([
+        entitlements.hasFeature(job.installationId, "jiraIntegration"),
+        entitlements.hasFeature(job.installationId, "clickupIntegration"),
+        entitlements.hasFeature(job.installationId, "notionIntegration"),
+      ]);
+      const jira =
+        config.integrations.jiraValidation && allowJira
+          ? yield* integrations.jiraCheck(job.installationId, pull.title, pull.head.ref, job.repoId)
+          : { key: Option.none<string>(), section: Option.none<string>() };
+      const clickup =
+        config.integrations.clickupValidation && allowClickup
+          ? yield* integrations.clickupCheck(
+              job.installationId,
+              pull.title,
+              pull.head.ref,
+              pull.body ?? "",
+              job.repoId,
+            )
+          : Option.none<string>();
+      const notion =
+        config.integrations.notionSync && allowNotion
+          ? yield* integrations.notionCheck(job.installationId, pull.body ?? "", job.repoId)
+          : Option.none<string>();
       const outcome = yield* reviewer.review({
         installationId: job.installationId,
         repoId: job.repoId,
@@ -288,6 +363,15 @@ export const makeJobHandlers = Effect.gen(function* () {
         "summary",
         job,
         Effect.gen(function* () {
+          const gate = yield* checkGate(entitlements.checkQuota(job.installationId, "agentRuns"));
+          if (Option.isSome(gate)) {
+            if (job.manual) {
+              yield* context.client
+                .createIssueComment(context.coordinates, job.number, formatPlanNotice(gate.value))
+                .pipe(Effect.ignore);
+            }
+            return planSkipReport(gate.value);
+          }
           const llm = yield* llmFor(job.installationId, "fast", config, job.repoId);
           const files = yield* reviewer.changedFiles(
             context.client,
@@ -330,7 +414,10 @@ export const makeJobHandlers = Effect.gen(function* () {
             : yield* context.client.createIssueComment(context.coordinates, job.number, body);
           yield* store.upsertPull(job.installationId, job.repoId, pull);
           yield* store.setSummaryComment(key, comment.id);
-          if (config.integrations.notionSync) {
+          if (
+            config.integrations.notionSync &&
+            (yield* entitlements.hasFeature(job.installationId, "notionIntegration"))
+          ) {
             yield* integrations.syncNotionSummary(
               job.installationId,
               {
@@ -358,6 +445,13 @@ export const makeJobHandlers = Effect.gen(function* () {
         if (!context.enabled || !config.reviews.replyToThreads) {
           return;
         }
+        const allowAutoReply = yield* entitlements.hasFeature(
+          job.installationId,
+          "threadAutoReply",
+        );
+        if (!allowAutoReply) {
+          return;
+        }
         const reviewComments = yield* context.client.listReviewComments(
           context.coordinates,
           job.number,
@@ -380,6 +474,23 @@ export const makeJobHandlers = Effect.gen(function* () {
         "answer",
         job,
         Effect.gen(function* () {
+          const gate = yield* checkGate(entitlements.checkQuota(job.installationId, "agentRuns"));
+          if (Option.isSome(gate)) {
+            if (job.followUp !== true) {
+              const notice = formatPlanNotice(gate.value);
+              yield* (
+                job.commentKind === "review"
+                  ? context.client.replyToReviewComment(
+                      context.coordinates,
+                      job.number,
+                      job.commentId,
+                      notice,
+                    )
+                  : context.client.createIssueComment(context.coordinates, job.number, notice)
+              ).pipe(Effect.ignore);
+            }
+            return planSkipReport(gate.value);
+          }
           const llm = yield* llmFor(job.installationId, "review", config, job.repoId);
           const files = yield* reviewer.changedFiles(
             context.client,
@@ -422,6 +533,22 @@ export const makeJobHandlers = Effect.gen(function* () {
         const context = yield* repoContext(job);
         const pull = yield* context.client.getPull(context.coordinates, job.number);
         const config = yield* context.config(pull.base.ref);
+        const gate = yield* checkGate(
+          entitlements
+            .requireFeature(job.installationId, "reviewFixer")
+            .pipe(Effect.andThen(entitlements.checkQuota(job.installationId, "agentRuns"))),
+        );
+        if (Option.isSome(gate)) {
+          yield* context.client
+            .replyToReviewComment(
+              context.coordinates,
+              job.number,
+              job.commentId,
+              formatPlanNotice(gate.value),
+            )
+            .pipe(Effect.ignore);
+          return planSkipReport(gate.value);
+        }
         if (!config.agents.reviewFixer) {
           yield* context.client.replyToReviewComment(
             context.coordinates,
@@ -456,6 +583,17 @@ export const makeJobHandlers = Effect.gen(function* () {
       job,
       Effect.gen(function* () {
         const context = yield* repoContext(job);
+        const gate = yield* checkGate(
+          entitlements
+            .requireFeature(job.installationId, "releaseNotes")
+            .pipe(Effect.andThen(entitlements.checkQuota(job.installationId, "agentRuns"))),
+        );
+        if (Option.isSome(gate)) {
+          yield* context.client
+            .createIssueComment(context.coordinates, job.number, formatPlanNotice(gate.value))
+            .pipe(Effect.ignore);
+          return planSkipReport(gate.value);
+        }
         const pull = yield* context.client.getPull(context.coordinates, job.number);
         const config = yield* context.config(pull.base.ref);
         const llm = yield* llmFor(job.installationId, "fast", config, job.repoId);
@@ -475,6 +613,17 @@ export const makeJobHandlers = Effect.gen(function* () {
       job,
       Effect.gen(function* () {
         const context = yield* repoContext(job);
+        const gate = yield* checkGate(
+          entitlements
+            .requireFeature(job.installationId, "complianceScan")
+            .pipe(Effect.andThen(entitlements.checkQuota(job.installationId, "agentRuns"))),
+        );
+        if (Option.isSome(gate)) {
+          yield* context.client
+            .createIssueComment(context.coordinates, job.number, formatPlanNotice(gate.value))
+            .pipe(Effect.ignore);
+          return planSkipReport(gate.value);
+        }
         const pull = yield* context.client.getPull(context.coordinates, job.number);
         const config = yield* context.config(pull.base.ref);
         const llm = yield* llmFor(job.installationId, "review", config, job.repoId);
@@ -528,6 +677,14 @@ export const makeJobHandlers = Effect.gen(function* () {
         "ci_fix",
         job,
         Effect.gen(function* () {
+          const gate = yield* checkGate(
+            entitlements
+              .requireFeature(job.installationId, "ciFixer")
+              .pipe(Effect.andThen(entitlements.checkQuota(job.installationId, "agentRuns"))),
+          );
+          if (Option.isSome(gate)) {
+            return planSkipReport(gate.value);
+          }
           const llm = yield* llmFor(job.installationId, "review", config, job.repoId);
           const files = yield* reviewer.changedFiles(
             context.client,
@@ -649,6 +806,14 @@ export const makeJobHandlers = Effect.gen(function* () {
         "dependency_bundle",
         job,
         Effect.gen(function* () {
+          const gate = yield* checkGate(
+            entitlements
+              .requireFeature(job.installationId, "dependencyBundler")
+              .pipe(Effect.andThen(entitlements.checkQuota(job.installationId, "agentRuns"))),
+          );
+          if (Option.isSome(gate)) {
+            return planSkipReport(gate.value);
+          }
           const llm = yield* llmFor(job.installationId, "fast", config, job.repoId);
           const outcome = yield* bundleDependencies({
             checkout,
@@ -672,6 +837,13 @@ export const makeJobHandlers = Effect.gen(function* () {
     Effect.gen(function* () {
       const settings = yield* tenancy.settings(job.installationId);
       if (settings.sharedRules === undefined) {
+        return;
+      }
+      const allowed = yield* entitlements.hasFeature(job.installationId, "sharedRules");
+      if (!allowed) {
+        yield* Effect.logInfo(
+          `Skipping shared rules sync for installation ${job.installationId} (plan feature locked)`,
+        );
         return;
       }
       const result = yield* guidelines.syncSharedRules({
@@ -707,6 +879,14 @@ export const makeJobHandlers = Effect.gen(function* () {
         const defaults = yield* resolveRepoConfig([settings.defaults ?? {}]);
         if (!defaults.integrations.slackDigest) {
           return { status: "skipped", summary: "slack digest disabled" } satisfies RunReport;
+        }
+        const gate = yield* checkGate(
+          entitlements
+            .requireFeature(job.installationId, "slackDigest")
+            .pipe(Effect.andThen(entitlements.checkQuota(job.installationId, "agentRuns"))),
+        );
+        if (Option.isSome(gate)) {
+          return planSkipReport(gate.value);
         }
         const data = yield* insights.overview(job.installationId, 7);
         const delivered = yield* integrations.postSlack(

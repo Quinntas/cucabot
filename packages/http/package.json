@@ -9,6 +9,7 @@
   "dependencies": {
     "@cucabot/auth": "workspace:*",
     "@cucabot/automations": "workspace:*",
+    "@cucabot/billing": "workspace:*",
     "@cucabot/code-graph": "workspace:*",
     "@cucabot/config": "workspace:*",
     "@cucabot/contract": "workspace:*",

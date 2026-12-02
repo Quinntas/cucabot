@@ -31,6 +31,7 @@ import { ArrowRight, Settings2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
+import { FeatureLockBadge } from "#components/billing-banner";
 import { useAppForm } from "#components/form";
 import { ClickUpIcon, JiraIcon, NotionIcon, SlackIcon } from "#components/integration-icons";
 import { Page, PageHeader } from "#components/page";
@@ -73,6 +74,7 @@ function IntegrationBlockCard({
   status,
   enabled,
   meta,
+  lockBadge,
   onOpen,
 }: {
   readonly icon: ReactNode;
@@ -81,6 +83,7 @@ function IntegrationBlockCard({
   readonly status: "connected" | "inherited" | "none";
   readonly enabled: boolean;
   readonly meta?: string;
+  readonly lockBadge?: ReactNode;
   readonly onOpen: () => void;
 }) {
   const isActive = enabled && status !== "none";
@@ -95,6 +98,7 @@ function IntegrationBlockCard({
             {icon}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {lockBadge}
             {isActive ? (
               <Badge variant="outline" className="border-transparent bg-success/15 text-success">
                 Enabled
@@ -798,6 +802,7 @@ function IntegrationsPage() {
   const { queries, isAdmin } = Route.useRouteContext();
   const { data: scoped } = useSuspenseQuery(queries.settings(installationId, repo));
   const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
+  const { data: billing } = useSuspenseQuery(queries.billing(installationId));
   const activeRepo = repositories.find((candidate) => candidate.id === repo);
   const [activeDialog, setActiveDialog] = useState<IntegrationId | null>(null);
 
@@ -825,6 +830,11 @@ function IntegrationsPage() {
           description="Validate issue keys in PR titles or branches (e.g. [ABC-123]) and link issue status in reviews."
           status={jiraStatus}
           enabled={config.integrations.jiraValidation}
+          lockBadge={
+            billing.features.jiraIntegration ? undefined : (
+              <FeatureLockBadge installationId={installationId} requiredTier="pro" />
+            )
+          }
           {...(scoped.effective.jira?.baseUrl === undefined
             ? {}
             : { meta: scoped.effective.jira.baseUrl })}
@@ -836,6 +846,11 @@ function IntegrationsPage() {
           description="Validate ClickUp tasks referenced in PR titles, descriptions, or branches (CU-id, #id, URL, or custom IDs)."
           status={clickupStatus}
           enabled={config.integrations.clickupValidation}
+          lockBadge={
+            billing.features.clickupIntegration ? undefined : (
+              <FeatureLockBadge installationId={installationId} requiredTier="pro" />
+            )
+          }
           {...(scoped.effective.clickup?.workspaceId === undefined
             ? {}
             : { meta: `Workspace ${scoped.effective.clickup.workspaceId}` })}
@@ -847,6 +862,11 @@ function IntegrationsPage() {
           description="Resolve linked Notion specs in PR descriptions and sync PR summaries into a Notion database."
           status={notionStatus}
           enabled={config.integrations.notionSync}
+          lockBadge={
+            billing.features.notionIntegration ? undefined : (
+              <FeatureLockBadge installationId={installationId} requiredTier="pro" />
+            )
+          }
           {...(scoped.effective.notion?.databaseId === undefined
             ? {}
             : { meta: `Database ${scoped.effective.notion.databaseId}` })}
@@ -858,6 +878,11 @@ function IntegrationsPage() {
           description="Post a weekly digest of reviews, cycle time, and agent activity every Monday at 09:00 UTC."
           status={slackStatus}
           enabled={config.integrations.slackDigest}
+          lockBadge={
+            billing.features.slackDigest ? undefined : (
+              <FeatureLockBadge installationId={installationId} requiredTier="plus" />
+            )
+          }
           {...(slackStatus === "none" ? {} : { meta: "Mondays · 09:00 UTC" })}
           onOpen={() => setActiveDialog("slack")}
         />

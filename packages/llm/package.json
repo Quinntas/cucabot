@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@cucabot/auth": "workspace:*",
+    "@cucabot/billing": "workspace:*",
     "@cucabot/credentials": "workspace:*",
     "@cucabot/db": "workspace:*",
     "@effect/ai-anthropic": "catalog:",

@@ -1,9 +1,11 @@
 import {
   AccountCredentialInput,
   AddMemberInput,
+  AdminInstallationBillingView,
   ApiError as ApiErrorBody,
   type AgentRunKind,
   ApiKeyCredentialInput,
+  CheckoutUrlResponse,
   CliAskInput,
   CliAskResponse,
   CliComplianceInput,
@@ -23,12 +25,14 @@ import {
   CopyBulkInput,
   CopyCountResult,
   CopyTargetInput,
+  CreateCheckoutInput,
   Created,
   CreatedCliTokenView,
   CreateCliTokenInput,
   CreateGuidelineInput,
   CredentialView,
   GuidelineView,
+  InstallationBillingView,
   InstallationSettings,
   InstallationSummary,
   Me,
@@ -36,12 +40,15 @@ import {
   MemoryPatch,
   MemoryView,
   OverviewView,
+  PlanErrorPayload,
+  ReconcileCheckoutInput,
   ReindexResult,
   RepositoryView,
   ReviewDetailView,
   RunView,
   ScopedSettingsView,
   type SecretName,
+  SetPlanOverrideInput,
   SetRepositoryEnabledInput,
   SharedRuleModeInput,
   SharedRuleView,
@@ -54,16 +61,23 @@ import { Option, Schema } from "effect";
 /** A failed API call with the HTTP status and the server's message. */
 export class ApiError extends Error {
   readonly status: number;
+  readonly planError: PlanErrorPayload | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, planError?: PlanErrorPayload) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.planError = planError;
   }
 }
 
 export const isUnauthorized = (error: unknown): boolean =>
   error instanceof ApiError && error.status === 401;
+
+export const isPlanError = (
+  error: unknown,
+): error is ApiError & { readonly planError: PlanErrorPayload } =>
+  error instanceof ApiError && error.status === 402 && error.planError !== undefined;
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -74,6 +88,7 @@ interface RequestOptions {
 }
 
 const decodeError = Schema.decodeUnknownOption(ApiErrorBody);
+const decodePlanError = Schema.decodeUnknownOption(PlanErrorPayload);
 const Acknowledged = Schema.Record(Schema.String, Schema.Unknown);
 
 const queryString = (query: RequestOptions["query"]): string => {
@@ -119,11 +134,14 @@ export const createApi = (
     });
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
-      const message = Option.match(decodeError(payload), {
-        onNone: () => `Request failed (${response.status})`,
-        onSome: (body) => body.error,
-      });
-      throw new ApiError(response.status, message);
+      const planError = Option.getOrUndefined(decodePlanError(payload));
+      const message =
+        planError?.error ??
+        Option.match(decodeError(payload), {
+          onNone: () => `Request failed (${response.status})`,
+          onSome: (body) => body.error,
+        });
+      throw new ApiError(response.status, message, planError);
     }
     return Schema.decodeUnknownPromise(schema)(payload);
   };
@@ -318,6 +336,34 @@ export const createApi = (
       request(CliPrActionResponse, "/api/cli/pr", {
         method: "POST",
         body: encode(CliPrActionInput, input),
+      }),
+
+    billing: (id: number) => request(InstallationBillingView, `${installation(id)}/billing`),
+    createCheckout: (id: number, input: CreateCheckoutInput) =>
+      request(CheckoutUrlResponse, `${installation(id)}/billing/checkout`, {
+        method: "POST",
+        body: encode(CreateCheckoutInput, input),
+      }),
+    createBillingPortal: (id: number) =>
+      request(CheckoutUrlResponse, `${installation(id)}/billing/portal`, {
+        method: "POST",
+      }),
+    reconcileCheckout: (id: number, checkoutId: string) =>
+      request(InstallationBillingView, `${installation(id)}/billing/reconcile`, {
+        method: "POST",
+        body: encode(ReconcileCheckoutInput, { checkoutId }),
+      }),
+
+    adminInstallations: () =>
+      request(Schema.Array(AdminInstallationBillingView), "/api/admin/installations"),
+    setAdminPlanOverride: (id: number, input: SetPlanOverrideInput) =>
+      request(AdminInstallationBillingView, `/api/admin/installations/${id}/plan`, {
+        method: "PUT",
+        body: encode(SetPlanOverrideInput, input),
+      }),
+    clearAdminPlanOverride: (id: number) =>
+      request(AdminInstallationBillingView, `/api/admin/installations/${id}/plan`, {
+        method: "DELETE",
       }),
   };
 };
