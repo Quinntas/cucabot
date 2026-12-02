@@ -123,7 +123,7 @@ export const renderSummary = (
   const footerParts = [
     shortSha === undefined ? "Summary" : `Summary of \`${shortSha}\``,
     "React 👍 or 👎 on my comments to tune what I raise",
-    `\`#${slug} help\``,
+    `\`@${slug} help\``,
   ];
   const footer = `---\n<sub>${footerParts.join(" · ")}</sub>`;
 

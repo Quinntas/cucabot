@@ -80,7 +80,7 @@ describe("routeWebhook", () => {
       payload: {
         action: "created",
         issue: { number: 7, pull_request: { url: "x" } },
-        comment: { id: 99, body: "#cucabot full review", user },
+        comment: { id: 99, body: "@cucabot full review", user },
         repository,
         installation: { id: 1 },
       },
@@ -107,7 +107,7 @@ describe("routeWebhook", () => {
           ...base,
           comment: {
             id: 1,
-            body: "#cucabot review",
+            body: "@cucabot review",
             user: { login: "cucabot[bot]", id: 2, type: "Bot" },
           },
         },

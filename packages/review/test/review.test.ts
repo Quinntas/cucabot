@@ -14,6 +14,7 @@ import {
   postProcess,
   type ReviewFinding,
   renderReviewBody,
+  renderSummary,
   reviewableFiles,
   reviewEvent,
 } from "../src/index.ts";
@@ -223,6 +224,25 @@ describe("verdict and rendering", () => {
     expect(body).toContain("changes since the last review");
     expect(body).toContain("Guidelines applied");
     expect(body).toContain("[View review details](https://cucabot.example.com/1/reviews/rev-123)");
+  });
+
+  test("summary footer references @ mention for help", () => {
+    const body = renderSummary(
+      {
+        overview: "Adds user validation.",
+        bullets: [{ kind: "Adds", text: "Validation helper" }],
+        envVars: [],
+        changes: [],
+        risks: [],
+        architecturalImpact: "None",
+        testing: "",
+      },
+      "basic",
+      [file],
+      { headSha: "abcdef1234567", appSlug: "cucabot" },
+    );
+    expect(body).toContain("`@cucabot help`");
+    expect(body).not.toContain("`#cucabot help`");
   });
 });
 
