@@ -14,6 +14,7 @@ export const BrandConfig = Schema.Struct({
   repoConfigFile: Schema.NonEmptyString,
   commentMarker: Schema.NonEmptyString,
   botAlias: Schema.NonEmptyString,
+  url: Schema.NonEmptyString,
   tagline: Schema.NonEmptyString,
 });
 export type BrandConfig = typeof BrandConfig.Type;

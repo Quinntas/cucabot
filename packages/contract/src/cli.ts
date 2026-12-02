@@ -95,6 +95,8 @@ export const CliSecretView = Schema.Struct({
 export type CliSecretView = typeof CliSecretView.Type;
 
 export const CliReviewResponse = Schema.Struct({
+  reviewId: Schema.optionalKey(Schema.String),
+  reportUrl: Schema.optionalKey(Schema.String),
   verdict: Schema.Literals(["ready_to_merge", "needs_changes"]),
   reviewedFiles: Schema.Number,
   findings: Schema.Array(CliFindingView),

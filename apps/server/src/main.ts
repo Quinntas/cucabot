@@ -16,7 +16,7 @@ const ServerLive = HttpRouter.serve(HttpRoutes).pipe(
       Effect.gen(function* () {
         const config = yield* AppConfig;
         yield* Effect.logInfo(`HTTP server listening on :${config.port}`);
-        return BunHttpServer.layer({ port: config.port });
+        return BunHttpServer.layer({ port: config.port, idleTimeout: 255 });
       }),
     ),
   ),

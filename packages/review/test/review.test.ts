@@ -172,10 +172,12 @@ describe("verdict and rendering", () => {
       guidelineFooter: ["REVIEW.md — Auto-detected"],
       extraSections: [],
       model: "m",
+      detailsUrl: "https://cucabot.example.com/1/reviews/rev-123",
     });
     expect(body).toContain("Needs Changes");
     expect(body).toContain("changes since the last review");
     expect(body).toContain("Guidelines applied");
+    expect(body).toContain("[View review details](https://cucabot.example.com/1/reviews/rev-123)");
   });
 });
 
@@ -200,6 +202,19 @@ describe("planning", () => {
         (item) => item.path,
       ),
     ).toEqual(["src/user.ts"]);
+  });
+
+  test("reviews all files in large pull requests without artificial file caps", () => {
+    const many = Array.from({ length: 120 }, (_, index) =>
+      toChangedFile({
+        filename: `src/file-${index}.ts`,
+        status: "modified",
+        additions: 1,
+        deletions: 0,
+        patch: "@@ -1 +1 @@\n+export const x = 1;",
+      }),
+    );
+    expect(reviewableFiles(many, settings())).toHaveLength(120);
   });
 
   test("batches by token budget", () => {

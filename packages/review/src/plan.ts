@@ -38,8 +38,7 @@ export const reviewableFiles = (
     .filter(
       (file) => file.status !== "removed" && file.patch !== undefined && file.hunks.length > 0,
     )
-    .filter((file) => !matchesAnyGlob([...GENERATED, ...settings.skipFiles], file.path))
-    .slice(0, settings.maxFiles);
+    .filter((file) => !matchesAnyGlob([...GENERATED, ...settings.skipFiles], file.path));
 
 /** Pure: groups files into batches whose rendered diff fits a token budget. */
 export const batchFiles = (

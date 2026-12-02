@@ -1,4 +1,5 @@
 import { Auth } from "@cucabot/auth";
+import { CodeGraph } from "@cucabot/code-graph";
 import {
   AccountCredentialInput,
   AddMemberInput,
@@ -22,6 +23,7 @@ import { Guidelines } from "@cucabot/guidelines";
 import { Insights } from "@cucabot/insights";
 import { JobQueue } from "@cucabot/jobs";
 import { Memories } from "@cucabot/memory";
+import { ReviewStore } from "@cucabot/review";
 import { InstallationSettings, SecretName, Tenancy } from "@cucabot/tenancy";
 import { Clock, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
@@ -42,6 +44,55 @@ const RepositoryParams = Schema.Struct({
   id: Schema.NumberFromString,
   repoId: Schema.NumberFromString,
 });
+const ReviewParams = Schema.Struct({
+  id: Schema.NumberFromString,
+  reviewId: Schema.String,
+});
+
+const StoredFindingDetail = Schema.Struct({
+  fingerprint: Schema.optionalKey(Schema.String),
+  path: Schema.String,
+  line: Schema.NullOr(Schema.Number),
+  endLine: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  severity: Schema.String,
+  category: Schema.String,
+  blocker: Schema.Boolean,
+  confidence: Schema.Number,
+  title: Schema.String,
+  explanation: Schema.String,
+  suggestion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  placement: Schema.optionalKey(Schema.Literals(["inline", "outside-diff", "suppressed"])),
+  commentId: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+});
+
+const StoredSecretDetail = Schema.Struct({
+  path: Schema.String,
+  line: Schema.Number,
+  title: Schema.String,
+  preview: Schema.String,
+});
+
+const StoredReviewDetails = Schema.Struct({
+  source: Schema.optionalKey(Schema.Literals(["pr", "cli"])),
+  title: Schema.optionalKey(Schema.String),
+  author: Schema.optionalKey(Schema.String),
+  headSha: Schema.optionalKey(Schema.String),
+  headRef: Schema.optionalKey(Schema.String),
+  baseRef: Schema.optionalKey(Schema.String),
+  verdict: Schema.optionalKey(Schema.Literals(["ready_to_merge", "needs_changes"])),
+  incremental: Schema.optionalKey(Schema.Boolean),
+  sensitivity: Schema.optionalKey(Schema.String),
+  reviewedFiles: Schema.optionalKey(Schema.Number),
+  filePaths: Schema.optionalKey(Schema.Array(Schema.String)),
+  additions: Schema.optionalKey(Schema.Number),
+  deletions: Schema.optionalKey(Schema.Number),
+  fixed: Schema.optionalKey(Schema.Number),
+  resolvedTitles: Schema.optionalKey(Schema.Array(Schema.String)),
+  guidelinesApplied: Schema.optionalKey(Schema.Array(Schema.String)),
+  secrets: Schema.optionalKey(Schema.Array(StoredSecretDetail)),
+  findings: Schema.optionalKey(Schema.Array(StoredFindingDetail)),
+});
+const decodeStoredReviewDetails = Schema.decodeUnknownOption(StoredReviewDetails);
 
 const RepoScopeQuery = Schema.Struct({ repoId: Schema.optionalKey(Schema.NumberFromString) });
 const InsightsQuery = Schema.Struct({
@@ -52,6 +103,10 @@ const RunsQuery = Schema.Struct({
   kind: Schema.optionalKey(AgentRunKind),
   limit: Schema.optionalKey(Schema.NumberFromString),
   repoId: Schema.optionalKey(Schema.NumberFromString),
+});
+const GraphQuery = Schema.Struct({
+  q: Schema.optionalKey(Schema.String),
+  limit: Schema.optionalKey(Schema.NumberFromString),
 });
 
 const body = <A>(schema: Schema.Codec<A, unknown>) => HttpServerRequest.schemaBodyJson(schema);
@@ -82,6 +137,8 @@ export const ApiRoutes = Layer.effectDiscard(
     const memories = yield* Memories;
     const guidelines = yield* Guidelines;
     const insights = yield* Insights;
+    const store = yield* ReviewStore;
+    const graph = yield* CodeGraph;
     const github = yield* GitHubApp;
     const queue = yield* JobQueue;
     const remapHistory = new Map<number, ReadonlyArray<number>>();
@@ -278,6 +335,33 @@ export const ApiRoutes = Layer.effectDiscard(
             }
           }
           return { id: params.repoId, enabled: input.enabled };
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "GET",
+      "/api/installations/:id/repositories/:repoId/graph",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(RepositoryParams);
+          const query = yield* HttpServerRequest.schemaSearchParams(GraphQuery);
+          const existing = yield* tenancy.getRepository(params.repoId);
+          if (Option.isNone(existing) || existing.value.installationId !== params.id) {
+            return yield* new NotFoundError({ entity: "repository", id: String(params.repoId) });
+          }
+          const snapshot = yield* graph.inspect(params.repoId, {
+            ...(query.q === undefined ? {} : { query: query.q }),
+            ...(query.limit === undefined ? {} : { limit: query.limit }),
+          });
+          return {
+            repoId: existing.value.id,
+            owner: existing.value.owner,
+            name: existing.value.name,
+            indexedSha: existing.value.indexedSha,
+            indexedAt: existing.value.indexedAt?.toISOString() ?? null,
+            ...snapshot,
+          };
         }),
       ),
     );
@@ -765,6 +849,179 @@ export const ApiRoutes = Layer.effectDiscard(
             Math.min(200, query.limit ?? 50),
             query.repoId,
           );
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "GET",
+      "/api/installations/:id/reviews/:reviewId",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(ReviewParams);
+          const runOption = yield* store.getRun(params.id, params.reviewId);
+          if (Option.isNone(runOption) || runOption.value.kind !== "review") {
+            return yield* new NotFoundError({ entity: "review", id: params.reviewId });
+          }
+          const run = runOption.value;
+          const details: typeof StoredReviewDetails.Type = Option.getOrElse(
+            decodeStoredReviewDetails(run.details),
+            (): typeof StoredReviewDetails.Type => ({}),
+          );
+          const repoOption =
+            run.repoId === null ? Option.none() : yield* tenancy.getRepository(run.repoId);
+          const repoFullName = Option.isSome(repoOption)
+            ? `${repoOption.value.owner}/${repoOption.value.name}`
+            : null;
+          const pullOption =
+            run.repoId !== null && run.prNumber !== null
+              ? yield* store.getPull({ repoId: run.repoId, number: run.prNumber })
+              : Option.none();
+          const prFindings =
+            run.repoId !== null && run.prNumber !== null
+              ? yield* store.findingsFor({ repoId: run.repoId, number: run.prNumber })
+              : [];
+
+          const headSha =
+            details.headSha ?? Option.map(pullOption, (p) => p.headSha).pipe(Option.getOrNull);
+          const statusByFingerprint = new Map(
+            prFindings.map((row) => [row.fingerprint, row.status] as const),
+          );
+          const commentByFingerprint = new Map(
+            prFindings
+              .filter((row) => row.commentId !== null)
+              .map((row) => [row.fingerprint, row.commentId] as const),
+          );
+
+          const normalizedFindings =
+            details.findings !== undefined
+              ? details.findings.map((finding) => {
+                  const fp =
+                    finding.fingerprint ?? `${finding.path}:${finding.line ?? 0}:${finding.title}`;
+                  return {
+                    fingerprint: fp,
+                    path: finding.path,
+                    line: finding.line,
+                    endLine: finding.endLine ?? null,
+                    severity: finding.severity,
+                    category: finding.category,
+                    blocker: finding.blocker,
+                    confidence: finding.confidence,
+                    title: finding.title,
+                    explanation: finding.explanation,
+                    suggestion: finding.suggestion ?? null,
+                    placement: finding.placement ?? ("inline" as const),
+                    status: statusByFingerprint.get(fp) ?? ("open" as const),
+                    commentId: finding.commentId ?? commentByFingerprint.get(fp) ?? null,
+                  };
+                })
+              : prFindings
+                  .filter((row) => headSha === null || row.reviewSha === headSha)
+                  .map((row) => ({
+                    fingerprint: row.fingerprint,
+                    path: row.path,
+                    line: row.line,
+                    endLine: null,
+                    severity: row.severity,
+                    category: row.category,
+                    blocker: row.blocker,
+                    confidence: row.confidence,
+                    title: row.title,
+                    explanation: row.body,
+                    suggestion: null,
+                    placement: "inline" as const,
+                    status: row.status,
+                    commentId: row.commentId,
+                  }));
+
+          const secrets = details.secrets ?? [];
+          const visible = normalizedFindings.filter((f) => f.placement !== "suppressed");
+          const blockerCount = visible.filter((f) => f.blocker || f.severity === "critical").length;
+          const bySeverity = {
+            critical: visible.filter((f) => f.severity === "critical").length,
+            high: visible.filter((f) => f.severity === "high").length,
+            medium: visible.filter((f) => f.severity === "medium").length,
+            low: visible.filter((f) => f.severity === "low").length,
+            info: visible.filter((f) => f.severity === "info").length,
+          };
+          const categoryCounts = new Map<string, number>();
+          for (const finding of visible) {
+            categoryCounts.set(finding.category, (categoryCounts.get(finding.category) ?? 0) + 1);
+          }
+          const byCategory = [...categoryCounts.entries()]
+            .map(([category, count]) => ({ category, count }))
+            .toSorted((left, right) => right.count - left.count);
+          const byStatus = {
+            open: visible.filter((f) => f.status === "open").length,
+            fixed: visible.filter((f) => f.status === "fixed" || f.status === "resolved").length,
+            dismissed: visible.filter((f) => f.status === "dismissed").length,
+          };
+          const avgConfidence =
+            visible.length === 0
+              ? 0
+              : Math.round(
+                  (visible.reduce((sum, f) => sum + f.confidence, 0) / visible.length) * 100,
+                ) / 100;
+
+          const inferredVerdict =
+            details.verdict ??
+            (run.summary?.startsWith("needs_changes") || blockerCount > 0 || secrets.length > 0
+              ? "needs_changes"
+              : "ready_to_merge");
+
+          const filePaths = details.filePaths ?? [
+            ...new Set(normalizedFindings.map((finding) => finding.path)),
+          ];
+          const pull = Option.getOrUndefined(pullOption);
+          const source = details.source ?? (run.prNumber !== null ? "pr" : "cli");
+          const prUrl =
+            repoFullName !== null && run.prNumber !== null
+              ? `https://github.com/${repoFullName}/pull/${run.prNumber}`
+              : null;
+
+          return {
+            id: run.id,
+            installationId: run.installationId,
+            repoId: run.repoId,
+            repoFullName,
+            prNumber: run.prNumber,
+            prUrl,
+            source,
+            status: run.status,
+            verdict: inferredVerdict,
+            title:
+              details.title ??
+              pull?.title ??
+              (run.prNumber !== null ? `Pull Request #${run.prNumber}` : "CLI Local Review"),
+            author: details.author ?? pull?.author ?? null,
+            headSha,
+            headRef: details.headRef ?? pull?.headRef ?? null,
+            baseRef: details.baseRef ?? pull?.baseRef ?? null,
+            incremental: details.incremental ?? false,
+            sensitivity: details.sensitivity ?? null,
+            model: run.model,
+            summary: run.summary,
+            durationMillis: run.durationMillis,
+            createdAt: run.createdAt.toISOString(),
+            metrics: {
+              reviewedFiles: details.reviewedFiles ?? filePaths.length,
+              additions: details.additions ?? pull?.additions ?? 0,
+              deletions: details.deletions ?? pull?.deletions ?? 0,
+              totalFindings: visible.length,
+              blockerCount,
+              secretCount: secrets.length,
+              resolvedSinceLastCount: details.fixed ?? details.resolvedTitles?.length ?? 0,
+              avgConfidence,
+              bySeverity,
+              byCategory,
+              byStatus,
+            },
+            filePaths,
+            guidelinesApplied: details.guidelinesApplied ?? [],
+            resolvedTitles: details.resolvedTitles ?? [],
+            secrets,
+            findings: normalizedFindings,
+          };
         }),
       ),
     );

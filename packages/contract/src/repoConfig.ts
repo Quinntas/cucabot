@@ -30,18 +30,17 @@ export const ReviewSettings = Schema.Struct({
   codeSuggestions: Schema.Boolean.pipe(withDefault(true)),
   outsideDiffComments: Schema.Boolean.pipe(withDefault(false)),
   suppressRepeated: Schema.Boolean.pipe(withDefault(false)),
+  replyToThreads: Schema.Boolean.pipe(withDefault(false)),
   sensitivity: Sensitivity.pipe(withDefault<typeof Sensitivity>("medium")),
   skipFiles: Strings.pipe(withDefault<typeof Strings>([])),
   excludedLabels: Strings.pipe(withDefault<typeof Strings>([])),
   excludedUsers: Strings.pipe(withDefault<typeof Strings>([])),
-  maxFiles: Schema.Int.pipe(withDefault(80)),
-  maxComments: Schema.Int.pipe(withDefault(25)),
 });
 export type ReviewSettings = typeof ReviewSettings.Type;
 
 export const SummarySettings = Schema.Struct({
   auto: Schema.Boolean.pipe(withDefault(true)),
-  level: SummaryLevel.pipe(withDefault<typeof SummaryLevel>("detailed")),
+  level: SummaryLevel.pipe(withDefault<typeof SummaryLevel>("basic")),
 });
 
 const Patterns = Schema.Array(PatternInstruction);

@@ -1,7 +1,7 @@
 import { NotFoundError } from "@cucabot/core";
 import { Db, dbError, type DbError, memories } from "@cucabot/db";
 import type { Llm, LlmError } from "@cucabot/llm";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { Clock, Context, Effect, Layer } from "effect";
 import {
   confidenceFor,
@@ -9,7 +9,6 @@ import {
   type Memory,
   MemoryCandidates,
   nextState,
-  proposeNorms,
   rankMemories,
 } from "./model.ts";
 
@@ -29,6 +28,22 @@ export interface LearnInput {
   readonly llm: Llm;
 }
 
+export interface ThreadCommentInput {
+  readonly author: string;
+  readonly isBot: boolean;
+  readonly body: string;
+}
+
+export interface LearnThreadInput {
+  readonly installationId: number;
+  readonly repoId: number;
+  readonly source: string;
+  readonly path: string;
+  readonly diffHunk: string;
+  readonly comments: ReadonlyArray<ThreadCommentInput>;
+  readonly llm: Llm;
+}
+
 export interface MemoryPatch {
   readonly pattern?: string;
   readonly rationale?: string;
@@ -43,6 +58,13 @@ const SYSTEM_PROMPT = `You distill code review feedback into durable team knowle
 Only keep lessons about bugs, security issues or missing error handling. Ignore style and naming.
 Each memory must be a reusable rule specific to this codebase, phrased as an instruction a reviewer can check.
 Return an empty list when nothing generalizes.`;
+
+const THREAD_SYSTEM_PROMPT = `You distill a resolved pull request review thread into durable team knowledge.
+Look closely at the developer's replies and the original review comment:
+- Capture team conventions, architectural preferences, bug/security/performance rules, or scope nuances (e.g. "avoid sync I/O in packages/http, acceptable in CLI scripts") that developers confirm or explain.
+- Capture corrections when a developer clarifies why something is intentional or a false positive so future reviews respect that rule.
+- Ignore trivial acknowledgements with no generalizable lesson ("lgtm", "typo fixed") or purely cosmetic nits.
+Each memory must be concise, codebase-specific, and phrased as a concrete rule a reviewer can check. Return an empty list when nothing generalizes.`;
 
 const toMemory = (row: typeof memories.$inferSelect): Memory => ({
   id: row.id,
@@ -64,6 +86,7 @@ export class Memories extends Context.Service<
   Memories,
   {
     learn(input: LearnInput): Effect.Effect<number, DbError | LlmError>;
+    learnFromThread(input: LearnThreadInput): Effect.Effect<number, DbError | LlmError>;
     relevant(
       installationId: number,
       repoId: number,
@@ -100,15 +123,55 @@ export class Memories extends Context.Service<
           .where(
             repoId === undefined
               ? eq(memories.installationId, installationId)
-              : and(
-                  eq(memories.installationId, installationId),
-                  or(eq(memories.repoId, repoId), isNull(memories.repoId)),
-                ),
+              : and(eq(memories.installationId, installationId), eq(memories.repoId, repoId)),
           )
           .pipe(
             Effect.map((rows) => rows.map(toMemory)),
             Effect.mapError(dbError),
           );
+
+      const persistCandidates = (
+        installationId: number,
+        repoId: number,
+        source: string,
+        candidates: ReadonlyArray<(typeof MemoryCandidates.Type.memories)[number]>,
+      ) =>
+        Effect.gen(function* () {
+          if (candidates.length === 0) {
+            return 0;
+          }
+          const existing = yield* scoped(installationId, repoId);
+          const now = new Date(yield* Clock.currentTimeMillis);
+          yield* Effect.forEach(
+            candidates,
+            (candidate) => {
+              const match = findMatch(candidate, existing);
+              return match === undefined
+                ? db.insert(memories).values({
+                    installationId,
+                    repoId,
+                    category: candidate.category,
+                    pattern: candidate.pattern,
+                    rationale: candidate.rationale,
+                    pathGlob: candidate.pathGlob,
+                    confidence: confidenceFor(1),
+                    source,
+                    lastSeenAt: now,
+                  })
+                : db
+                    .update(memories)
+                    .set({
+                      observations: match.observations + 1,
+                      confidence: confidenceFor(match.observations + 1),
+                      lastSeenAt: now,
+                      state: match.state === "protected" ? "protected" : "active",
+                    })
+                    .where(eq(memories.id, match.id));
+            },
+            { discard: true },
+          ).pipe(Effect.mapError(dbError));
+          return candidates.length;
+        });
 
       const learn = Effect.fn("Memories.learn")(function* (input: LearnInput) {
         const findings = input.findings.filter((finding) => LEARNABLE.has(finding.category));
@@ -126,37 +189,47 @@ export class Memories extends Context.Service<
             )
             .join("\n")}`,
         });
-        const existing = yield* scoped(input.installationId, input.repoId);
-        const now = new Date(yield* Clock.currentTimeMillis);
-        yield* Effect.forEach(
+        return yield* persistCandidates(
+          input.installationId,
+          input.repoId,
+          input.source,
           result.memories,
-          (candidate) => {
-            const match = findMatch(candidate, existing);
-            return match === undefined
-              ? db.insert(memories).values({
-                  installationId: input.installationId,
-                  repoId: input.repoId,
-                  category: candidate.category,
-                  pattern: candidate.pattern,
-                  rationale: candidate.rationale,
-                  pathGlob: candidate.pathGlob,
-                  confidence: confidenceFor(1),
-                  source: input.source,
-                  lastSeenAt: now,
-                })
-              : db
-                  .update(memories)
-                  .set({
-                    observations: match.observations + 1,
-                    confidence: confidenceFor(match.observations + 1),
-                    lastSeenAt: now,
-                    state: match.state === "protected" ? "protected" : "active",
-                  })
-                  .where(eq(memories.id, match.id));
-          },
-          { discard: true },
-        ).pipe(Effect.mapError(dbError));
-        return result.memories.length;
+        );
+      });
+
+      const learnFromThread = Effect.fn("Memories.learnFromThread")(function* (
+        input: LearnThreadInput,
+      ) {
+        const hasHumanReply = input.comments.some(
+          (comment) => !comment.isBot && comment.body.trim().length > 0,
+        );
+        if (!hasHumanReply) {
+          return 0;
+        }
+        const conversation = input.comments
+          .map(
+            (comment) =>
+              `${comment.isBot ? "[bot]" : "[developer]"} @${comment.author}:\n${comment.body.trim()}`,
+          )
+          .join("\n\n---\n\n");
+        const result = yield* input.llm.generateObject({
+          name: "thread_review_memories",
+          schema: MemoryCandidates,
+          system: THREAD_SYSTEM_PROMPT,
+          prompt: [
+            `Resolved review thread on ${input.source} (${input.path}):`,
+            input.diffHunk.trim() === "" ? "" : `Diff hunk:\n\`\`\`diff\n${input.diffHunk}\n\`\`\``,
+            `Conversation:\n${conversation}`,
+          ]
+            .filter((part) => part !== "")
+            .join("\n\n"),
+        });
+        return yield* persistCandidates(
+          input.installationId,
+          input.repoId,
+          input.source,
+          result.memories,
+        );
       });
 
       const relevant = (
@@ -287,29 +360,19 @@ export class Memories extends Context.Service<
             db.update(memories).set({ state }).where(eq(memories.id, memory.id)),
           { discard: true },
         ).pipe(Effect.mapError(dbError));
-        const norms = proposeNorms(
-          all.filter((memory) => memory.repoId !== null),
-          all.filter((memory) => memory.repoId === null),
-        );
-        yield* Effect.forEach(
-          norms,
-          (norm) =>
-            db.insert(memories).values({
-              installationId,
-              repoId: null,
-              category: norm.category,
-              pattern: norm.pattern,
-              rationale: norm.rationale,
-              observations: norm.observations,
-              confidence: confidenceFor(norm.observations),
-              source: `norm from ${norm.repoIds.length} repositories`,
-            }),
-          { discard: true },
-        ).pipe(Effect.mapError(dbError));
-        return { updated: transitions.length, norms: norms.length };
+        return { updated: transitions.length, norms: 0 };
       });
 
-      return Memories.of({ learn, relevant, list, update, copy, copyAll, maintain });
+      return Memories.of({
+        learn,
+        learnFromThread,
+        relevant,
+        list,
+        update,
+        copy,
+        copyAll,
+        maintain,
+      });
     }),
   );
 }

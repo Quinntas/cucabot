@@ -28,6 +28,7 @@ export interface AppConfigShape {
   readonly role: Role;
   readonly port: number;
   readonly publicUrl: string;
+  readonly trustedOrigins: ReadonlyArray<string>;
   readonly databaseUrl: Redacted.Redacted;
   readonly authSecret: Redacted.Redacted;
   readonly encryptionKey: Redacted.Redacted;
@@ -72,7 +73,19 @@ export const appConfig: Config.Config<AppConfigShape> = Config.all({
     Config.withDefault<Role>("all"),
   ),
   port: Config.Port("PORT").pipe(Config.withDefault(3000)),
-  publicUrl: Config.String("PUBLIC_URL").pipe(Config.withDefault("http://localhost:3000")),
+  publicUrl: Config.String("PUBLIC_URL").pipe(
+    Config.withDefault("http://localhost:3000"),
+    Config.map((value) => value.trim().replace(/\/+$/, "")),
+  ),
+  trustedOrigins: Config.String("TRUSTED_ORIGINS").pipe(
+    Config.withDefault(""),
+    Config.map((value) =>
+      value
+        .split(",")
+        .map((origin) => origin.trim().replace(/\/+$/, ""))
+        .filter((origin) => origin.length > 0),
+    ),
+  ),
   databaseUrl: Config.Redacted("DATABASE_URL"),
   authSecret: Config.Redacted("BETTER_AUTH_SECRET"),
   encryptionKey: Config.Redacted("ENCRYPTION_KEY"),

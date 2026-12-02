@@ -48,8 +48,8 @@ const SENSITIVITY = [
 ];
 
 const SUMMARY_LEVELS = [
+  { value: "basic", label: "Basic — compact overview, bullets & risks (default)" },
   { value: "detailed", label: "Detailed — overview, bullets, walkthrough, risks & testing" },
-  { value: "basic", label: "Basic — compact overview, bullets & risks" },
 ];
 
 const GRAPH_DEPTHS = [
@@ -129,12 +129,11 @@ function SettingsForm({
         codeSuggestions: config.reviews.codeSuggestions,
         outsideDiffComments: config.reviews.outsideDiffComments,
         suppressRepeated: config.reviews.suppressRepeated,
+        replyToThreads: config.reviews.replyToThreads,
         sensitivity: config.reviews.sensitivity,
         skipFiles: [...config.reviews.skipFiles] as ReadonlyArray<string>,
         excludedLabels: [...config.reviews.excludedLabels] as ReadonlyArray<string>,
         excludedUsers: [...config.reviews.excludedUsers] as ReadonlyArray<string>,
-        maxFiles: config.reviews.maxFiles,
-        maxComments: config.reviews.maxComments,
       },
       summary: { auto: config.summary.auto, level: config.summary.level },
       agents: {
@@ -237,7 +236,7 @@ function SettingsForm({
       <Tabs defaultValue="reviews" className="flex flex-col gap-6">
         <TabsList>
           <TabsTrigger value="reviews">Reviews</TabsTrigger>
-          <TabsTrigger value="exclusions">Exclusions & Limits</TabsTrigger>
+          <TabsTrigger value="exclusions">Exclusions</TabsTrigger>
           <TabsTrigger value="agents">Agents & Summaries</TabsTrigger>
           <TabsTrigger value="code-graph">Code Graph</TabsTrigger>
         </TabsList>
@@ -290,6 +289,14 @@ function SettingsForm({
               <form.AppField name="reviews.suppressRepeated">
                 {(field) => <field.SwitchField label="Collapse previously raised issues" />}
               </form.AppField>
+              <form.AppField name="reviews.replyToThreads">
+                {(field) => (
+                  <field.SwitchField
+                    label="Reply to review thread follow-ups"
+                    description="Automatically post a follow-up reply in the same thread when someone responds to a cucabot review comment (no @mention needed)."
+                  />
+                )}
+              </form.AppField>
               <FieldSeparator />
               <form.AppField name="reviews.allowApprove">
                 {(field) => <field.SwitchField label="Approve when ready to merge" />}
@@ -336,29 +343,6 @@ function SettingsForm({
                     label="Excluded authors"
                     placeholder="renovate[bot]"
                     description="PRs opened by these GitHub usernames are skipped."
-                  />
-                )}
-              </form.AppField>
-            </Section>
-
-            <Section title="Review limits" description="Guardrails for very large pull requests.">
-              <form.AppField name="reviews.maxFiles">
-                {(field) => (
-                  <field.NumberField
-                    label="Max files per review"
-                    min={1}
-                    max={500}
-                    description="Files beyond this limit are omitted to stay focused."
-                  />
-                )}
-              </form.AppField>
-              <form.AppField name="reviews.maxComments">
-                {(field) => (
-                  <field.NumberField
-                    label="Max inline comments per review"
-                    min={1}
-                    max={100}
-                    description="Highest-severity findings are prioritized."
                   />
                 )}
               </form.AppField>

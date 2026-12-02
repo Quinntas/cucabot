@@ -310,3 +310,148 @@ export type UpdateMemberRoleInput = typeof UpdateMemberRoleInput.Type;
 export const SecretInput = Schema.Struct({ value: Schema.NonEmptyString });
 export const SharedRuleModeInput = Schema.Struct({ path: Schema.String, mode: SharedRuleMode });
 export type SharedRuleModeInput = typeof SharedRuleModeInput.Type;
+
+// ── Review Details ─────────────────────────────────────────────────────────
+
+export const ReviewFindingDetail = Schema.Struct({
+  fingerprint: Schema.String,
+  path: Schema.String,
+  line: Nullable(Schema.Number),
+  endLine: Nullable(Schema.Number),
+  severity: Schema.String,
+  category: Schema.String,
+  blocker: Schema.Boolean,
+  confidence: Schema.Number,
+  title: Schema.String,
+  explanation: Schema.String,
+  suggestion: Nullable(Schema.String),
+  placement: Schema.Literals(["inline", "outside-diff", "suppressed"]),
+  status: Schema.Literals(["open", "fixed", "dismissed", "resolved"]),
+  commentId: Nullable(Schema.Number),
+});
+export type ReviewFindingDetail = typeof ReviewFindingDetail.Type;
+
+export const ReviewSecretDetail = Schema.Struct({
+  path: Schema.String,
+  line: Schema.Number,
+  title: Schema.String,
+  preview: Schema.String,
+});
+export type ReviewSecretDetail = typeof ReviewSecretDetail.Type;
+
+export const ReviewCategoryCount = Schema.Struct({
+  category: Schema.String,
+  count: Schema.Number,
+});
+
+export const ReviewDetailView = Schema.Struct({
+  id: Schema.String,
+  installationId: Schema.Number,
+  repoId: Nullable(Schema.Number),
+  repoFullName: Nullable(Schema.String),
+  prNumber: Nullable(Schema.Int),
+  prUrl: Nullable(Schema.String),
+  source: Schema.Literals(["pr", "cli"]),
+  status: AgentRunStatus,
+  verdict: Schema.Literals(["ready_to_merge", "needs_changes"]),
+  title: Schema.String,
+  author: Nullable(Schema.String),
+  headSha: Nullable(Schema.String),
+  headRef: Nullable(Schema.String),
+  baseRef: Nullable(Schema.String),
+  incremental: Schema.Boolean,
+  sensitivity: Nullable(Schema.String),
+  model: Nullable(Schema.String),
+  summary: Nullable(Schema.String),
+  durationMillis: Schema.Number,
+  createdAt: Timestamp,
+  metrics: Schema.Struct({
+    reviewedFiles: Schema.Number,
+    additions: Schema.Number,
+    deletions: Schema.Number,
+    totalFindings: Schema.Number,
+    blockerCount: Schema.Number,
+    secretCount: Schema.Number,
+    resolvedSinceLastCount: Schema.Number,
+    avgConfidence: Schema.Number,
+    bySeverity: Schema.Struct({
+      critical: Schema.Number,
+      high: Schema.Number,
+      medium: Schema.Number,
+      low: Schema.Number,
+      info: Schema.Number,
+    }),
+    byCategory: Schema.Array(ReviewCategoryCount),
+    byStatus: Schema.Struct({
+      open: Schema.Number,
+      fixed: Schema.Number,
+      dismissed: Schema.Number,
+    }),
+  }),
+  filePaths: Schema.Array(Schema.String),
+  guidelinesApplied: Schema.Array(Schema.String),
+  resolvedTitles: Schema.Array(Schema.String),
+  secrets: Schema.Array(ReviewSecretDetail),
+  findings: Schema.Array(ReviewFindingDetail),
+});
+export type ReviewDetailView = typeof ReviewDetailView.Type;
+
+// ── Code Graph Visualization ───────────────────────────────────────────────
+
+export const CodeGraphSymbolView = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.Literals(["function", "class", "method", "interface", "type", "variable"]),
+  startLine: Schema.Number,
+  endLine: Schema.Number,
+  exported: Schema.Boolean,
+  signature: Schema.String,
+  matched: Schema.Boolean,
+});
+export type CodeGraphSymbolView = typeof CodeGraphSymbolView.Type;
+
+export const CodeGraphNodeView = Schema.Struct({
+  path: Schema.String,
+  language: Schema.String,
+  size: Schema.Number,
+  symbolCount: Schema.Number,
+  inDegree: Schema.Number,
+  outDegree: Schema.Number,
+  matched: Schema.Boolean,
+  symbols: Schema.Array(CodeGraphSymbolView),
+});
+export type CodeGraphNodeView = typeof CodeGraphNodeView.Type;
+
+export const CodeGraphEdgeKind = Schema.Literals(["import", "call", "extends", "test"]);
+export type CodeGraphEdgeKind = typeof CodeGraphEdgeKind.Type;
+
+export const CodeGraphEdgeView = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+  kind: CodeGraphEdgeKind,
+  count: Schema.Number,
+  samples: Schema.Array(
+    Schema.Struct({
+      fromSymbol: Nullable(Schema.String),
+      toName: Schema.String,
+      line: Schema.Number,
+    }),
+  ),
+});
+export type CodeGraphEdgeView = typeof CodeGraphEdgeView.Type;
+
+export const CodeGraphView = Schema.Struct({
+  repoId: Schema.Number,
+  owner: Schema.String,
+  name: Schema.String,
+  indexed: Schema.Boolean,
+  indexedSha: Nullable(Schema.String),
+  indexedAt: Nullable(Timestamp),
+  totalFiles: Schema.Number,
+  totalSymbols: Schema.Number,
+  totalEdges: Schema.Number,
+  truncated: Schema.Boolean,
+  languages: Schema.Array(Schema.Struct({ language: Schema.String, count: Schema.Number })),
+  nodes: Schema.Array(CodeGraphNodeView),
+  edges: Schema.Array(CodeGraphEdgeView),
+});
+export type CodeGraphView = typeof CodeGraphView.Type;

@@ -43,6 +43,7 @@ export const AnswerQuestion = Schema.TaggedStruct("AnswerQuestion", {
   commentKind: CommentKind,
   question: Schema.String,
   author: Schema.String,
+  followUp: Schema.optionalKey(Schema.Boolean),
 });
 
 export const ApplyReviewFix = Schema.TaggedStruct("ApplyReviewFix", {
@@ -64,7 +65,10 @@ export const FixCi = Schema.TaggedStruct("FixCi", {
   headBranch: Schema.String,
 });
 
-export const ExtractMemories = Schema.TaggedStruct("ExtractMemories", PullScope);
+export const ExtractMemories = Schema.TaggedStruct("ExtractMemories", {
+  ...PullScope,
+  threadCommentIds: Schema.optionalKey(Schema.Array(Schema.Number)),
+});
 
 export const BundleDependencies = Schema.TaggedStruct("BundleDependencies", RepoScope);
 

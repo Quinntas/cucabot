@@ -19,6 +19,7 @@ import { Route as WebhooksSplatRouteImport } from './routes/webhooks/$'
 import { Route as AppInstallationIdIndexRouteImport } from './routes/_app/$installationId/index'
 import { Route as AppInstallationIdActivityRouteImport } from './routes/_app/$installationId/activity'
 import { Route as AppInstallationIdCliRouteImport } from './routes/_app/$installationId/cli'
+import { Route as AppInstallationIdCodeGraphRouteImport } from './routes/_app/$installationId/code-graph'
 import { Route as AppInstallationIdGuidelinesRouteImport } from './routes/_app/$installationId/guidelines'
 import { Route as AppInstallationIdIntegrationsRouteImport } from './routes/_app/$installationId/integrations'
 import { Route as AppInstallationIdMembersRouteImport } from './routes/_app/$installationId/members'
@@ -26,6 +27,7 @@ import { Route as AppInstallationIdMemoryRouteImport } from './routes/_app/$inst
 import { Route as AppInstallationIdModelsRouteImport } from './routes/_app/$installationId/models'
 import { Route as AppInstallationIdRepositoriesRouteImport } from './routes/_app/$installationId/repositories'
 import { Route as AppInstallationIdSettingsRouteImport } from './routes/_app/$installationId/settings'
+import { Route as AppInstallationIdReviewsReviewIdRouteImport } from './routes/_app/$installationId/reviews/$reviewId'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -77,6 +79,12 @@ const AppInstallationIdCliRoute = AppInstallationIdCliRouteImport.update({
   path: '/cli',
   getParentRoute: () => AppInstallationIdRoute,
 } as any)
+const AppInstallationIdCodeGraphRoute =
+  AppInstallationIdCodeGraphRouteImport.update({
+    id: '/code-graph',
+    path: '/code-graph',
+    getParentRoute: () => AppInstallationIdRoute,
+  } as any)
 const AppInstallationIdGuidelinesRoute =
   AppInstallationIdGuidelinesRouteImport.update({
     id: '/guidelines',
@@ -117,6 +125,12 @@ const AppInstallationIdSettingsRoute =
     path: '/settings',
     getParentRoute: () => AppInstallationIdRoute,
   } as any)
+const AppInstallationIdReviewsReviewIdRoute =
+  AppInstallationIdReviewsReviewIdRouteImport.update({
+    id: '/reviews/$reviewId',
+    path: '/reviews/$reviewId',
+    getParentRoute: () => AppInstallationIdRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -127,6 +141,7 @@ export interface FileRoutesByFullPath {
   '/webhooks/$': typeof WebhooksSplatRoute
   '/$installationId/activity': typeof AppInstallationIdActivityRoute
   '/$installationId/cli': typeof AppInstallationIdCliRoute
+  '/$installationId/code-graph': typeof AppInstallationIdCodeGraphRoute
   '/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
   '/$installationId/integrations': typeof AppInstallationIdIntegrationsRoute
   '/$installationId/members': typeof AppInstallationIdMembersRoute
@@ -135,6 +150,7 @@ export interface FileRoutesByFullPath {
   '/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
   '/$installationId/settings': typeof AppInstallationIdSettingsRoute
   '/$installationId/': typeof AppInstallationIdIndexRoute
+  '/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
@@ -144,6 +160,7 @@ export interface FileRoutesByTo {
   '/': typeof AppIndexRoute
   '/$installationId/activity': typeof AppInstallationIdActivityRoute
   '/$installationId/cli': typeof AppInstallationIdCliRoute
+  '/$installationId/code-graph': typeof AppInstallationIdCodeGraphRoute
   '/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
   '/$installationId/integrations': typeof AppInstallationIdIntegrationsRoute
   '/$installationId/members': typeof AppInstallationIdMembersRoute
@@ -152,6 +169,7 @@ export interface FileRoutesByTo {
   '/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
   '/$installationId/settings': typeof AppInstallationIdSettingsRoute
   '/$installationId': typeof AppInstallationIdIndexRoute
+  '/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -164,6 +182,7 @@ export interface FileRoutesById {
   '/_app/': typeof AppIndexRoute
   '/_app/$installationId/activity': typeof AppInstallationIdActivityRoute
   '/_app/$installationId/cli': typeof AppInstallationIdCliRoute
+  '/_app/$installationId/code-graph': typeof AppInstallationIdCodeGraphRoute
   '/_app/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
   '/_app/$installationId/integrations': typeof AppInstallationIdIntegrationsRoute
   '/_app/$installationId/members': typeof AppInstallationIdMembersRoute
@@ -172,6 +191,7 @@ export interface FileRoutesById {
   '/_app/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
   '/_app/$installationId/settings': typeof AppInstallationIdSettingsRoute
   '/_app/$installationId/': typeof AppInstallationIdIndexRoute
+  '/_app/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -184,6 +204,7 @@ export interface FileRouteTypes {
     | '/webhooks/$'
     | '/$installationId/activity'
     | '/$installationId/cli'
+    | '/$installationId/code-graph'
     | '/$installationId/guidelines'
     | '/$installationId/integrations'
     | '/$installationId/members'
@@ -192,6 +213,7 @@ export interface FileRouteTypes {
     | '/$installationId/repositories'
     | '/$installationId/settings'
     | '/$installationId/'
+    | '/$installationId/reviews/$reviewId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
@@ -201,6 +223,7 @@ export interface FileRouteTypes {
     | '/'
     | '/$installationId/activity'
     | '/$installationId/cli'
+    | '/$installationId/code-graph'
     | '/$installationId/guidelines'
     | '/$installationId/integrations'
     | '/$installationId/members'
@@ -209,6 +232,7 @@ export interface FileRouteTypes {
     | '/$installationId/repositories'
     | '/$installationId/settings'
     | '/$installationId'
+    | '/$installationId/reviews/$reviewId'
   id:
     | '__root__'
     | '/_app'
@@ -220,6 +244,7 @@ export interface FileRouteTypes {
     | '/_app/'
     | '/_app/$installationId/activity'
     | '/_app/$installationId/cli'
+    | '/_app/$installationId/code-graph'
     | '/_app/$installationId/guidelines'
     | '/_app/$installationId/integrations'
     | '/_app/$installationId/members'
@@ -228,6 +253,7 @@ export interface FileRouteTypes {
     | '/_app/$installationId/repositories'
     | '/_app/$installationId/settings'
     | '/_app/$installationId/'
+    | '/_app/$installationId/reviews/$reviewId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -310,6 +336,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInstallationIdCliRouteImport
       parentRoute: typeof AppInstallationIdRoute
     }
+    '/_app/$installationId/code-graph': {
+      id: '/_app/$installationId/code-graph'
+      path: '/code-graph'
+      fullPath: '/$installationId/code-graph'
+      preLoaderRoute: typeof AppInstallationIdCodeGraphRouteImport
+      parentRoute: typeof AppInstallationIdRoute
+    }
     '/_app/$installationId/guidelines': {
       id: '/_app/$installationId/guidelines'
       path: '/guidelines'
@@ -359,12 +392,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInstallationIdSettingsRouteImport
       parentRoute: typeof AppInstallationIdRoute
     }
+    '/_app/$installationId/reviews/$reviewId': {
+      id: '/_app/$installationId/reviews/$reviewId'
+      path: '/reviews/$reviewId'
+      fullPath: '/$installationId/reviews/$reviewId'
+      preLoaderRoute: typeof AppInstallationIdReviewsReviewIdRouteImport
+      parentRoute: typeof AppInstallationIdRoute
+    }
   }
 }
 
 interface AppInstallationIdRouteChildren {
   AppInstallationIdActivityRoute: typeof AppInstallationIdActivityRoute
   AppInstallationIdCliRoute: typeof AppInstallationIdCliRoute
+  AppInstallationIdCodeGraphRoute: typeof AppInstallationIdCodeGraphRoute
   AppInstallationIdGuidelinesRoute: typeof AppInstallationIdGuidelinesRoute
   AppInstallationIdIntegrationsRoute: typeof AppInstallationIdIntegrationsRoute
   AppInstallationIdMembersRoute: typeof AppInstallationIdMembersRoute
@@ -373,11 +414,13 @@ interface AppInstallationIdRouteChildren {
   AppInstallationIdRepositoriesRoute: typeof AppInstallationIdRepositoriesRoute
   AppInstallationIdSettingsRoute: typeof AppInstallationIdSettingsRoute
   AppInstallationIdIndexRoute: typeof AppInstallationIdIndexRoute
+  AppInstallationIdReviewsReviewIdRoute: typeof AppInstallationIdReviewsReviewIdRoute
 }
 
 const AppInstallationIdRouteChildren: AppInstallationIdRouteChildren = {
   AppInstallationIdActivityRoute: AppInstallationIdActivityRoute,
   AppInstallationIdCliRoute: AppInstallationIdCliRoute,
+  AppInstallationIdCodeGraphRoute: AppInstallationIdCodeGraphRoute,
   AppInstallationIdGuidelinesRoute: AppInstallationIdGuidelinesRoute,
   AppInstallationIdIntegrationsRoute: AppInstallationIdIntegrationsRoute,
   AppInstallationIdMembersRoute: AppInstallationIdMembersRoute,
@@ -386,6 +429,7 @@ const AppInstallationIdRouteChildren: AppInstallationIdRouteChildren = {
   AppInstallationIdRepositoriesRoute: AppInstallationIdRepositoriesRoute,
   AppInstallationIdSettingsRoute: AppInstallationIdSettingsRoute,
   AppInstallationIdIndexRoute: AppInstallationIdIndexRoute,
+  AppInstallationIdReviewsReviewIdRoute: AppInstallationIdReviewsReviewIdRoute,
 }
 
 const AppInstallationIdRouteWithChildren =

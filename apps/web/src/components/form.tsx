@@ -11,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@cucabot/ui/components/select";
+import { Separator } from "@cucabot/ui/components/separator";
 import { Switch } from "@cucabot/ui/components/switch";
 import { Textarea } from "@cucabot/ui/components/textarea";
 import { createFormHook, createFormHookContexts } from "@tanstack/react-form";
@@ -213,16 +214,18 @@ function TagListField({
         {field.state.value.length === 0 ? null : (
           <div className="flex flex-wrap gap-1.5">
             {field.state.value.map((item) => (
-              <Badge key={item} variant="secondary" className="gap-1 font-mono text-xs">
+              <Badge key={item} variant="secondary" className="gap-1 pr-1 font-mono text-xs">
                 {item}
-                <button
+                <Button
                   type="button"
-                  className="ml-0.5 rounded-xs hover:text-foreground"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="size-4 rounded-xs p-0 text-muted-foreground hover:bg-transparent hover:text-foreground"
                   aria-label={`Remove ${item}`}
                   onClick={() => removeItem(item)}
                 >
                   <X className="size-3" />
-                </button>
+                </Button>
               </Badge>
             ))}
           </div>
@@ -347,14 +350,15 @@ function ModelComboboxField({
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-80 p-0">
-          <div className="flex items-center border-b px-3 py-2">
-            <Search className="mr-2 size-4 shrink-0 text-muted-foreground" />
-            <input
+          <div className="relative p-2">
+            <Search className="pointer-events-none absolute top-1/2 left-4.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
               type="text"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search or enter custom model ID…"
-              className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+              aria-label="Search or enter custom model ID"
+              className="h-8 pl-8"
               onKeyDown={(event) => {
                 if (event.key === "Enter" && trimmed !== "") {
                   event.preventDefault();
@@ -365,11 +369,13 @@ function ModelComboboxField({
               }}
             />
           </div>
+          <Separator />
           <div className="max-h-64 overflow-y-auto p-1">
             {allowEmpty && field.state.value !== "" ? (
-              <button
+              <Button
                 type="button"
-                className="flex w-full items-center justify-between rounded-sm px-2.5 py-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                variant="ghost"
+                className="h-auto w-full justify-between px-2.5 py-2 text-left text-xs font-normal text-muted-foreground"
                 onClick={() => {
                   field.handleChange("");
                   setQuery("");
@@ -378,20 +384,21 @@ function ModelComboboxField({
               >
                 <span>None (same as review model)</span>
                 <X className="size-3.5" />
-              </button>
+              </Button>
             ) : null}
             {suggestions.map((item) => (
-              <button
+              <Button
                 key={item.id}
                 type="button"
-                className="flex w-full items-start justify-between gap-2 rounded-sm px-2.5 py-2 text-left hover:bg-accent hover:text-accent-foreground"
+                variant="ghost"
+                className="h-auto w-full items-start justify-between gap-2 px-2.5 py-2 text-left font-normal"
                 onClick={() => {
                   field.handleChange(item.id);
                   setQuery("");
                   setOpen(false);
                 }}
               >
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 whitespace-normal">
                   <div className="flex items-center gap-1.5 text-sm font-medium">
                     <span className="truncate">{item.label}</span>
                   </div>
@@ -403,23 +410,27 @@ function ModelComboboxField({
                 {field.state.value === item.id ? (
                   <Check className="mt-0.5 size-4 shrink-0 text-foreground" />
                 ) : null}
-              </button>
+              </Button>
             ))}
             {trimmed !== "" && !exactMatch ? (
-              <button
-                type="button"
-                className="flex w-full items-center gap-2 rounded-sm border-t px-2.5 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground"
-                onClick={() => {
-                  field.handleChange(trimmed);
-                  setQuery("");
-                  setOpen(false);
-                }}
-              >
-                <Plus className="size-3.5 shrink-0" />
-                <span className="truncate">
-                  Use custom: <code className="font-mono text-xs">{trimmed}</code>
-                </span>
-              </button>
+              <>
+                <Separator className="my-1" />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="h-auto w-full justify-start gap-2 px-2.5 py-2 text-left text-sm font-normal"
+                  onClick={() => {
+                    field.handleChange(trimmed);
+                    setQuery("");
+                    setOpen(false);
+                  }}
+                >
+                  <Plus className="size-3.5 shrink-0" />
+                  <span className="truncate">
+                    Use custom: <code className="font-mono text-xs">{trimmed}</code>
+                  </span>
+                </Button>
+              </>
             ) : null}
           </div>
         </PopoverContent>

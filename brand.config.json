@@ -11,5 +11,6 @@
   "repoConfigFile": ".cucabot.json",
   "commentMarker": "cucabot",
   "botAlias": "cucabot",
+  "url": "https://cucabot.com",
   "tagline": "Self-hosted AI code review that knows your codebase."
 }

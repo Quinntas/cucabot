@@ -1,4 +1,4 @@
-import type { InstallationSummary, Me } from "@cucabot/contract";
+import type { InstallationSummary, Me, RepositoryView } from "@cucabot/contract";
 import { Avatar, AvatarFallback } from "@cucabot/ui/components/avatar";
 import {
   DropdownMenu,
@@ -19,7 +19,6 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarRail,
 } from "@cucabot/ui/components/sidebar";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useMatchRoute, useNavigate, useRouteContext } from "@tanstack/react-router";
@@ -34,17 +33,20 @@ import {
   LayoutDashboard,
   LogOut,
   type LucideIcon,
+  Network,
   Plug,
   Settings2,
   Terminal,
   Users,
 } from "lucide-react";
 import { Mark } from "#components/brand";
+import { RepoScopePicker } from "#components/repo-scope-picker";
 import { ThemeSubMenu } from "#components/theme-menu";
 
 type NavPath =
   | "/$installationId"
   | "/$installationId/activity"
+  | "/$installationId/code-graph"
   | "/$installationId/repositories"
   | "/$installationId/memory"
   | "/$installationId/guidelines"
@@ -67,6 +69,7 @@ const NAV: ReadonlyArray<{ readonly label: string; readonly items: ReadonlyArray
     items: [
       { to: "/$installationId", label: "Overview", icon: LayoutDashboard, scoped: true },
       { to: "/$installationId/activity", label: "Activity", icon: Activity, scoped: true },
+      { to: "/$installationId/code-graph", label: "Code Graph", icon: Network, scoped: true },
     ],
   },
   {
@@ -186,17 +189,21 @@ export function AppSidebar({
   me,
   current,
   installations,
+  repositories,
   repoId,
+  onSelectRepo,
 }: {
   readonly me: Me;
   readonly current: InstallationSummary;
   readonly installations: ReadonlyArray<InstallationSummary>;
+  readonly repositories: ReadonlyArray<RepositoryView>;
   readonly repoId: number | undefined;
+  readonly onSelectRepo: (repoId: number | undefined) => void;
 }) {
   const matchRoute = useMatchRoute();
   const params = { installationId: current.id };
   return (
-    <Sidebar collapsible="icon">
+    <Sidebar collapsible="none" className="sticky top-0 h-svh shrink-0 border-r">
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -205,18 +212,29 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
+        <SidebarGroup>
+          <SidebarGroupLabel className="eyebrow">Scope</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <RepoScopePicker
+                  repositories={repositories}
+                  selectedRepoId={repoId}
+                  onSelect={onSelectRepo}
+                />
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
         {NAV.map((group) => (
           <SidebarGroup key={group.label}>
-            <SidebarGroupLabel className="font-mono text-eyebrow uppercase">
-              {group.label}
-            </SidebarGroupLabel>
+            <SidebarGroupLabel className="eyebrow">{group.label}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 {group.items.map((item) => (
                   <SidebarMenuItem key={item.to}>
                     <SidebarMenuButton
                       asChild
-                      tooltip={item.label}
                       isActive={matchRoute({ to: item.to, params }) !== false}
                     >
                       <Link
@@ -244,7 +262,6 @@ export function AppSidebar({
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
-      <SidebarRail />
     </Sidebar>
   );
 }

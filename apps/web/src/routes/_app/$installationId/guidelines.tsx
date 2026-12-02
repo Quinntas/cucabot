@@ -651,7 +651,7 @@ function GuidelinesPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <pre className="overflow-x-auto rounded-lg bg-muted p-4 font-mono text-[13px] leading-5">
+          <pre className="whitespace-pre-wrap break-words rounded-lg bg-muted p-4 font-mono text-[13px] leading-5">
             {CONFIG_EXAMPLE}
           </pre>
         </CardContent>

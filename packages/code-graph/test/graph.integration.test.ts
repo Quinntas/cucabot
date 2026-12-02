@@ -22,6 +22,7 @@ const config = (url: string): AppConfigShape => ({
   role: "all",
   port: 0,
   publicUrl: "http://localhost",
+  trustedOrigins: [],
   databaseUrl: Redacted.make(url),
   authSecret: Redacted.make("test"),
   encryptionKey: Redacted.make("test"),

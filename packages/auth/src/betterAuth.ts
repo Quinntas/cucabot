@@ -23,6 +23,23 @@ const googleProvider = (config: AppConfigShape) =>
     }),
   });
 
+const buildTrustedOrigins = (config: AppConfigShape): Array<string> => {
+  const origins = new Set<string>([config.publicUrl, ...config.trustedOrigins]);
+  try {
+    const parsed = new URL(config.publicUrl);
+    if (
+      parsed.protocol === "https:" &&
+      !parsed.hostname.startsWith("www.") &&
+      parsed.hostname !== "localhost"
+    ) {
+      origins.add(`${parsed.protocol}//www.${parsed.host}`);
+    }
+  } catch {
+    // Ignore non-URL values.
+  }
+  return [...origins];
+};
+
 /**
  * Creates the Better Auth instance. GitHub sign-in uses the GitHub App's OAuth
  * credentials, so the user token carries the App's "Models" permission and can
@@ -33,7 +50,10 @@ export const createBetterAuth = (config: AppConfigShape) =>
     appName: BRAND.displayName,
     baseURL: config.publicUrl,
     secret: Redacted.value(config.authSecret),
-    trustedOrigins: [config.publicUrl],
+    trustedOrigins: buildTrustedOrigins(config),
+    advanced: {
+      useSecureCookies: config.publicUrl.startsWith("https://"),
+    },
     database: drizzleAdapter(drizzle(Redacted.value(config.databaseUrl)), {
       provider: "pg",
       schema: { user, session, account, verification },

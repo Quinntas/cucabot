@@ -320,7 +320,23 @@ export const routeWebhook = (
       }
       const ref = refOf(installation.id, repository);
       return Option.match(parseCommand(comment.body, context.appSlug), {
-        onNone: () => [],
+        onNone: () => {
+          const text = comment.body.trim();
+          return comment.in_reply_to_id === undefined || text === ""
+            ? []
+            : [
+                enqueue({
+                  _tag: "AnswerQuestion",
+                  ...ref,
+                  number: pull_request.number,
+                  commentId: comment.id,
+                  commentKind: "review",
+                  question: text,
+                  author: author.login,
+                  followUp: true,
+                }),
+              ];
+        },
         onSome: (command) =>
           commandActions(
             command,
@@ -332,10 +348,27 @@ export const routeWebhook = (
       });
     }
     case "ReviewThread": {
-      const { action, thread } = event.payload;
+      const { action, thread, pull_request, repository, installation } = event.payload;
       const commentIds = thread.comments.map((comment) => comment.id);
       if (action === "resolved") {
-        return [Action.SetFindingStatus({ commentIds, status: "dismissed" })];
+        const ref = refOf(installation.id, repository);
+        const rootId = commentIds[0];
+        return [
+          Action.SetFindingStatus({ commentIds, status: "dismissed" }),
+          ...(commentIds.length >= 2 && rootId !== undefined
+            ? [
+                enqueue(
+                  {
+                    _tag: "ExtractMemories",
+                    ...ref,
+                    number: pull_request.number,
+                    threadCommentIds: commentIds,
+                  },
+                  { dedupeKey: `memories-thread:${ref.repoId}:${pull_request.number}:${rootId}` },
+                ),
+              ]
+            : []),
+        ];
       }
       return action === "unresolved"
         ? [Action.SetFindingStatus({ commentIds, status: "open" })]

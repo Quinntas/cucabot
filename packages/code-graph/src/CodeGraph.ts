@@ -7,6 +7,7 @@ import {
   Db,
   dbError,
   type DbError,
+  type EdgeKind,
   type SymbolKind,
 } from "@cucabot/db";
 import { Checkout, type CheckoutTarget, type GitError, type GitHubError } from "@cucabot/github";
@@ -56,6 +57,48 @@ export interface CallSite {
 export interface LineRange {
   readonly start: number;
   readonly end: number;
+}
+
+export interface GraphInspectNode {
+  readonly path: string;
+  readonly language: string;
+  readonly size: number;
+  readonly symbolCount: number;
+  readonly inDegree: number;
+  readonly outDegree: number;
+  readonly matched: boolean;
+  readonly symbols: ReadonlyArray<{
+    readonly name: string;
+    readonly kind: SymbolKind;
+    readonly startLine: number;
+    readonly endLine: number;
+    readonly exported: boolean;
+    readonly signature: string;
+    readonly matched: boolean;
+  }>;
+}
+
+export interface GraphInspectEdge {
+  readonly from: string;
+  readonly to: string;
+  readonly kind: EdgeKind;
+  readonly count: number;
+  readonly samples: ReadonlyArray<{
+    readonly fromSymbol: string | null;
+    readonly toName: string;
+    readonly line: number;
+  }>;
+}
+
+export interface GraphSnapshot {
+  readonly indexed: boolean;
+  readonly totalFiles: number;
+  readonly totalSymbols: number;
+  readonly totalEdges: number;
+  readonly truncated: boolean;
+  readonly languages: ReadonlyArray<{ readonly language: string; readonly count: number }>;
+  readonly nodes: ReadonlyArray<GraphInspectNode>;
+  readonly edges: ReadonlyArray<GraphInspectEdge>;
 }
 
 interface FileRecord {
@@ -193,6 +236,10 @@ export class CodeGraph extends Context.Service<
       query: string,
       limit: number,
     ): Effect.Effect<ReadonlyArray<GraphSymbol>, DbError>;
+    inspect(
+      repoId: number,
+      options?: { readonly query?: string; readonly limit?: number },
+    ): Effect.Effect<GraphSnapshot, DbError>;
     isIndexed(repoId: number): Effect.Effect<boolean, DbError>;
   }
 >()("@cucabot/code-graph/CodeGraph") {
@@ -430,6 +477,287 @@ export class CodeGraph extends Context.Service<
           .limit(limit)
           .pipe(Effect.mapError(dbError));
 
+      const inspect = Effect.fn("CodeGraph.inspect")(function* (
+        repoId: number,
+        options?: { readonly query?: string; readonly limit?: number },
+      ) {
+        const needle = (options?.query ?? "").trim().toLowerCase();
+        const limit = Math.min(200, Math.max(20, options?.limit ?? 120));
+
+        const [files, symbols, edges] = yield* Effect.all([
+          db
+            .select({
+              path: codeFiles.path,
+              language: codeFiles.language,
+              size: codeFiles.size,
+            })
+            .from(codeFiles)
+            .where(eq(codeFiles.repoId, repoId))
+            .pipe(Effect.mapError(dbError)),
+          db
+            .select({
+              path: codeSymbols.path,
+              name: codeSymbols.name,
+              kind: codeSymbols.kind,
+              startLine: codeSymbols.startLine,
+              endLine: codeSymbols.endLine,
+              exported: codeSymbols.exported,
+              signature: codeSymbols.signature,
+            })
+            .from(codeSymbols)
+            .where(eq(codeSymbols.repoId, repoId))
+            .pipe(Effect.mapError(dbError)),
+          db
+            .select({
+              kind: codeEdges.kind,
+              fromPath: codeEdges.fromPath,
+              fromSymbol: codeEdges.fromSymbol,
+              toName: codeEdges.toName,
+              toPath: codeEdges.toPath,
+              line: codeEdges.line,
+            })
+            .from(codeEdges)
+            .where(eq(codeEdges.repoId, repoId))
+            .pipe(Effect.mapError(dbError)),
+        ]);
+
+        if (files.length === 0) {
+          return {
+            indexed: false,
+            totalFiles: 0,
+            totalSymbols: 0,
+            totalEdges: 0,
+            truncated: false,
+            languages: [],
+            nodes: [],
+            edges: [],
+          } satisfies GraphSnapshot;
+        }
+
+        const fileSet = new Set(files.map((file) => file.path));
+        const languageCounts = new Map<string, number>();
+        for (const file of files) {
+          languageCounts.set(file.language, (languageCounts.get(file.language) ?? 0) + 1);
+        }
+        const languages = [...languageCounts.entries()]
+          .map(([language, count]) => ({ language, count }))
+          .toSorted((left, right) => right.count - left.count);
+
+        const symbolsByFile = new Map<string, Array<(typeof symbols)[number]>>();
+        const filesBySymbolName = new Map<string, Set<string>>();
+        for (const sym of symbols) {
+          const list = symbolsByFile.get(sym.path) ?? [];
+          list.push(sym);
+          symbolsByFile.set(sym.path, list);
+          const owners = filesBySymbolName.get(sym.name) ?? new Set<string>();
+          owners.add(sym.path);
+          filesBySymbolName.set(sym.name, owners);
+        }
+
+        // Index explicit file-level imports so call edges can resolve targets accurately.
+        const importsByFrom = new Map<string, Set<string>>();
+        for (const edge of edges) {
+          if (edge.kind === "import" && edge.toPath !== null && fileSet.has(edge.toPath)) {
+            const targets = importsByFrom.get(edge.fromPath) ?? new Set<string>();
+            targets.add(edge.toPath);
+            importsByFrom.set(edge.fromPath, targets);
+          }
+        }
+
+        const resolvedEdges: Array<{
+          readonly from: string;
+          readonly to: string;
+          readonly kind: EdgeKind;
+          readonly fromSymbol: string | null;
+          readonly toName: string;
+          readonly line: number;
+        }> = [];
+        const inDegree = new Map<string, number>();
+        const outDegree = new Map<string, number>();
+
+        const addEdge = (
+          from: string,
+          to: string,
+          kind: EdgeKind,
+          fromSymbol: string | null,
+          toName: string,
+          line: number,
+        ) => {
+          if (from === to || !fileSet.has(from) || !fileSet.has(to)) {
+            return;
+          }
+          resolvedEdges.push({ from, to, kind, fromSymbol, toName, line });
+          outDegree.set(from, (outDegree.get(from) ?? 0) + 1);
+          inDegree.set(to, (inDegree.get(to) ?? 0) + 1);
+        };
+
+        for (const edge of edges) {
+          if (edge.toPath !== null && fileSet.has(edge.toPath)) {
+            addEdge(edge.fromPath, edge.toPath, edge.kind, edge.fromSymbol, edge.toName, edge.line);
+          } else if (edge.kind === "call" || edge.kind === "extends") {
+            const imported = importsByFrom.get(edge.fromPath);
+            const candidates = filesBySymbolName.get(edge.toName);
+            if (imported !== undefined && candidates !== undefined) {
+              for (const candidate of candidates) {
+                if (imported.has(candidate)) {
+                  addEdge(
+                    edge.fromPath,
+                    candidate,
+                    edge.kind,
+                    edge.fromSymbol,
+                    edge.toName,
+                    edge.line,
+                  );
+                }
+              }
+            }
+          }
+        }
+
+        const matchedFiles = new Set<string>();
+        if (needle !== "") {
+          for (const file of files) {
+            const fileSyms = symbolsByFile.get(file.path) ?? [];
+            if (
+              file.path.toLowerCase().includes(needle) ||
+              fileSyms.some(
+                (sym) =>
+                  sym.name.toLowerCase().includes(needle) ||
+                  sym.signature.toLowerCase().includes(needle),
+              )
+            ) {
+              matchedFiles.add(file.path);
+            }
+          }
+        }
+
+        let selectedPaths: ReadonlyArray<string>;
+        if (needle !== "") {
+          const withNeighbors = new Set<string>(matchedFiles);
+          for (const edge of resolvedEdges) {
+            if (matchedFiles.has(edge.from)) {
+              withNeighbors.add(edge.to);
+            } else if (matchedFiles.has(edge.to)) {
+              withNeighbors.add(edge.from);
+            }
+          }
+          selectedPaths = [...withNeighbors]
+            .toSorted((left, right) => {
+              const leftHit = matchedFiles.has(left) ? 1 : 0;
+              const rightHit = matchedFiles.has(right) ? 1 : 0;
+              if (leftHit !== rightHit) {
+                return rightHit - leftHit;
+              }
+              const leftDeg = (inDegree.get(left) ?? 0) + (outDegree.get(left) ?? 0);
+              const rightDeg = (inDegree.get(right) ?? 0) + (outDegree.get(right) ?? 0);
+              return rightDeg - leftDeg || left.localeCompare(right);
+            })
+            .slice(0, limit);
+        } else {
+          selectedPaths = files
+            .toSorted((left, right) => {
+              const leftDeg = (inDegree.get(left.path) ?? 0) + (outDegree.get(left.path) ?? 0);
+              const rightDeg = (inDegree.get(right.path) ?? 0) + (outDegree.get(right.path) ?? 0);
+              if (leftDeg !== rightDeg) {
+                return rightDeg - leftDeg;
+              }
+              const leftSyms = symbolsByFile.get(left.path)?.length ?? 0;
+              const rightSyms = symbolsByFile.get(right.path)?.length ?? 0;
+              return rightSyms - leftSyms || left.path.localeCompare(right.path);
+            })
+            .slice(0, limit)
+            .map((file) => file.path);
+        }
+
+        const selectedSet = new Set(selectedPaths);
+        const fileByPath = new Map(files.map((file) => [file.path, file] as const));
+
+        const groupedEdges = new Map<
+          string,
+          {
+            readonly from: string;
+            readonly to: string;
+            readonly kind: EdgeKind;
+            count: number;
+            samples: Array<{
+              readonly fromSymbol: string | null;
+              readonly toName: string;
+              readonly line: number;
+            }>;
+          }
+        >();
+
+        for (const edge of resolvedEdges) {
+          if (!selectedSet.has(edge.from) || !selectedSet.has(edge.to)) {
+            continue;
+          }
+          const key = `${edge.from}\0${edge.to}\0${edge.kind}`;
+          const existing = groupedEdges.get(key);
+          if (existing === undefined) {
+            groupedEdges.set(key, {
+              from: edge.from,
+              to: edge.to,
+              kind: edge.kind,
+              count: 1,
+              samples: [{ fromSymbol: edge.fromSymbol, toName: edge.toName, line: edge.line }],
+            });
+          } else {
+            existing.count += 1;
+            if (existing.samples.length < 8) {
+              existing.samples.push({
+                fromSymbol: edge.fromSymbol,
+                toName: edge.toName,
+                line: edge.line,
+              });
+            }
+          }
+        }
+
+        const nodes: Array<GraphInspectNode> = selectedPaths.flatMap((path) => {
+          const file = fileByPath.get(path);
+          if (file === undefined) {
+            return [];
+          }
+          const fileSyms = (symbolsByFile.get(path) ?? [])
+            .toSorted((left, right) => left.startLine - right.startLine)
+            .map((sym) => ({
+              name: sym.name,
+              kind: sym.kind,
+              startLine: sym.startLine,
+              endLine: sym.endLine,
+              exported: sym.exported,
+              signature: sym.signature,
+              matched:
+                needle !== "" &&
+                (sym.name.toLowerCase().includes(needle) ||
+                  sym.signature.toLowerCase().includes(needle)),
+            }));
+          return [
+            {
+              path: file.path,
+              language: file.language,
+              size: file.size,
+              symbolCount: fileSyms.length,
+              inDegree: inDegree.get(path) ?? 0,
+              outDegree: outDegree.get(path) ?? 0,
+              matched: matchedFiles.has(path),
+              symbols: fileSyms.slice(0, 60),
+            },
+          ];
+        });
+
+        return {
+          indexed: true,
+          totalFiles: files.length,
+          totalSymbols: symbols.length,
+          totalEdges: resolvedEdges.length,
+          truncated: files.length > selectedPaths.length,
+          languages,
+          nodes,
+          edges: [...groupedEdges.values()],
+        } satisfies GraphSnapshot;
+      });
+
       const isIndexed = (repoId: number) =>
         db
           .select({ path: codeFiles.path })
@@ -450,6 +778,7 @@ export class CodeGraph extends Context.Service<
         dependents,
         relatedTests,
         searchSymbols,
+        inspect,
         isIndexed,
       });
     }),

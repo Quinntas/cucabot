@@ -1,5 +1,5 @@
 import { createApi } from "@cucabot/client";
-import { BRAND, CLI_ENV_API_KEY, CLI_ENV_API_URL } from "@cucabot/contract";
+import { BRAND, CLI_ENV_API_KEY, CLI_ENV_API_URL, type RepositoryView } from "@cucabot/contract";
 import { Option } from "effect";
 import {
   boolFlag,
@@ -39,34 +39,144 @@ const requireAuth = (serverOverride?: string): ActiveAuth => {
   return auth.value;
 };
 
+/** Pure: matches a repository by numeric ID, `owner/name`, or short `name` (case-insensitive). */
+export const matchRepository = (
+  repositories: ReadonlyArray<RepositoryView>,
+  selector: string,
+): Option.Option<RepositoryView> => {
+  const trimmed = selector.trim();
+  if (trimmed === "") {
+    return Option.none();
+  }
+  const lower = trimmed.toLowerCase();
+  const byId = /^\d+$/.test(trimmed)
+    ? repositories.find((repo) => String(repo.id) === trimmed)
+    : undefined;
+  if (byId !== undefined) {
+    return Option.some(byId);
+  }
+  const byFull = repositories.find((repo) => `${repo.owner}/${repo.name}`.toLowerCase() === lower);
+  if (byFull !== undefined) {
+    return Option.some(byFull);
+  }
+  const byName = repositories.filter((repo) => repo.name.toLowerCase() === lower);
+  if (byName.length === 1 && byName[0] !== undefined) {
+    return Option.some(byName[0]);
+  }
+  if (byName.length > 1) {
+    throw new Error(
+      `Multiple repositories named "${trimmed}" found (${byName.map((r) => `${r.owner}/${r.name}`).join(", ")}). Pass owner/name.`,
+    );
+  }
+  return Option.none();
+};
+
+interface ResolvedScope {
+  readonly installationId: number;
+  readonly repoId: number | undefined;
+  readonly repoLabel: string | undefined;
+}
+
 const resolveScope = async (
   api: ReturnType<typeof createApi>,
   repoFlag: string | undefined,
   installationFlag: string | undefined,
-) => {
-  if (repoFlag !== undefined && repoFlag.includes("/")) {
-    const [owner = "", repo = ""] = repoFlag.split("/");
-    const resolved = await api.cliResolveRepo({ owner, repo });
-    return { installationId: resolved.installationId, repoId: resolved.repoId, resolved };
+): Promise<ResolvedScope> => {
+  const explicitInstallation =
+    installationFlag !== undefined && !Number.isNaN(Number(installationFlag))
+      ? Number(installationFlag)
+      : undefined;
+
+  if (repoFlag !== undefined && repoFlag.trim() !== "") {
+    const target = repoFlag.trim();
+    if (target.includes("/")) {
+      const [owner = "", repo = ""] = target.split("/");
+      const resolved = await api.cliResolveRepo({ owner, repo });
+      return {
+        installationId: resolved.installationId,
+        repoId: resolved.repoId,
+        repoLabel: `${resolved.owner}/${resolved.name}`,
+      };
+    }
+    const installationIds =
+      explicitInstallation !== undefined
+        ? [explicitInstallation]
+        : (await api.installations()).map((item) => item.id);
+    const lists = await Promise.all(
+      installationIds.map(async (instId) => ({
+        instId,
+        repos: await api.repositories(instId),
+      })),
+    );
+    for (const { instId, repos } of lists) {
+      const matched = matchRepository(repos, target);
+      if (Option.isSome(matched)) {
+        return {
+          installationId: instId,
+          repoId: matched.value.id,
+          repoLabel: `${matched.value.owner}/${matched.value.name}`,
+        };
+      }
+    }
+    throw new Error(
+      `Repository "${target}" not found. Run \`${BRAND.cliCommand} repos list\` to see available repositories.`,
+    );
   }
+
   const detected = await detectOriginRepo();
   if (Option.isSome(detected)) {
     try {
       const resolved = await api.cliResolveRepo(detected.value);
-      return { installationId: resolved.installationId, repoId: resolved.repoId, resolved };
+      return {
+        installationId: resolved.installationId,
+        repoId: resolved.repoId,
+        repoLabel: `${resolved.owner}/${resolved.name}`,
+      };
     } catch {
       // Repo may not be synced yet; fall back to the user's first installation.
     }
   }
-  if (installationFlag !== undefined && !Number.isNaN(Number(installationFlag))) {
-    return { installationId: Number(installationFlag), repoId: undefined, resolved: undefined };
+  if (explicitInstallation !== undefined) {
+    return { installationId: explicitInstallation, repoId: undefined, repoLabel: undefined };
   }
   const installations = await api.installations();
   const [first] = installations;
   if (first === undefined) {
     throw new Error("No installations linked to your account. Open the dashboard and sync first.");
   }
-  return { installationId: first.id, repoId: undefined, resolved: undefined };
+  return { installationId: first.id, repoId: undefined, repoLabel: undefined };
+};
+
+const toggleRepositories = async (
+  api: ReturnType<typeof createApi>,
+  enabled: boolean,
+  targets: ReadonlyArray<string>,
+  installationFlag: string | undefined,
+  json: boolean,
+): Promise<number> => {
+  const effectiveTargets = targets.length === 0 ? [undefined] : targets;
+  const results = await Promise.all(
+    effectiveTargets.map(async (target) => {
+      const scope = await resolveScope(api, target, installationFlag);
+      if (scope.repoId === undefined) {
+        throw new Error(
+          "Specify a repository (owner/repo, repo name, or ID) or run inside a synced git repo.",
+        );
+      }
+      await api.setRepositoryEnabled(scope.installationId, scope.repoId, enabled);
+      const repository = scope.repoLabel ?? `#${scope.repoId}`;
+      return { id: scope.repoId, repository, enabled };
+    }),
+  );
+
+  if (json) {
+    printJson(results.length === 1 ? results[0] : results);
+  } else {
+    for (const item of results) {
+      print(`${item.enabled ? "Enabled" : "Disabled"} ${item.repository} (#${item.id}).`);
+    }
+  }
+  return 0;
 };
 
 /** Executes a CLI invocation and returns the desired process exit code. */
@@ -88,10 +198,7 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
     case "login": {
       const existing = Option.getOrUndefined(resolveAuth(serverOverride));
       const serverUrl =
-        serverOverride ??
-        process.env[CLI_ENV_API_URL] ??
-        existing?.serverUrl ??
-        "http://localhost:3091";
+        serverOverride ?? process.env[CLI_ENV_API_URL] ?? existing?.serverUrl ?? BRAND.url;
       await runBrowserLogin({ serverUrl, noBrowser: boolFlag(parsed, "no-browser") });
       return 0;
     }
@@ -401,15 +508,40 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
       return 0;
     }
 
+    case "enable":
+    case "disable": {
+      const auth = requireAuth(serverOverride);
+      const api = createApi(auth.serverUrl, undefined, auth.token);
+      const repoFlag = stringFlag(parsed, "repo");
+      const targets =
+        parsed.positionals.length > 0
+          ? parsed.positionals
+          : repoFlag === undefined
+            ? []
+            : [repoFlag];
+      return toggleRepositories(
+        api,
+        parsed.command === "enable",
+        targets,
+        stringFlag(parsed, "installation"),
+        json,
+      );
+    }
+
     case "repos": {
       const auth = requireAuth(serverOverride);
       const api = createApi(auth.serverUrl, undefined, auth.token);
       const sub = parsed.positionals[0] ?? "list";
-      const scope = await resolveScope(
-        api,
-        parsed.positionals[1] ?? stringFlag(parsed, "repo"),
-        stringFlag(parsed, "installation"),
-      );
+      const installationFlag = stringFlag(parsed, "installation");
+      const repoFlag = stringFlag(parsed, "repo");
+
+      if (sub === "enable" || sub === "disable") {
+        const rest = parsed.positionals.slice(1);
+        const targets = rest.length > 0 ? rest : repoFlag === undefined ? [] : [repoFlag];
+        return toggleRepositories(api, sub === "enable", targets, installationFlag, json);
+      }
+
+      const scope = await resolveScope(api, parsed.positionals[1] ?? repoFlag, installationFlag);
       if (sub === "list") {
         const repos = await api.repositories(scope.installationId);
         if (json) {
@@ -423,19 +555,18 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
         return 0;
       }
       if (scope.repoId === undefined) {
-        throw new Error("Specify a repository (owner/repo) or run inside a synced git repo.");
-      }
-      if (sub === "enable" || sub === "disable") {
-        await api.setRepositoryEnabled(scope.installationId, scope.repoId, sub === "enable");
-        print(`${sub === "enable" ? "Enabled" : "Disabled"} repository #${scope.repoId}.`);
-        return 0;
+        throw new Error(
+          "Specify a repository (owner/repo, repo name, or ID) or run inside a synced git repo.",
+        );
       }
       if (sub === "reindex") {
         const res = await api.reindex(scope.installationId, scope.repoId);
         if (json) {
           printJson(res);
         } else {
-          print(`Queued re-index at ${res.sha.slice(0, 7)}.`);
+          print(
+            `Queued re-index for ${scope.repoLabel ?? `#${scope.repoId}`} at ${res.sha.slice(0, 7)}.`,
+          );
         }
         return 0;
       }

@@ -37,7 +37,7 @@ export const applyReviewFix = Effect.fn("applyReviewFix")(function* (input: Revi
       ? comment
       : yield* input.client.getReviewComment(input.coordinates, comment.in_reply_to_id);
   const reply = (body: string) =>
-    input.client.replyToReviewComment(input.coordinates, input.number, input.commentId, body);
+    input.client.replyToReviewComment(input.coordinates, input.number, target.id, body);
   const decline = (reason: string) =>
     reply(`@${input.author} I couldn't apply a fix: ${reason}`).pipe(
       Effect.as({ _tag: "Declined", reason } satisfies ReviewFixOutcome),

@@ -1,5 +1,6 @@
 import { AGENT_RUN_LABELS, formatDuration, formatTimestamp } from "@cucabot/client";
 import { AgentRunKind, type RepositoryView, type RunView } from "@cucabot/contract";
+import { Button } from "@cucabot/ui/components/button";
 import {
   Select,
   SelectContent,
@@ -9,8 +10,8 @@ import {
 } from "@cucabot/ui/components/select";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Activity } from "lucide-react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { Activity, ArrowUpRight } from "lucide-react";
 import { useMemo } from "react";
 import { StatusBadge } from "#components/badges";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
@@ -34,7 +35,7 @@ export const Route = createFileRoute("/_app/$installationId/activity")({
 
 const helper = createColumnHelper<DataTableFeatures, RunView>();
 
-const runColumns = (repositories: ReadonlyMap<number, RepositoryView>) =>
+const runColumns = (installationId: number, repositories: ReadonlyMap<number, RepositoryView>) =>
   helper.columns([
     helper.accessor("createdAt", {
       header: "When",
@@ -98,6 +99,24 @@ const runColumns = (repositories: ReadonlyMap<number, RepositoryView>) =>
         <span className="font-mono text-xs tabular-nums">{formatDuration(getValue() / 1000)}</span>
       ),
     }),
+    helper.display({
+      id: "details",
+      header: "",
+      cell: ({ row }) =>
+        row.original.kind === "review" ? (
+          <div className="flex justify-end">
+            <Button size="xs" variant="ghost" asChild>
+              <Link
+                to="/$installationId/reviews/$reviewId"
+                params={{ installationId, reviewId: row.original.id }}
+              >
+                Details
+                <ArrowUpRight className="size-3" />
+              </Link>
+            </Button>
+          </div>
+        ) : null,
+    }),
   ]);
 
 const ALL = "all";
@@ -111,8 +130,12 @@ function ActivityPage() {
   const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
   const activeRepo = repositories.find((candidate) => candidate.id === repo);
   const columns = useMemo(
-    () => runColumns(new Map(repositories.map((repository) => [repository.id, repository]))),
-    [repositories],
+    () =>
+      runColumns(
+        installationId,
+        new Map(repositories.map((repository) => [repository.id, repository])),
+      ),
+    [installationId, repositories],
   );
 
   const kindFilter = (

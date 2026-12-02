@@ -110,17 +110,19 @@ export function DataTable<TData extends RowData>({
                 {group.headers.map((header) => {
                   const sorted = header.column.getIsSorted();
                   return (
-                    <TableHead key={header.id} className="h-10 px-3 text-xs font-medium">
+                    <TableHead key={header.id} className="h-10 px-4 text-xs font-medium">
                       {header.isPlaceholder ? null : header.column.getCanSort() ? (
-                        <button
+                        <Button
                           type="button"
-                          className="inline-flex items-center gap-1 hover:text-foreground"
+                          variant="ghost"
+                          size="sm"
+                          className="-ml-2 h-7 gap-1 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
                           onClick={header.column.getToggleSortingHandler()}
                         >
                           <table.FlexRender header={header} />
                           {sorted === "asc" ? <ArrowUp className="size-3" /> : null}
                           {sorted === "desc" ? <ArrowDown className="size-3" /> : null}
-                        </button>
+                        </Button>
                       ) : (
                         <table.FlexRender header={header} />
                       )}
@@ -141,7 +143,10 @@ export function DataTable<TData extends RowData>({
               table.getRowModel().rows.map((row) => (
                 <TableRow key={row.id}>
                   {row.getAllCells().map((cell) => (
-                    <TableCell key={cell.id} className={cn("px-3 py-2.5 align-middle")}>
+                    <TableCell
+                      key={cell.id}
+                      className={cn("px-4 py-3 align-middle whitespace-normal")}
+                    >
                       <table.FlexRender cell={cell} />
                     </TableCell>
                   ))}

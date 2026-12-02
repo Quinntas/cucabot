@@ -2,187 +2,314 @@
 
 A self-hosted AI code reviewer for GitHub. Bring your own model key, or sign in with your
 GitHub (GitHub Models) or Google (Vertex AI) account. It reviews pull requests with a
-code graph of the repository, learns from feedback your team acts on, fixes failing CI and
-answers questions in PR threads.
+tree-sitter code graph of the repository, learns durable conventions from resolved review threads
+and merged PRs, fixes failing CI, answers questions in PR threads, and ships with a thin Bun CLI
+and Agent Skill.
 
 - **Backend:** Bun workspaces, Effect 4, Drizzle (Postgres), Better Auth, TypeScript 7.
-- **Dashboard:** TanStack Start, Router, Query, Table and Form, with shadcn/ui on Tailwind CSS v4.
-- **Design:** brand, style guide, product references and dashboard information architecture are in [`docs/`](docs/README.md).
+- **Dashboard:** TanStack Start, Router, Query, Table, and Form, with shadcn/ui on Tailwind CSS v4.
+- **CLI & Skill:** Thin Bun CLI (`cucabot`) + Agent Skill (`skills/cucabot/SKILL.md`) for Claude Code, Cursor, Antigravity, Codex, and T3 Code.
+- **Branding:** Single-file rebranding via [`brand.config.json`](brand.config.json) + `bun run brand:sync`.
+- **Design docs:** Brand, style guide, and dashboard information architecture live in [`docs/`](docs/README.md).
 
 ## Features
 
 | Area | What it does |
 | --- | --- |
-| **Reviews** | Auto review on open / push (incremental) / draft / after CI · multi-pass (correctness, security, design) · severity + blocker + confidence · committable suggestions · **Ready to Merge / Needs Changes** · optional approve / request changes · check run |
-| **Noise control** | Sensitivity (low/medium/high) · skip globs · excluded labels/users · resolve a thread or 👎 to dismiss forever · suppress repeated issues · outside-diff findings |
-| **Code graph** | tree-sitter (TS/TSX/JS/Python/Go/Java/Rust) symbols, imports, calls, heritage, test links · incremental re-index on push · callers, outbound definitions, import dependents (recursive) and related tests injected into every review within a token budget |
-| **Guidelines** | Directory-scoped `REVIEW.md` (deeper wins) · file-pattern instructions · org-wide shared rules repo (owner / pick / excluded, max 12 per review) · read from the base branch only |
-| **Review memory** | Learns only from findings the author fixed (bugs, security, error handling) · confidence grows with repetition · aging / archived / protected lifecycle · org-wide norms promoted from ≥2 repos |
-| **Agents** | CI fixer (logs → root cause → minimal patch → commit) · review fixer (`fix this`) · weekly Dependabot/Renovate bundle · release notes · SOC 2 compliance scan · PR Q&A |
+| **Per-repo opt-in & scoping** | Repositories are opt-in (off by default); configure settings, models, guidelines, memory, and integrations org-wide or per-repository via the sidebar scope picker, with copy-between-repos for memory and guidelines |
+| **Reviews** | Full PR reviews (batched by LLM token budget, no artificial file or comment caps) · auto review on open / push (incremental) / draft / after CI · multi-pass (correctness, security, design) · severity + blocker + confidence · committable suggestions · **Ready to Merge / Needs Changes** · checkbox re-review · optional approve / request changes · GitHub check run |
+| **Summaries** | Sticky Optibot-style PR summaries (`basic` default, optional `detailed` walkthrough) |
+| **Noise control & threads** | Sensitivity (`low`/`medium`/`high`) · skip globs · excluded labels/users · resolve a thread or react 👎 to dismiss · suppress repeated issues · outside-diff findings · optional automatic follow-up replies in the same review thread (`reviews.replyToThreads`) |
+| **Code graph** | tree-sitter (TS/TSX/JS/Python/Go/Java/Rust) symbols, imports, calls, heritage, test links · incremental re-index on push · callers, outbound definitions, import dependents, and related tests injected into every review |
+| **Guidelines** | Directory-scoped `REVIEW.md` (deeper wins) · file-pattern instructions · org-wide or per-repo shared rules repo (owner / pick / excluded) · read from the base branch only |
+| **Review memory** | Learns immediately when a review thread with replies is resolved (even if the PR is never merged) and from fixed findings on merged PRs · confidence grows with repetition · aging / archived / protected lifecycle · org-wide norms promoted from ≥2 repos |
+| **Agents** | CI fixer (logs → root cause → minimal patch → commit) · review fixer (`fix this`) · weekly Dependabot/Renovate bundle · release notes · SOC 2 compliance scan · PR thread Q&A |
 | **Security** | Deterministic secret scanner on added lines (provider tokens, keys, connection strings, high-entropy assignments) |
-| **Integrations** | Jira issue-key validation (title → branch) · weekly Slack digest |
-| **Insights** | PR cycle time (first review / merge), activity, contributors, finding acceptance rate, agent runs, models |
+| **Integrations** | Jira issue-key validation · ClickUp task validation · Notion PR summary sync · weekly Slack digest |
+| **CLI & Agent Skill** | Thin Bun client with browser-once login (90-day token) for local reviews, summaries, security scans, code-graph impact, codebase Q&A, remote PR commands, and repo enable/disable |
+| **Insights & orgs** | PR cycle time, activity log, contributors, finding acceptance rate, agent runs, model usage, and organization member management |
 
-### Commands (PR comments)
+## PR Commands
 
 | Command | Effect |
 | --- | --- |
-| `#cucabot review` / `cucabot can you review this` | Review changes since the last review |
-| `#cucabot full review` | Review the whole PR |
+| `#cucabot review` / `@cucabot review` | Review changes since the last review |
+| `#cucabot full review` / check `re-review this PR` box | Review the whole PR |
 | `#cucabot summary` | Regenerate the sticky summary |
-| `#cucabot release notes` | Features / improvements / fixes / breaking |
-| `#cucabot compliance` | SOC 2 scan of the diff |
-| `@cucabot fix this` (reply to a review comment) | Commit the fix to the branch |
-| `@cucabot <question>` | Answer using the diff, graph and team memory |
-| `#cucabot help` | List commands |
+| `#cucabot release notes` | Generate features / improvements / fixes / breaking notes |
+| `#cucabot compliance` | Run a security / SOC 2 compliance scan of the diff |
+| `@cucabot fix this` (reply to a review comment) | Commit the fix to the PR branch |
+| `@cucabot <question>` | Answer using the thread, diff, code graph, and team memory |
+| `#cucabot help` | List available commands |
 
-## Models: BYOK or your own account (official routes only)
+When **Reply to review thread follow-ups** (`reviews.replyToThreads`) is enabled, replying directly
+to any cucabot review comment automatically posts a follow-up answer in the same thread without
+needing `@cucabot`.
 
-| Provider | How | Notes |
+## Thin Bun CLI & Agent Skill
+
+The CLI is a thin client: it sends only your local diff and changed file snapshots to your
+self-hosted server, where models, repo guidelines, memory, and the code graph run.
+
+```bash
+# Install globally with Bun
+bun install -g github:Quinntas/cucabot
+
+# Or from a local checkout
+bun skills/cucabot/scripts/install.ts
+
+# Authenticate once in your browser (stores a 90-day personal token)
+cucabot login --server http://localhost:3091
+
+# Check auth & detected repository
+cucabot status
+
+# Local repository workflows (add --json for machine-readable output)
+cucabot review --agent
+cucabot review --branch origin/main
+cucabot security --branch origin/main
+cucabot summary --branch origin/main
+cucabot graph --branch origin/main
+cucabot ask "What could break if I change token verification?"
+
+# Manage repositories & trigger remote PR jobs
+cucabot repos list
+cucabot enable Quinntas/cucabot
+cucabot disable Quinntas/cucabot
+cucabot pr review 42
+
+# Mint a headless CI token
+cucabot setup ci --label "GitHub Actions" --ttl 180
+```
+
+### Claude Code / Agent Skill installation
+
+```bash
+claude plugin marketplace add Quinntas/cucabot
+claude plugin install cucabot@cucabot
+```
+
+Other coding agents (Cursor, Antigravity, Codex, T3 Code) can load
+[`skills/cucabot/SKILL.md`](skills/cucabot/SKILL.md) directly.
+
+## Models: BYOK or Your Own Account
+
+| Provider | Auth | Notes |
 | --- | --- | --- |
 | `openai`, `anthropic`, `gemini`, `openrouter`, `ollama`, `openai-compatible` | API key (encrypted at rest with `ENCRYPTION_KEY`) | `ollama` needs no key; `openai-compatible` needs a base URL |
 | `github-models` | Sign in with GitHub | User token of the GitHub App → `models.github.ai` |
-| `vertex` | Sign in with Google | `cloud-platform` scope (offline) → Vertex AI OpenAI-compatible endpoint; needs `options.project` (+ `location`, default `global`) |
+| `vertex` | Sign in with Google | `cloud-platform` scope (offline) → Vertex AI OpenAI-compatible endpoint (`options.project`, optional `location`) |
 
-Each credential stores a `reviewModel` and an optional `fastModel` (summaries, notes, memory).
-Repos can override with `models.review` / `models.fast` (`provider:model` or just a model name).
+Each credential stores a `reviewModel` and an optional `fastModel` (summaries, release notes, memory).
+Credentials can be scoped org-wide or per-repository; `.cucabot.json` can also override `models.review` and `models.fast`.
 
 ## Architecture
 
-```
-apps/server            composition root only: layers + role (server | worker | all)
-apps/web               dashboard (TanStack Start): routes + app components, /api/* proxy, serve.ts
+```text
+brand.config.json        centralized product, CLI, env, token, and skill names
+scripts/sync-brand.ts    syncs brand.config.json into package.json, skill, and plugin manifests
+skills/cucabot/          Agent Skill (SKILL.md + Bun installer script)
+.claude-plugin/          Claude Code plugin & marketplace manifests
+apps/
+  server                 composition root only: Effect layers + role (server | worker | all)
+  web                    dashboard (TanStack Start): routes, shadcn components, /api/* & /webhooks/* proxy
+  cli                    thin Bun CLI entrypoint
 packages/
-  contract             API request/response schemas + .cucabot.json schema, shared by server and web
-  ui                   shadcn/ui components, theme hook and design tokens (globals.css)
-  client               typed API client, TanStack Query options, Better Auth client, formatters
-  core                 shared pure helpers (text, globs, ids, errors)
-  config               env config (Effect Config) + .cucabot.json schema with defaults
-  db                   Drizzle schema, Effect Postgres driver, migrations
-  jobs                 Postgres job queue (SKIP LOCKED, backoff, dedupe), worker, cron
-  github               App JWT + cached installation tokens, typed REST client, webhooks, diff parser, git checkout
-  auth                 Better Auth (GitHub/Google, encrypted OAuth tokens) + AES-GCM vault
-  tenancy              installations, repositories, members, org settings, secrets
-  credentials          BYOK keys + account-based credentials, resolution with env fallback
-  llm                  Effect AI providers (OpenAI-compatible, Anthropic), structured output, retries
-  code-graph           tree-sitter parsing, graph store, graph queries, review context builder
-  guidelines           REVIEW.md scoping, pattern rules, shared rules repo
-  memory               learned patterns, lifecycle, norms
-  security             secret scanner, SOC 2 compliance pass
-  review               review pipeline, post-processing, verdict, rendering, summaries, stores
-  commands             PR comment command parser
-  agents               CI fixer, review fixer, dependency bundler, release notes, Q&A
-  integrations         Jira, Slack
-  insights             metrics + digest
-  automations          webhook → actions routing, job handlers, schedules
-  http                 webhook endpoint, Better Auth mount, REST API
+  contract               API schemas, brand config, CLI schemas, and .cucabot.json schema
+  ui                     shadcn/ui components, theme hook, and Tailwind v4 tokens
+  client                 typed REST client (cookie + Bearer), TanStack Query keys, Better Auth client
+  cli                    CLI argument parser, credentials store, git diff helpers, browser OAuth login
+  core                   shared pure helpers (text, globs, ids, errors)
+  config                 env config (Effect Config) + repo config resolution
+  db                     Drizzle schema, Effect Postgres driver, SQL migrations
+  jobs                   Postgres job queue (SKIP LOCKED, backoff, dedupe), worker, cron
+  github                 App JWT + cached installation tokens, typed REST client, webhooks, diff parser, checkout
+  auth                   Better Auth (GitHub/Google) + CLI Bearer token auth + AES-GCM vault
+  tenancy                installations, repos (opt-in), members, scoped org/repo settings
+  credentials            encrypted model credentials & OAuth account token refresh
+  llm                    model routing + official provider clients
+  code-graph             tree-sitter parser, symbol/edge graph, incremental indexer, context builder
+  guidelines             REVIEW.md discovery, pattern rules, shared rules sync
+  memory                 thread & PR feedback extraction, lifecycle maintenance, norm promotion
+  security               deterministic secret scanner + compliance scan
+  review                 planning, batching, multi-pass reviewer, post-processing, Optibot-style rendering
+  agents                 Q&A thread responder, review fixer, CI fixer, dependency bundler, release notes
+  integrations           Jira, ClickUp, Notion, and Slack integrations
+  insights               cycle time, finding acceptance, contributor & agent metrics
+  commands               PR comment command & checkbox parser
+  automations            webhook router, job handlers, schedules
+  http                   REST API router (dashboard + CLI endpoints) & webhook endpoint
 ```
 
-Rules of the codebase: business logic lives in packages (the app only wires layers), domain logic
-is pure functions, side effects are Effect services provided through Layers, errors are typed
-(`Schema.TaggedError`), and all external input is decoded with `Schema`.
+## Self-Hosting with Docker
 
-## Setup
+### 1. Create a GitHub App
 
-### Docker + Cloudflare Tunnel (recommended)
+In GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**:
 
-The dashboard proxies both `/api/*` and `/webhooks/*` to the API server, so a single Cloudflare Tunnel pointing to `http://web:3001` exposes the dashboard, OAuth callbacks, and GitHub webhooks under one HTTPS URL (`PUBLIC_URL`).
+- **Callback URL:** `<PUBLIC_URL>/api/auth/callback/github`
+- **Webhook URL:** `<PUBLIC_URL>/webhooks/github` (for local testing, you can forward webhooks with `smee.io`)
+- **Repository permissions:** Contents **RW**, Pull requests **RW**, Issues **RW**, Checks **RW**, Actions **R**, Commit statuses **R**, Metadata **R**
+- **Organization permissions:** Members **R**
+- **Account permissions:** Models **R** *(optional, for GitHub Models sign-in)*
+- **Subscribe to events:** Pull request, Pull request review, Pull request review comment, Pull request review thread, Issue comment, Workflow run, Push
 
-1. **Copy env:** `cp .env.example .env` and fill in `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`, and your GitHub App credentials (below).
-2. **Choose a Cloudflare Tunnel mode:**
-   - **Named tunnel (stable domain):** In Cloudflare Zero Trust → **Networks → Tunnels**, create a Cloudflared tunnel, copy its token into `CLOUDFLARE_TUNNEL_TOKEN` in `.env`, add a Public Hostname (e.g. `cucabot.yourdomain.com`) pointing to service `http://web:3001`, set `PUBLIC_URL=https://cucabot.yourdomain.com`, and start:
-     ```sh
-     docker compose --profile tunnel up -d --build
-     ```
-   - **Quick tunnel (no Cloudflare account or domain):** Start with the `quick-tunnel` profile to get a temporary `https://<random>.trycloudflare.com` URL:
-     ```sh
-     docker compose --profile quick-tunnel up -d --build
-     docker compose --profile quick-tunnel logs -f cloudflared-quick
-     ```
-     Copy the printed `https://*.trycloudflare.com` URL into `PUBLIC_URL` in `.env`, update your GitHub App URLs, and restart the stack (`docker compose --profile quick-tunnel up -d`).
-3. **GitHub App** (Settings → Developer settings → GitHub Apps):
-   - Webhook URL: `PUBLIC_URL/webhooks/github`, secret = `GITHUB_WEBHOOK_SECRET`
-   - Callback URL: `PUBLIC_URL/api/auth/callback/github` (user tokens expire + refresh: on)
-   - Repository permissions: Contents **RW**, Pull requests **RW**, Issues **RW**, Checks **RW**, Actions **R**, Commit statuses **R**, Metadata **R**
-   - Organization permissions: Members **R** (admin detection for the API)
-   - Account permissions: Models **R** (only for GitHub Models sign-in)
-   - Events: Pull request, Issue comment, Pull request review comment, Pull request review thread, Workflow run, Push (installation events are always sent)
-4. **Google (optional):** OAuth client with redirect `PUBLIC_URL/api/auth/callback/google`; enable the Vertex AI API in the project you will use.
+*(Optional)* For Google / Vertex AI sign-in, create a Google OAuth client with redirect `<PUBLIC_URL>/api/auth/callback/google` and enable the Vertex AI API.
 
-Migrations run automatically on startup. Local access is also bound on `127.0.0.1:${WEB_PORT:-3091}` (dashboard) and `127.0.0.1:${SERVER_PORT:-3000}` (API).
+### 2. Configure `.env` and start
+
+```bash
+cp .env.example .env
+# Fill in GitHub App credentials, ENCRYPTION_KEY, AUTH_SECRET, and PUBLIC_URL
+docker compose up -d --build --wait
+```
+
+Migrations run automatically on startup. Services listen on:
+- Dashboard (and `/api/*` + `/webhooks/*` proxy): `http://localhost:3091` (`WEB_PORT`)
+- API server: `http://localhost:3000` (`SERVER_PORT`)
+- Postgres: `127.0.0.1:5432`
+
+Optional Cloudflare Tunnel profiles are included in [`docker-compose.yml`](docker-compose.yml):
+- Named tunnel: `docker compose --profile tunnel up -d` (requires `CLOUDFLARE_TUNNEL_TOKEN`)
+- Quick tunnel: `docker compose --profile quick-tunnel up -d`
+
+### Deploying on Dokploy (Two Applications, e.g. `https://cucabot.com`)
+
+Create one PostgreSQL database service and **two separate Dokploy Applications** pointing to the same Git repository (both with **Docker Context Path** `.`):
+
+1. **PostgreSQL service** (`postgres:17-alpine`) — copy its internal connection URL.
+2. **Server application (`cucabot-server`)**
+   - **Build Type:** Dockerfile
+   - **Docker File:** `apps/server/Dockerfile`
+   - **Docker Context Path:** `.`
+   - **Container Port:** `3000` (internal only — does not need a public domain)
+   - **Volume Mount:** mount persistent storage at `/data/cache` (for git clones / code-graph indexing)
+   - **Env vars:** `DATABASE_URL`, `PUBLIC_URL=https://cucabot.com`, `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`, `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (optional: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TRUSTED_ORIGINS`)
+3. **Web application (`cucabot-web`)**
+   - **Build Type:** Dockerfile
+   - **Docker File:** `apps/web/Dockerfile`
+   - **Docker Context Path:** `.`
+   - **Container Port:** `3001`
+   - **Domain:** `https://cucabot.com` (HTTPS via Traefik)
+   - **Env vars:** `PORT=3001`, `CUCABOT_API_URL=http://<server-app-internal-hostname>:3000` (same-origin `/api/*` and `/webhooks/*` proxy to the server app)
+4. **GitHub App URLs:**
+   - Callback URL: `https://cucabot.com/api/auth/callback/github`
+   - Webhook URL: `https://cucabot.com/webhooks/github`
 
 ### Local development (without app containers)
 
-1. Start Postgres only: `docker compose up -d postgres`
-2. `cp .env.example .env`, fill it in, then `bun install` and `bun run dev` (API on `:3000`).
-   Migrations run on startup (`bun run db:generate` after schema changes).
-3. **Dashboard:** `PORT=3091 bun run dev:web` (proxies `/api/*` and `/webhooks/*` to `CUCABOT_API_URL`).
-   For production: `bun run build:web && bun run start:web`.
+```bash
+docker compose up -d postgres
+cp .env.example .env
+bun install
+bun run dev          # API server & worker on :3000
+bun run dev:web      # Dashboard on :3091 (proxies /api/* and /webhooks/* to CUCABOT_API_URL)
+```
 
-### Dashboard
+## Dashboard
 
-Sign in with GitHub or Google, then **Sync installations** to see the orgs your GitHub account can
-manage (org admins get write access; members are read-only).
+Sign in with GitHub or Google, click **Sync installations**, and enable the repositories you want
+cucabot to monitor. Use the **Scope** selector in the sidebar to switch between **All repositories**
+(org defaults) and any individual repository.
 
-| Page | What you do there |
+| Page | Purpose |
 | --- | --- |
-| Overview | KPIs for 7/14/30/90 days: PRs, time to first review, time to merge, findings, acted-on rate; findings by severity and category; agent runs; top contributors |
-| Activity | Every agent run: reviews, summaries, CI fixes, indexing (auto-refreshes) |
-| Repositories | Code-graph index status and re-index |
-| Memory | Learned patterns, org norms and archived memories: edit, pin, disable, archive |
-| Guidelines | Shared rules repo, rule modes (pick / always / excluded), `REVIEW.md` how-to |
-| Models | Connect GitHub/Google accounts, add API keys or account credentials, choose the default |
-| Integrations | Jira (issue-key validation) and Slack (weekly digest) |
-| Settings | Org-wide review defaults (`.cucabot.json` in a repo overrides them) |
+| **Overview** | KPIs (7/14/30/90d): PRs, time to first review/merge, findings, acceptance rate, severity/category breakdown, contributors |
+| **Activity** | Live feed of review, summary, Q&A, memory, CI fix, and indexing runs |
+| **Repositories** | Opt-in enable/disable toggle per repo, code-graph status, and manual re-index |
+| **Settings** | Reviews (triggers, sensitivity, approvals, thread follow-ups), exclusions, agents & summaries, code graph (org or per-repo) |
+| **Models** | Connect GitHub/Google accounts, add API keys or account credentials, pick review & fast models (org or per-repo) |
+| **Guidelines** | Shared rules repo, rule modes (`pick` / `always` / `excluded`), copy rules across repos |
+| **Memory** | Learned repo & org-norm patterns: edit, pin, disable, archive, or copy across repos |
+| **Integrations** | Jira, ClickUp, Notion, and Slack settings & encrypted secrets (org or per-repo) |
+| **Members** | Invite team members and manage admin/member roles |
+| **CLI & Skill** | CLI install & login snippets, Agent Skill commands, and personal/CI token management |
 
-The dashboard is client-rendered behind sign-in. Every API response is decoded with
-`@cucabot/contract`, so drift between server and client fails loudly instead of rendering wrong data.
+## Repository Config (`.cucabot.json`)
 
-### Repository config (`.cucabot.json`, read from the base branch)
+Read from the repository's base branch. Overrides org defaults and per-repo dashboard overrides.
 
 ```jsonc
 {
   "reviews": {
-    "auto": true, "onPush": true, "onDraft": false, "afterWorkflow": false,
-    "allowApprove": false, "requestChanges": false, "codeSuggestions": true,
-    "outsideDiffComments": false, "suppressRepeated": false, "sensitivity": "medium",
-    "skipFiles": [], "excludedLabels": [], "excludedUsers": [], "maxFiles": 80, "maxComments": 25
+    "auto": true,
+    "onPush": true,
+    "onDraft": false,
+    "afterWorkflow": false,
+    "allowApprove": false,
+    "requestChanges": false,
+    "codeSuggestions": true,
+    "outsideDiffComments": false,
+    "suppressRepeated": false,
+    "replyToThreads": false,
+    "sensitivity": "medium",
+    "skipFiles": [],
+    "excludedLabels": [],
+    "excludedUsers": []
   },
-  "summary": { "auto": true, "level": "detailed" },
+  "summary": { "auto": true, "level": "basic" },
   "guidelines": {
-    "files": [], "autoDetect": ["**/REVIEW.md"],
+    "files": [],
+    "autoDetect": ["**/REVIEW.md"],
     "patterns": [{ "pattern": "**/migrations/*.sql", "instructions": "No destructive migrations." }]
   },
-  "models": { "review": "anthropic:your-model", "fast": "your-fast-model" },
-  "agents": { "ciFixer": false, "reviewFixer": true, "dependencyBundler": false, "securityScan": true, "maxCiFixAttempts": 2 },
+  "models": { "review": "anthropic:claude-sonnet-4-6", "fast": "claude-haiku-4-5" },
+  "agents": {
+    "ciFixer": false,
+    "reviewFixer": true,
+    "dependencyBundler": false,
+    "securityScan": true,
+    "maxCiFixAttempts": 2
+  },
   "codeGraph": { "enabled": true, "depth": 2, "contextTokens": 12000, "maxFileBytes": 400000 },
-  "integrations": { "jiraValidation": false, "slackDigest": false }
+  "integrations": {
+    "jiraValidation": false,
+    "slackDigest": false,
+    "clickupValidation": false,
+    "notionSync": false
+  }
 }
 ```
 
-Org-wide defaults use the same shape under `defaults` in the installation settings (API).
+## Renaming the Project
 
-### REST API (session cookie from Better Auth)
+Edit [`brand.config.json`](brand.config.json) (name, display name, CLI binary/package, GitHub repo,
+env/token prefixes, comment marker, config filename) and run:
+
+```bash
+bun run brand:sync
+```
+
+This updates `package.json`, `apps/cli/package.json`, the Agent Skill (`SKILL.md` + installer), and
+`.claude-plugin/` manifests automatically.
+
+## REST API
+
+Accepts either Better Auth session cookies or `Authorization: Bearer <cli-token>`. Scoped endpoints
+accept `?repoId=<id>` for per-repository overrides.
 
 | Method & path | Purpose |
 | --- | --- |
-| `POST /api/auth/sign-in/social` `{ "provider": "github" \| "google" }` | Sign in (Better Auth) |
-| `GET /api/me` · `POST /api/installations/sync` · `GET /api/installations` | Session, sync memberships from GitHub, list installations |
-| `GET /api/installations/:id/repositories` · `POST …/repositories/:repoId/reindex` | Repositories, rebuild the code graph |
-| `GET\|PUT /api/installations/:id/settings` | Org settings: `defaults`, `sharedRules`, `jira` |
-| `PUT\|DELETE /api/installations/:id/secrets/:name` | `jira_token`, `slack_webhook_url` |
-| `GET /api/installations/:id/credentials` · `POST …/credentials/api-key` · `POST …/credentials/account` · `POST …/credentials/:cid/default` · `DELETE …/credentials/:cid` | Model credentials |
-| `GET /api/installations/:id/memories` · `PATCH …/memories/:mid` | Review memory (edit, pin, disable, archive) |
-| `GET\|PATCH\|DELETE /api/installations/:id/shared-rules` · `POST …/shared-rules/remap` | Shared rules (re-map limited to 3 / 10 min) |
-| `GET /api/installations/:id/insights?days=30` · `GET …/runs?kind=&limit=` | Insights and agent runs |
+| `POST /api/auth/sign-in/social` | Sign in with GitHub or Google |
+| `GET /api/me` · `POST /api/installations/sync` · `GET /api/installations` | Session, GitHub sync, list installations |
+| `GET /api/installations/:id/repositories` · `PATCH …/repositories/:repoId` · `POST …/reindex` | List, enable/disable, and re-index repositories |
+| `GET\|PUT /api/installations/:id/settings` | Scoped org/repo settings (`defaults`, `sharedRules`, `jira`, `clickup`, `notion`) |
+| `PUT\|DELETE /api/installations/:id/secrets/:name` | Encrypted secrets (`jira_token`, `slack_webhook_url`, `clickup_token`, `notion_token`) |
+| `GET /api/installations/:id/credentials` · `POST …/api-key` · `POST …/account` · `POST …/:cid/default` · `DELETE …/:cid` | Scoped model credentials |
+| `GET /api/installations/:id/memories` · `PATCH …/:mid` · `POST …/:mid/copy` · `POST …/copy-all` | Review memory management & cross-repo copy |
+| `GET\|PATCH\|DELETE /api/installations/:id/shared-rules` · `POST …/remap` · `POST …/copy` | Shared rules & cross-repo copy |
+| `GET\|POST /api/installations/:id/members` · `PATCH\|DELETE …/members/:userId` | Organization member & invite management |
+| `GET /api/installations/:id/insights?days=30` · `GET …/runs` | Insights and agent runs |
+| `GET\|POST /api/cli/tokens` · `DELETE /api/cli/tokens/:tokenId` | Personal & CI CLI token management |
+| `POST /api/cli/resolve-repo` · `POST /api/cli/{review,summary,compliance,ask,graph/impact,pr}` | Thin CLI server execution endpoints |
 
 ## Development
 
-```sh
-bun run check       # oxfmt --check · oxlint --type-aware · tsc (TS 7, fully strict) · bun test
-bun run format      # oxfmt
-TEST_DATABASE_URL=postgres://… bun test   # also runs the Postgres integration tests
+```bash
+bun run check          # oxfmt --check · oxlint --type-aware · tsc (TS 7 strict) · bun test
+bun run format         # oxfmt
+bun run cli -- --help  # run CLI from source
+bun run brand:sync     # sync brand.config.json to generated manifests & skill
+bun run db:generate    # generate Drizzle SQL migration after schema changes
+TEST_DATABASE_URL=postgres://… bun test   # include Postgres integration tests
 ```
-#   c u c a b o t 
- 
- 

@@ -1,7 +1,7 @@
 /**
  * Production server for the dashboard: serves built client assets from
- * `dist/client` and delegates everything else (SSR, `/api/*` proxy) to the
- * TanStack Start fetch handler. Run `bun run build` first.
+ * `dist/client` and delegates everything else (SSR, `/api/*` and `/webhooks/*` proxy)
+ * to the TanStack Start fetch handler. Run `bun run build` first.
  */
 import { Predicate } from "effect";
 import { join, resolve, sep } from "node:path";
@@ -11,6 +11,26 @@ const serverEntry = join(import.meta.dir, "dist", "server", "server.js");
 const port = Number(process.env["PORT"] ?? 3001);
 
 type FetchHandler = (request: Request) => Response | Promise<Response>;
+
+const SECURITY_HEADERS: ReadonlyArray<readonly [string, string]> = [
+  ["x-content-type-options", "nosniff"],
+  ["referrer-policy", "strict-origin-when-cross-origin"],
+  ["x-frame-options", "DENY"],
+];
+
+const withSecurityHeaders = (response: Response): Response => {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of SECURITY_HEADERS) {
+    if (!headers.has(key)) {
+      headers.set(key, value);
+    }
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+};
 
 const loadHandler = async (): Promise<FetchHandler> => {
   const module: unknown = await import(serverEntry);
@@ -37,6 +57,7 @@ const handler = await loadHandler();
 
 Bun.serve({
   port,
+  idleTimeout: 255,
   async fetch(request) {
     const { pathname } = new URL(request.url);
     if (pathname === "/healthz") {
@@ -48,12 +69,17 @@ Bun.serve({
       if (await file.exists()) {
         const immutable = pathname.startsWith("/assets/");
         return new Response(file, {
-          headers: immutable ? { "cache-control": "public, max-age=31536000, immutable" } : {},
+          headers: immutable
+            ? {
+                "cache-control": "public, max-age=31536000, immutable",
+                "x-content-type-options": "nosniff",
+              }
+            : { "x-content-type-options": "nosniff" },
         });
       }
     }
-    return handler(request);
+    return withSecurityHeaders(await handler(request));
   },
 });
 
-process.stdout.write(`cucabot dashboard listening on http://localhost:${port}\n`);
+process.stdout.write(`cucabot dashboard listening on http://0.0.0.0:${port}\n`);

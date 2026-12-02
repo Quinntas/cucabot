@@ -29,6 +29,10 @@ export const queryKeys = {
     ["installations", id, "insights", days, scopeKey(repoId)] as const,
   runs: (id: number, kind: AgentRunKind | undefined, repoId?: number) =>
     ["installations", id, "runs", kind ?? "all", scopeKey(repoId)] as const,
+  reviewDetail: (id: number, reviewId: string) =>
+    ["installations", id, "reviews", reviewId] as const,
+  codeGraph: (id: number, repoId: number, query = "") =>
+    ["installations", id, "repositories", repoId, "graph", query] as const,
 };
 
 const MINUTE = 60_000;
@@ -76,6 +80,17 @@ export const createQueries = (api: Api) => ({
       queryKey: queryKeys.runs(id, kind, repoId),
       queryFn: () => api.runs(id, kind, 200, repoId),
       refetchInterval: 30_000,
+    }),
+  reviewDetail: (id: number, reviewId: string) =>
+    queryOptions({
+      queryKey: queryKeys.reviewDetail(id, reviewId),
+      queryFn: () => api.reviewDetail(id, reviewId),
+    }),
+  codeGraph: (id: number, repoId: number, query = "") =>
+    queryOptions({
+      queryKey: queryKeys.codeGraph(id, repoId, query),
+      queryFn: () => api.codeGraph(id, repoId, query),
+      staleTime: MINUTE,
     }),
 });
 

@@ -147,9 +147,21 @@ const repositoryColumns = (isAdmin: boolean) =>
     }),
     helper.display({
       id: "actions",
-      header: "",
+      header: () => <div className="text-right">Actions</div>,
       cell: ({ row }) => (
-        <div className="flex justify-end gap-2">
+        <div className="flex justify-end gap-1.5 whitespace-nowrap">
+          {row.original.indexedAt !== null ? (
+            <Button size="sm" variant="ghost" asChild>
+              <Link
+                to="/$installationId/code-graph"
+                params={{ installationId: row.original.installationId }}
+                search={{ repo: row.original.id }}
+              >
+                <Network />
+                Graph
+              </Link>
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" asChild>
             <Link
               to="/$installationId/settings"

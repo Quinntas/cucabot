@@ -6,7 +6,7 @@ import {
   generateReleaseNotes,
 } from "@cucabot/agents";
 import { CodeGraph } from "@cucabot/code-graph";
-import { AppConfig, type RepoConfig, resolveRepoConfig } from "@cucabot/config";
+import { AppConfig, botLogin, type RepoConfig, resolveRepoConfig } from "@cucabot/config";
 import type { AgentRunKind, AgentRunStatus } from "@cucabot/db";
 import {
   Checkout,
@@ -261,6 +261,7 @@ export const makeJobHandlers = Effect.gen(function* () {
         config,
         llm,
         jiraKey: Option.getOrNull(jira.key),
+        publicUrl: appConfig.publicUrl,
         extraSections: [
           ...Option.toArray(jira.section),
           ...Option.toArray(clickup),
@@ -348,41 +349,70 @@ export const makeJobHandlers = Effect.gen(function* () {
     });
 
   const AnswerQuestion = (job: JobOf<"AnswerQuestion">) =>
-    recorded(
-      "answer",
-      job,
-      Effect.gen(function* () {
-        const context = yield* repoContext(job);
-        const pull = yield* context.client.getPull(context.coordinates, job.number);
-        const config = yield* context.config(pull.base.ref);
-        const llm = yield* llmFor(job.installationId, "review", config, job.repoId);
-        const files = yield* reviewer.changedFiles(context.client, context.coordinates, job.number);
-        const readFile = (path: string) =>
-          context.client.getFileContent(context.coordinates, path, pull.head.sha);
-        const graphContext = yield* reviewer.contextFor(job.repoId, files, readFile, config);
-        const learned = yield* memories.relevant(
-          job.installationId,
-          job.repoId,
-          files.map((file) => file.path),
-          job.question,
-          8,
+    Effect.gen(function* () {
+      const context = yield* repoContext(job);
+      const pull = yield* context.client.getPull(context.coordinates, job.number);
+      const config = yield* context.config(pull.base.ref);
+
+      if (job.followUp === true) {
+        if (!context.enabled || !config.reviews.replyToThreads) {
+          return;
+        }
+        const reviewComments = yield* context.client.listReviewComments(
+          context.coordinates,
+          job.number,
         );
-        yield* answerQuestion({
-          client: context.client,
-          coordinates: context.coordinates,
-          number: job.number,
-          commentId: job.commentId,
-          commentKind: job.commentKind,
-          question: job.question,
-          author: job.author,
-          files,
-          context: graphContext,
-          memories: renderMemories(learned),
-          llm,
-        });
-        return { summary: "answered question", model: llm.model } satisfies RunReport;
-      }),
-    );
+        const current = reviewComments.find((item) => item.id === job.commentId);
+        const rootId = current?.in_reply_to_id ?? current?.id;
+        const root = reviewComments.find((item) => item.id === rootId);
+        const ownLogin = botLogin(appConfig);
+        const isOwnThread =
+          root !== undefined && (hasMarker("finding", root.body) || root.user?.login === ownLogin);
+        if (!isOwnThread) {
+          return;
+        }
+        yield* context.client
+          .addReaction(context.coordinates, "review", job.commentId, "eyes")
+          .pipe(Effect.ignore);
+      }
+
+      yield* recorded(
+        "answer",
+        job,
+        Effect.gen(function* () {
+          const llm = yield* llmFor(job.installationId, "review", config, job.repoId);
+          const files = yield* reviewer.changedFiles(
+            context.client,
+            context.coordinates,
+            job.number,
+          );
+          const readFile = (path: string) =>
+            context.client.getFileContent(context.coordinates, path, pull.head.sha);
+          const graphContext = yield* reviewer.contextFor(job.repoId, files, readFile, config);
+          const learned = yield* memories.relevant(
+            job.installationId,
+            job.repoId,
+            files.map((file) => file.path),
+            job.question,
+            8,
+          );
+          yield* answerQuestion({
+            client: context.client,
+            coordinates: context.coordinates,
+            number: job.number,
+            commentId: job.commentId,
+            commentKind: job.commentKind,
+            question: job.question,
+            author: job.author,
+            files,
+            context: graphContext,
+            memories: renderMemories(learned),
+            llm,
+          });
+          return { summary: "answered question", model: llm.model } satisfies RunReport;
+        }),
+      );
+    });
 
   const ApplyReviewFix = (job: JobOf<"ApplyReviewFix">) =>
     recorded(
@@ -533,8 +563,50 @@ export const makeJobHandlers = Effect.gen(function* () {
       job,
       Effect.gen(function* () {
         const context = yield* repoContext(job);
+        if (!context.enabled) {
+          return { status: "skipped", summary: "repository disabled" } satisfies RunReport;
+        }
         const repository = yield* context.client.getRepository(context.coordinates);
         const config = yield* context.config(repository.default_branch);
+
+        if (job.threadCommentIds !== undefined && job.threadCommentIds.length > 0) {
+          const wanted = new Set(job.threadCommentIds);
+          const allComments = yield* context.client.listReviewComments(
+            context.coordinates,
+            job.number,
+          );
+          const threadComments = allComments
+            .filter((item) => wanted.has(item.id))
+            .toSorted((left, right) => left.id - right.id);
+          const ownLogin = botLogin(appConfig);
+          const entries = threadComments.map((item) => ({
+            author: item.user?.login ?? "unknown",
+            isBot: item.user?.type === "Bot" || item.user?.login === ownLogin,
+            body: item.body,
+          }));
+          if (!entries.some((entry) => !entry.isBot && entry.body.trim() !== "")) {
+            return {
+              status: "skipped",
+              summary: "no developer replies in resolved thread",
+            } satisfies RunReport;
+          }
+          const root = threadComments[0];
+          const llm = yield* llmFor(job.installationId, "fast", config, job.repoId);
+          const learned = yield* memories.learnFromThread({
+            installationId: job.installationId,
+            repoId: job.repoId,
+            source: `${job.owner}/${job.repo}#${job.number}`,
+            path: root?.path ?? "",
+            diffHunk: root?.diff_hunk ?? "",
+            comments: entries,
+            llm,
+          });
+          return {
+            summary: `${learned} memories learned or reinforced from resolved thread`,
+            model: llm.model,
+          } satisfies RunReport;
+        }
+
         const acted = (yield* store.findingsFor({ repoId: job.repoId, number: job.number })).filter(
           (finding) => finding.status === "fixed",
         );

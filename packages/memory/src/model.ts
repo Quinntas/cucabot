@@ -2,7 +2,13 @@ import { matchesGlob, similarity, tokenize } from "@cucabot/core";
 import type { MemoryState } from "@cucabot/db";
 import { Schema } from "effect";
 
-export const MemoryCategory = Schema.Literals(["bug", "security", "error-handling"]);
+export const MemoryCategory = Schema.Literals([
+  "bug",
+  "security",
+  "error-handling",
+  "performance",
+  "convention",
+]);
 export type MemoryCategory = typeof MemoryCategory.Type;
 
 export const MemoryCandidate = Schema.Struct({

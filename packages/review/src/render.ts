@@ -71,6 +71,7 @@ export interface ReviewBodyInput {
   readonly headSha?: string;
   readonly durationMillis?: number;
   readonly resolvedTitles?: ReadonlyArray<string>;
+  readonly detailsUrl?: string;
 }
 
 const formatDuration = (millis: number | undefined): string => {
@@ -142,6 +143,8 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
     input.durationMillis === undefined
       ? ""
       : ` · ⏱️ Review completed in ${formatDuration(input.durationMillis)}`;
+  const detailsLink =
+    input.detailsUrl === undefined ? "" : ` · 🔍 [View review details](${input.detailsUrl})`;
 
   const sections = [
     statusLine,
@@ -175,7 +178,7 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
       `Guidelines applied (${input.guidelineFooter.length})`,
       input.guidelineFooter.map((line) => `- ${line}`),
     ),
-    `📌 ${commitScope}${timing}`,
+    `📌 ${commitScope}${timing}${detailsLink}`,
     REREVIEW_CHECKBOX,
   ];
   return withMarker("review", sections.filter((section) => section !== "").join("\n\n"));

@@ -16,6 +16,7 @@ import type { PreparedFinding } from "./finding.ts";
 
 export type PullRequestRow = typeof pullRequests.$inferSelect;
 export type FindingRow = typeof findings.$inferSelect;
+export type AgentRunRow = typeof agentRuns.$inferSelect;
 
 export interface PullKey {
   readonly repoId: number;
@@ -28,6 +29,7 @@ export interface SavedFinding {
 }
 
 export interface AgentRunInput {
+  readonly id?: string;
   readonly installationId: number;
   readonly repoId?: number;
   readonly prNumber?: number;
@@ -75,7 +77,11 @@ export class ReviewStore extends Context.Service<
     setStatus(ids: ReadonlyArray<string>, status: FindingStatus): Effect.Effect<void, DbError>;
     /** Fingerprints dismissed anywhere in the repository. */
     dismissedFingerprints(repoId: number): Effect.Effect<ReadonlySet<string>, DbError>;
-    recordRun(input: AgentRunInput): Effect.Effect<void, DbError>;
+    recordRun(input: AgentRunInput): Effect.Effect<string, DbError>;
+    getRun(
+      installationId: number,
+      runId: string,
+    ): Effect.Effect<Option.Option<AgentRunRow>, DbError>;
     countRuns(
       installationId: number,
       repoId: number,
@@ -245,6 +251,7 @@ export class ReviewStore extends Context.Service<
         db
           .insert(agentRuns)
           .values({
+            ...(input.id === undefined ? {} : { id: input.id }),
             installationId: input.installationId,
             repoId: input.repoId ?? null,
             prNumber: input.prNumber ?? null,
@@ -255,7 +262,22 @@ export class ReviewStore extends Context.Service<
             details: input.details ?? {},
             durationMillis: Math.round(input.durationMillis),
           })
-          .pipe(Effect.asVoid, Effect.mapError(dbError));
+          .returning({ id: agentRuns.id })
+          .pipe(
+            Effect.map(([row]) => row?.id ?? input.id ?? ""),
+            Effect.mapError(dbError),
+          );
+
+      const getRun = (installationId: number, runId: string) =>
+        db
+          .select()
+          .from(agentRuns)
+          .where(and(eq(agentRuns.installationId, installationId), eq(agentRuns.id, runId)))
+          .limit(1)
+          .pipe(
+            Effect.map((rows) => Option.fromNullishOr(rows[0])),
+            Effect.mapError(dbError),
+          );
 
       const countRuns = (
         installationId: number,
@@ -296,6 +318,7 @@ export class ReviewStore extends Context.Service<
         setStatus,
         dismissedFingerprints,
         recordRun,
+        getRun,
         countRuns,
       });
     }),

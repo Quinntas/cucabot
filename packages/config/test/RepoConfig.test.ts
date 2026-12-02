@@ -6,6 +6,7 @@ describe("RepoConfig", () => {
   test("defaults decode from an empty object", () => {
     expect(defaultRepoConfig.reviews.auto).toBe(true);
     expect(defaultRepoConfig.reviews.sensitivity).toBe("medium");
+    expect(defaultRepoConfig.summary.level).toBe("basic");
     expect(defaultRepoConfig.guidelines.autoDetect).toEqual(["**/REVIEW.md"]);
     expect(defaultRepoConfig.agents.ciFixer).toBe(false);
   });

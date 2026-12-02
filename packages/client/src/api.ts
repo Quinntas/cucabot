@@ -19,6 +19,7 @@ import {
   CliSummaryInput,
   CliSummaryResponse,
   CliTokenView,
+  CodeGraphView,
   CopyBulkInput,
   CopyCountResult,
   CopyTargetInput,
@@ -37,6 +38,7 @@ import {
   OverviewView,
   ReindexResult,
   RepositoryView,
+  ReviewDetailView,
   RunView,
   ScopedSettingsView,
   type SecretName,
@@ -141,6 +143,10 @@ export const createApi = (
     reindex: (id: number, repoId: number) =>
       request(ReindexResult, `${installation(id)}/repositories/${repoId}/reindex`, {
         method: "POST",
+      }),
+    codeGraph: (id: number, repoId: number, q?: string, limit?: number) =>
+      request(CodeGraphView, `${installation(id)}/repositories/${repoId}/graph`, {
+        query: { q: q === "" ? undefined : q, limit },
       }),
 
     settings: (id: number, repoId?: number) =>
@@ -267,6 +273,8 @@ export const createApi = (
       request(Schema.Array(RunView), `${installation(id)}/runs`, {
         query: { kind, limit, repoId },
       }),
+    reviewDetail: (id: number, reviewId: string) =>
+      request(ReviewDetailView, `${installation(id)}/reviews/${reviewId}`),
 
     cliTokens: () => request(Schema.Array(CliTokenView), "/api/cli/tokens"),
     createCliToken: (input: CreateCliTokenInput) =>

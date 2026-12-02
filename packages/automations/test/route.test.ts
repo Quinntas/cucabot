@@ -118,8 +118,24 @@ describe("routeWebhook", () => {
     ).toEqual([]);
   });
 
-  test("resolved threads dismiss findings", () => {
-    const actions = routeWebhook(
+  test("resolved threads dismiss findings and extract memories when replied to", () => {
+    const single = routeWebhook(
+      {
+        _tag: "ReviewThread",
+        payload: {
+          action: "resolved",
+          thread: { comments: [{ id: 5 }] },
+          pull_request: { number: 7 },
+          repository,
+          installation: { id: 1 },
+        },
+      },
+      context,
+      "help",
+    );
+    expect(single).toEqual([{ _tag: "SetFindingStatus", commentIds: [5], status: "dismissed" }]);
+
+    const replied = routeWebhook(
       {
         _tag: "ReviewThread",
         payload: {
@@ -133,9 +149,47 @@ describe("routeWebhook", () => {
       context,
       "help",
     );
-    expect(actions).toEqual([
-      { _tag: "SetFindingStatus", commentIds: [5, 6], status: "dismissed" },
-    ]);
+    expect(replied.map((action) => action._tag)).toEqual(["SetFindingStatus", "Enqueue"]);
+    const [, memoryEnqueue] = replied;
+    expect(
+      memoryEnqueue?._tag === "Enqueue" &&
+        memoryEnqueue.job._tag === "ExtractMemories" &&
+        memoryEnqueue.job.threadCommentIds,
+    ).toEqual([5, 6]);
+  });
+
+  test("review comment replies enqueue follow-up answers without requiring @mention", () => {
+    const actions = routeWebhook(
+      {
+        _tag: "ReviewComment",
+        payload: {
+          action: "created",
+          comment: {
+            id: 42,
+            body: "Why is this a problem in CLI scripts?",
+            path: "packages/cli/src/git.ts",
+            line: 10,
+            original_line: 10,
+            diff_hunk: "@@ -1,3 +1,3 @@",
+            commit_id: "abc",
+            user,
+            in_reply_to_id: 40,
+            created_at: "2026-12-01T00:00:00Z",
+            html_url: "https://github.com/acme/app/pull/7#discussion_r42",
+          },
+          pull_request: { number: 7 },
+          repository,
+          installation: { id: 1 },
+        },
+      },
+      context,
+      "help",
+    );
+    expect(actions.map((action) => action._tag)).toEqual(["Enqueue"]);
+    const [enqueue] = actions;
+    expect(
+      enqueue?._tag === "Enqueue" && enqueue.job._tag === "AnswerQuestion" && enqueue.job.followUp,
+    ).toBe(true);
   });
 
   test("failed workflow runs on PRs enqueue the CI fixer", () => {

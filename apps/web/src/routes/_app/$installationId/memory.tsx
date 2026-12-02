@@ -57,15 +57,8 @@ export const Route = createFileRoute("/_app/$installationId/memory")({
 });
 
 /** Pure: which memories belong to a tab. */
-const inTab = (tab: MemoryTab) => (memory: MemoryView) => {
-  if (tab === "archived") {
-    return memory.state === "archived";
-  }
-  return (
-    memory.state !== "archived" &&
-    (tab === "norms" ? memory.repoId === null : memory.repoId !== null)
-  );
-};
+const inTab = (tab: MemoryTab) => (memory: MemoryView) =>
+  tab === "archived" ? memory.state === "archived" : memory.state !== "archived";
 
 function useUpdateMemory() {
   const { installationId } = Route.useParams();
@@ -150,36 +143,38 @@ function MemoryActions({
   const update = useUpdateMemory();
   const patch = (value: MemoryPatch) => update.mutate({ id: memory.id, patch: value });
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button size="icon-sm" variant="ghost" aria-label="Memory actions" disabled={!isAdmin}>
-          <MoreHorizontal />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => onEdit(memory)}>
-          <Pencil />
-          Edit
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onCopy(memory)}>
-          <Copy />
-          Copy to another repo…
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => patch({ pinned: !memory.pinned })}>
-          {memory.pinned ? <PinOff /> : <Pin />}
-          {memory.pinned ? "Unpin" : "Pin"}
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => patch({ disabled: !memory.disabled })}>
-          {memory.disabled ? <CircleCheck /> : <Ban />}
-          {memory.disabled ? "Enable" : "Disable"}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => patch({ archived: memory.state !== "archived" })}>
-          {memory.state === "archived" ? <ArchiveRestore /> : <Archive />}
-          {memory.state === "archived" ? "Restore" : "Archive"}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <div className="flex justify-end whitespace-nowrap">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button size="icon-sm" variant="ghost" aria-label="Memory actions" disabled={!isAdmin}>
+            <MoreHorizontal className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => onEdit(memory)}>
+            <Pencil />
+            Edit
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onCopy(memory)}>
+            <Copy />
+            Copy to another repo…
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => patch({ pinned: !memory.pinned })}>
+            {memory.pinned ? <PinOff /> : <Pin />}
+            {memory.pinned ? "Unpin" : "Pin"}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => patch({ disabled: !memory.disabled })}>
+            {memory.disabled ? <CircleCheck /> : <Ban />}
+            {memory.disabled ? "Enable" : "Disable"}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => patch({ archived: memory.state !== "archived" })}>
+            {memory.state === "archived" ? <ArchiveRestore /> : <Archive />}
+            {memory.state === "archived" ? "Restore" : "Archive"}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
 
@@ -187,6 +182,7 @@ const helper = createColumnHelper<DataTableFeatures, MemoryView>();
 
 const memoryColumns = (
   isAdmin: boolean,
+  showRepoColumn: boolean,
   repoMap: ReadonlyMap<number, RepositoryView>,
   onEdit: (memory: MemoryView) => void,
   onCopy: (memory: MemoryView) => void,
@@ -195,41 +191,65 @@ const memoryColumns = (
     helper.accessor("pattern", {
       header: "Pattern",
       cell: ({ row }) => (
-        <div className="flex max-w-xl flex-col gap-1 py-1">
-          <span className="flex flex-wrap items-center gap-1.5 font-medium">
+        <div className="flex min-w-64 max-w-lg flex-col gap-1 py-0.5 whitespace-normal">
+          <div className="flex items-start gap-1.5 font-medium leading-snug">
             {row.original.pinned ? (
-              <Pin className="size-3.5 text-link" aria-label="Pinned" />
+              <Pin className="mt-0.5 size-3.5 shrink-0 text-link" aria-label="Pinned" />
             ) : null}
-            <span className={row.original.disabled ? "text-muted-foreground line-through" : ""}>
+            <span
+              className={
+                row.original.disabled
+                  ? "break-words text-muted-foreground line-through"
+                  : "break-words"
+              }
+            >
               {row.original.pattern}
             </span>
-            {row.original.repoId === null ? (
-              <Badge variant="outline" className="text-[11px] text-muted-foreground">
-                Org norm
-              </Badge>
-            ) : (
-              <Badge variant="secondary" className="font-mono text-[11px]">
-                {repoMap.get(row.original.repoId)?.name ?? `Repo #${row.original.repoId}`}
-              </Badge>
-            )}
-          </span>
-          <span className="text-[13px] whitespace-normal text-muted-foreground">
-            {row.original.rationale}
-          </span>
+          </div>
+          {row.original.rationale === "" ? null : (
+            <p className="line-clamp-3 break-words text-[13px] leading-relaxed text-muted-foreground">
+              {row.original.rationale}
+            </p>
+          )}
           {row.original.pathGlob === null ? null : (
             <span className="font-mono text-xs text-muted-foreground">{row.original.pathGlob}</span>
           )}
         </div>
       ),
     }),
+    ...(showRepoColumn
+      ? [
+          helper.accessor(
+            (memory) =>
+              memory.repoId === null
+                ? ""
+                : (repoMap.get(memory.repoId)?.name ?? `Repo #${memory.repoId}`),
+            {
+              id: "repository",
+              header: "Repository",
+              cell: ({ row }) => (
+                <Badge variant="secondary" className="font-mono text-xs whitespace-nowrap">
+                  {row.original.repoId === null
+                    ? "Unscoped"
+                    : (repoMap.get(row.original.repoId)?.name ?? `Repo #${row.original.repoId}`)}
+                </Badge>
+              ),
+            },
+          ),
+        ]
+      : []),
     helper.accessor("category", {
       header: "Category",
-      cell: ({ getValue }) => <Badge variant="outline">{getValue()}</Badge>,
+      cell: ({ getValue }) => (
+        <Badge variant="outline" className="whitespace-nowrap">
+          {getValue()}
+        </Badge>
+      ),
     }),
     helper.accessor("confidence", {
       header: "Confidence",
       cell: ({ getValue }) => (
-        <div className="flex w-28 items-center gap-2">
+        <div className="flex w-24 items-center gap-2 whitespace-nowrap">
           <Progress value={getValue() * 100} className="h-1.5" />
           <span className="font-mono text-xs tabular-nums">{formatPercent(getValue())}</span>
         </div>
@@ -237,7 +257,7 @@ const memoryColumns = (
     }),
     helper.accessor("observations", {
       header: "Seen",
-      cell: ({ getValue }) => <span className="tabular-nums">{getValue()}×</span>,
+      cell: ({ getValue }) => <span className="whitespace-nowrap tabular-nums">{getValue()}×</span>,
     }),
     helper.accessor("lastSeenAt", {
       header: "Last seen",
@@ -250,25 +270,23 @@ const memoryColumns = (
     }),
     helper.accessor("state", {
       header: "State",
-      cell: ({ getValue }) => <MemoryStateBadge state={getValue()} />,
+      cell: ({ getValue }) => (
+        <div className="whitespace-nowrap">
+          <MemoryStateBadge state={getValue()} />
+        </div>
+      ),
     }),
     helper.display({
       id: "actions",
-      header: "",
+      header: () => <div className="text-right">Actions</div>,
       cell: ({ row }) => (
         <MemoryActions memory={row.original} isAdmin={isAdmin} onEdit={onEdit} onCopy={onCopy} />
       ),
     }),
   ]);
 
-const TAB_DESCRIPTIONS: Readonly<Record<MemoryTab, string>> = {
-  active: "Patterns learned from feedback your team acted on in each repository.",
-  norms: "Patterns confirmed in several repositories, applied across the organization.",
-  archived: "Memories that decayed or were archived. Restore one to use it again.",
-};
-
 const isMemoryTab = (value: string): value is MemoryTab =>
-  value === "active" || value === "norms" || value === "archived";
+  value === "active" || value === "archived";
 
 function MemoryPage() {
   const { installationId } = Route.useParams();
@@ -315,13 +333,14 @@ function MemoryPage() {
   });
 
   const columns = useMemo(
-    () => memoryColumns(isAdmin, repoMap, setEditing, setCopyingOne),
-    [isAdmin, repoMap],
+    () => memoryColumns(isAdmin, activeRepo === undefined, repoMap, setEditing, setCopyingOne),
+    [isAdmin, activeRepo, repoMap],
   );
   const rows = useMemo(() => data.filter(inTab(tab)), [data, tab]);
-  const copyableCount = data.filter(
-    (item) => item.state !== "archived" && item.repoId === (activeRepo?.id ?? null),
-  ).length;
+  const copyableCount =
+    activeRepo === undefined
+      ? 0
+      : data.filter((item) => item.state !== "archived" && item.repoId === activeRepo.id).length;
 
   return (
     <Page>
@@ -329,8 +348,8 @@ function MemoryPage() {
         title="Memory"
         description={
           repoName === undefined
-            ? TAB_DESCRIPTIONS[tab]
-            : `Memories active for ${repoName} (includes org norms). Copy any memory to another repository.`
+            ? "Memories are scoped per repository. Select a repository in the sidebar to focus on it, or copy any memory between repositories."
+            : `Learned review memories for ${repoName}. Copy any memory or the entire set to another repository.`
         }
         actions={
           copyableCount > 0 ? (
@@ -353,7 +372,6 @@ function MemoryPage() {
       >
         <TabsList>
           <TabsTrigger value="active">Active · {data.filter(inTab("active")).length}</TabsTrigger>
-          <TabsTrigger value="norms">Norms · {data.filter(inTab("norms")).length}</TabsTrigger>
           <TabsTrigger value="archived">
             Archived · {data.filter(inTab("archived")).length}
           </TabsTrigger>
@@ -368,7 +386,7 @@ function MemoryPage() {
           <EmptyState
             icon={Brain}
             title="Nothing learned here yet"
-            description="When an author fixes a bug, security, or error-handling finding before merging, cucabot remembers the lesson."
+            description="When a developer replies and resolves a review thread or fixes a finding before merging, cucabot stores the rule for that repository."
           />
         }
       />
@@ -377,10 +395,11 @@ function MemoryPage() {
       )}
       {copyingOne === null ? null : (
         <CopyScopeDialog
-          title="Copy memory"
-          description="Choose which repository (or All repositories as an org norm) should receive a copy of this memory."
+          title="Copy memory to repository"
+          description="Choose which repository should receive a copy of this memory."
           repositories={repositories}
           excludeRepoId={copyingOne.repoId}
+          allowOrgTarget={false}
           pending={copyOne.isPending}
           onConfirm={async (targetRepoId) => {
             await copyOne.mutateAsync({ id: copyingOne.id, targetRepoId });
@@ -388,12 +407,13 @@ function MemoryPage() {
           onClose={() => setCopyingOne(null)}
         />
       )}
-      {copyingAll ? (
+      {copyingAll && activeRepo !== undefined ? (
         <CopyScopeDialog
           title={`Copy all ${copyableCount} active memor${copyableCount === 1 ? "y" : "ies"}`}
-          description={`Copy active memories from ${repoName ?? "Org norms"} into another repository or org scope.`}
+          description={`Copy active memories from ${repoName} into another repository.`}
           repositories={repositories}
-          excludeRepoId={activeRepo?.id ?? null}
+          excludeRepoId={activeRepo.id}
+          allowOrgTarget={false}
           pending={copyAll.isPending}
           onConfirm={async (targetRepoId) => {
             await copyAll.mutateAsync(targetRepoId);

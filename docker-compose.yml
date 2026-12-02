@@ -19,7 +19,7 @@ services:
   server:
     build:
       context: .
-      target: server
+      dockerfile: apps/server/Dockerfile
     restart: unless-stopped
     env_file:
       - path: .env
@@ -39,7 +39,7 @@ services:
   web:
     build:
       context: .
-      target: web
+      dockerfile: apps/web/Dockerfile
     restart: unless-stopped
     env_file:
       - path: .env

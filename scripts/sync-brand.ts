@@ -168,9 +168,11 @@ ${cmd} pr compliance 42 --json
 
 \`\`\`bash
 ${cmd} repos list --json
-${cmd} repos enable owner/repo
-${cmd} repos disable owner/repo
-${cmd} repos reindex owner/repo --json
+${cmd} repos enable [owner/repo | name | id] --json
+${cmd} repos disable [owner/repo | name | id] --json
+${cmd} enable [owner/repo]     # shorthand for repos enable (defaults to current git repo)
+${cmd} disable [owner/repo]    # shorthand for repos disable (defaults to current git repo)
+${cmd} repos reindex [owner/repo] --json
 \`\`\`
 
 ## 4. Recommended review-and-fix workflow

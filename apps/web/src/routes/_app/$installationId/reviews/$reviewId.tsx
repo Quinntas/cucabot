@@ -1,0 +1,522 @@
+import { formatDuration, formatTimestamp } from "@cucabot/client";
+import { BRAND, type ReviewFindingDetail } from "@cucabot/contract";
+import { Alert, AlertDescription, AlertTitle } from "@cucabot/ui/components/alert";
+import { Badge } from "@cucabot/ui/components/badge";
+import { Button } from "@cucabot/ui/components/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@cucabot/ui/components/card";
+import { Input } from "@cucabot/ui/components/input";
+import { Progress } from "@cucabot/ui/components/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@cucabot/ui/components/select";
+import { Separator } from "@cucabot/ui/components/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@cucabot/ui/components/tabs";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  BookText,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  FileCode2,
+  FolderGit2,
+  Gauge,
+  GitBranch,
+  GitPullRequest,
+  KeyRound,
+  Search,
+  ShieldAlert,
+  Terminal,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { SeverityLabel } from "#components/badges";
+import { KpiCard } from "#components/kpi-card";
+import { Page, PageHeader } from "#components/page";
+import { EmptyState, PageSkeleton, RouteError } from "#components/states";
+
+export const Route = createFileRoute("/_app/$installationId/reviews/$reviewId")({
+  loader: ({ context, params }) =>
+    context.queryClient.ensureQueryData(
+      context.queries.reviewDetail(params.installationId, params.reviewId),
+    ),
+  head: () => ({ meta: [{ title: `Review Details · ${BRAND.displayName}` }] }),
+  pendingComponent: PageSkeleton,
+  errorComponent: RouteError,
+  component: ReviewDetailPage,
+});
+
+const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
+
+const FINDING_STATUS_STYLE: Readonly<Record<ReviewFindingDetail["status"], string>> = {
+  open: "bg-warning/15 text-warning border-transparent",
+  fixed: "bg-success/15 text-success border-transparent",
+  resolved: "bg-success/15 text-success border-transparent",
+  dismissed: "bg-muted text-muted-foreground border-transparent",
+};
+
+function FindingCard({
+  finding,
+  prUrl,
+}: {
+  readonly finding: ReviewFindingDetail;
+  readonly prUrl: string | null;
+}) {
+  const location =
+    finding.line === null
+      ? finding.path
+      : finding.endLine !== null && finding.endLine > finding.line
+        ? `${finding.path}:${finding.line}-${finding.endLine}`
+        : `${finding.path}:${finding.line}`;
+  const commentUrl =
+    prUrl !== null && finding.commentId !== null
+      ? `${prUrl}#discussion_r${finding.commentId}`
+      : null;
+
+  return (
+    <Card className="gap-0 py-0">
+      <CardHeader className="gap-2 p-4 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <SeverityLabel severity={finding.severity} />
+            <Badge variant="outline" className="font-mono text-xs capitalize">
+              {finding.category}
+            </Badge>
+            {finding.blocker || finding.severity === "critical" ? (
+              <Badge variant="destructive" className="text-xs">
+                Blocker
+              </Badge>
+            ) : null}
+            <Badge variant="outline" className={FINDING_STATUS_STYLE[finding.status]}>
+              {finding.status}
+            </Badge>
+            {finding.placement !== "inline" ? (
+              <Badge variant="secondary" className="text-xs">
+                {finding.placement}
+              </Badge>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant="outline" className="font-mono text-xs tabular-nums">
+              {Math.round(finding.confidence * 100)}% confidence
+            </Badge>
+            {commentUrl !== null ? (
+              <Button size="xs" variant="ghost" asChild>
+                <a href={commentUrl} target="_blank" rel="noreferrer">
+                  GitHub thread
+                  <ExternalLink className="size-3" />
+                </a>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+        <CardTitle className="text-base">{finding.title}</CardTitle>
+        <CardDescription className="font-mono text-xs">{location}</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3 px-4 pb-4">
+        <p className="text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
+          {finding.explanation}
+        </p>
+        {finding.suggestion !== null && finding.suggestion.trim() !== "" ? (
+          <div className="flex flex-col gap-1.5">
+            <span className="eyebrow">Suggested fix</span>
+            <pre className="rounded-lg border bg-muted/60 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+              <code>{finding.suggestion}</code>
+            </pre>
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ReviewDetailPage() {
+  const { installationId, reviewId } = Route.useParams();
+  const { queries } = Route.useRouteContext();
+  const { data: review } = useSuspenseQuery(queries.reviewDetail(installationId, reviewId));
+
+  const [severityFilter, setSeverityFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [search, setSearch] = useState("");
+
+  const filteredFindings = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return review.findings.filter((finding) => {
+      if (severityFilter !== "all" && finding.severity !== severityFilter) {
+        return false;
+      }
+      if (statusFilter !== "all" && finding.status !== statusFilter) {
+        return false;
+      }
+      if (needle === "") {
+        return true;
+      }
+      return (
+        finding.title.toLowerCase().includes(needle) ||
+        finding.path.toLowerCase().includes(needle) ||
+        finding.explanation.toLowerCase().includes(needle) ||
+        finding.category.toLowerCase().includes(needle)
+      );
+    });
+  }, [review.findings, severityFilter, statusFilter, search]);
+
+  const { metrics } = review;
+  const maxCategoryCount = Math.max(1, ...metrics.byCategory.map((item) => item.count));
+
+  return (
+    <Page>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Button variant="ghost" size="sm" asChild className="-ml-2">
+          <Link
+            to="/$installationId/activity"
+            params={{ installationId }}
+            search={review.repoId === null ? {} : { repo: review.repoId }}
+          >
+            <ArrowLeft className="size-4" />
+            Back to Activity
+          </Link>
+        </Button>
+        {review.prUrl !== null ? (
+          <Button variant="outline" size="sm" asChild>
+            <a href={review.prUrl} target="_blank" rel="noreferrer">
+              <GitPullRequest className="size-3.5" />
+              Open PR #{review.prNumber} on GitHub
+              <ExternalLink className="size-3.5" />
+            </a>
+          </Button>
+        ) : null}
+      </div>
+
+      <PageHeader
+        title={review.title}
+        description={[
+          review.repoFullName ?? "Local diff",
+          review.author === null ? "" : `by @${review.author}`,
+          formatTimestamp(review.createdAt),
+        ]
+          .filter((part) => part !== "")
+          .join(" · ")}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              variant="outline"
+              className={
+                review.verdict === "ready_to_merge"
+                  ? "border-transparent bg-success/15 text-success"
+                  : "border-transparent bg-destructive/15 text-destructive"
+              }
+            >
+              {review.verdict === "ready_to_merge" ? (
+                <CheckCircle2 className="mr-1 size-3.5" />
+              ) : (
+                <AlertTriangle className="mr-1 size-3.5" />
+              )}
+              {review.verdict === "ready_to_merge" ? "Code Looks Good" : "Needs Changes"}
+            </Badge>
+            <Badge variant="secondary" className="gap-1">
+              {review.source === "pr" ? (
+                <GitPullRequest className="size-3" />
+              ) : (
+                <Terminal className="size-3" />
+              )}
+              {review.source === "pr" ? `PR #${review.prNumber}` : "CLI Review"}
+            </Badge>
+            {review.headSha !== null ? (
+              <Badge variant="outline" className="font-mono text-xs">
+                {review.headSha.slice(0, 7)}
+              </Badge>
+            ) : null}
+            {review.headRef !== null && review.baseRef !== null ? (
+              <Badge variant="outline" className="gap-1 font-mono text-xs">
+                <GitBranch className="size-3" />
+                {review.headRef} → {review.baseRef}
+              </Badge>
+            ) : null}
+          </div>
+        }
+      />
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <KpiCard
+          label="Findings"
+          value={String(metrics.totalFindings)}
+          hint={`${metrics.blockerCount} blocker${metrics.blockerCount === 1 ? "" : "s"} · ${metrics.secretCount} secret${metrics.secretCount === 1 ? "" : "s"}`}
+          icon={ShieldAlert}
+        />
+        <KpiCard
+          label="Files reviewed"
+          value={String(metrics.reviewedFiles)}
+          hint={`+${metrics.additions} / -${metrics.deletions} lines`}
+          icon={FileCode2}
+        />
+        <KpiCard
+          label="Duration"
+          value={formatDuration(review.durationMillis / 1000)}
+          hint={review.model ?? "Model not recorded"}
+          icon={Clock}
+        />
+        <KpiCard
+          label="Avg confidence"
+          value={metrics.totalFindings === 0 ? "—" : `${Math.round(metrics.avgConfidence * 100)}%`}
+          hint={[
+            review.incremental ? "Incremental" : "Full review",
+            review.sensitivity === null ? "" : `${review.sensitivity} sensitivity`,
+          ]
+            .filter((part) => part !== "")
+            .join(" · ")}
+          icon={Gauge}
+        />
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Severity breakdown</CardTitle>
+            <CardDescription>Distribution of findings raised in this review.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {SEVERITIES.map((severity) => {
+              const count = metrics.bySeverity[severity];
+              const pct =
+                metrics.totalFindings === 0 ? 0 : Math.round((count / metrics.totalFindings) * 100);
+              return (
+                <div key={severity} className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between text-sm">
+                    <SeverityLabel severity={severity} />
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {count} ({pct}%)
+                    </span>
+                  </div>
+                  <Progress value={pct} className="h-1.5" />
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Categories &amp; resolution</CardTitle>
+            <CardDescription>
+              Finding categories and current resolution status on GitHub.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex flex-wrap gap-2">
+              <Badge variant="outline" className="gap-1.5 font-mono text-xs">
+                Open: {metrics.byStatus.open}
+              </Badge>
+              <Badge
+                variant="outline"
+                className="gap-1.5 border-transparent bg-success/15 font-mono text-xs text-success"
+              >
+                Fixed: {metrics.byStatus.fixed}
+              </Badge>
+              <Badge variant="secondary" className="gap-1.5 font-mono text-xs">
+                Dismissed: {metrics.byStatus.dismissed}
+              </Badge>
+              {metrics.resolvedSinceLastCount > 0 ? (
+                <Badge variant="outline" className="gap-1.5 font-mono text-xs">
+                  Resolved since last review: {metrics.resolvedSinceLastCount}
+                </Badge>
+              ) : null}
+            </div>
+            <Separator />
+            {metrics.byCategory.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No findings in this review.</p>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {metrics.byCategory.map((item) => (
+                  <div key={item.category} className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="capitalize">{item.category}</span>
+                      <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                        {item.count}
+                      </span>
+                    </div>
+                    <Progress
+                      value={Math.round((item.count / maxCategoryCount) * 100)}
+                      className="h-1.5"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      <Tabs defaultValue="findings" className="flex flex-col gap-4">
+        <TabsList>
+          <TabsTrigger value="findings">Findings ({review.findings.length})</TabsTrigger>
+          <TabsTrigger value="secrets">Secrets ({review.secrets.length})</TabsTrigger>
+          <TabsTrigger value="context">
+            Files &amp; Guidelines ({review.filePaths.length})
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="findings" className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-full max-w-xs">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search findings or file paths…"
+                aria-label="Search findings"
+                className="pl-8"
+              />
+            </div>
+            <Select value={severityFilter} onValueChange={setSeverityFilter}>
+              <SelectTrigger className="w-40" aria-label="Filter by severity">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All severities</SelectItem>
+                {SEVERITIES.map((severity) => (
+                  <SelectItem key={severity} value={severity} className="capitalize">
+                    {severity}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger className="w-40" aria-label="Filter by status">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="open">Open</SelectItem>
+                <SelectItem value="fixed">Fixed</SelectItem>
+                <SelectItem value="dismissed">Dismissed</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {filteredFindings.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title={review.findings.length === 0 ? "No findings raised" : "No matching findings"}
+              description={
+                review.findings.length === 0
+                  ? "This review completed cleanly with no issues flagged."
+                  : "Try adjusting your severity, status, or search filter."
+              }
+            />
+          ) : (
+            <div className="flex flex-col gap-3">
+              {filteredFindings.map((finding) => (
+                <FindingCard key={finding.fingerprint} finding={finding} prUrl={review.prUrl} />
+              ))}
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="secrets" className="flex flex-col gap-3">
+          {review.secrets.length === 0 ? (
+            <EmptyState
+              icon={KeyRound}
+              title="No secrets detected"
+              description="The deterministic secret scanner found no leaked keys, tokens, or credentials."
+            />
+          ) : (
+            review.secrets.map((secret) => (
+              <Alert key={`${secret.path}:${secret.line}:${secret.title}`} variant="destructive">
+                <KeyRound className="size-4" />
+                <AlertTitle>{secret.title}</AlertTitle>
+                <AlertDescription className="font-mono text-xs">
+                  {secret.path}:{secret.line} — {secret.preview}
+                </AlertDescription>
+              </Alert>
+            ))
+          )}
+        </TabsContent>
+
+        <TabsContent value="context" className="grid gap-6 lg:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <FolderGit2 className="size-4" />
+                Reviewed files ({review.filePaths.length})
+              </CardTitle>
+              <CardDescription>Files included in this review pass.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {review.filePaths.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No file list recorded for this run.</p>
+              ) : (
+                <ul className="flex flex-col gap-1.5 font-mono text-xs">
+                  {review.filePaths.map((filePath) => (
+                    <li key={filePath} className="truncate rounded-md bg-muted/50 px-2.5 py-1.5">
+                      {filePath}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+
+          <div className="flex flex-col gap-6">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <BookText className="size-4" />
+                  Guidelines applied ({review.guidelinesApplied.length})
+                </CardTitle>
+                <CardDescription>
+                  Rules and REVIEW.md files active during this review.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {review.guidelinesApplied.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    Default review rules only (no repository or shared guidelines matched).
+                  </p>
+                ) : (
+                  <ul className="flex flex-col gap-1.5 text-sm">
+                    {review.guidelinesApplied.map((line) => (
+                      <li key={line} className="rounded-md bg-muted/50 px-2.5 py-1.5">
+                        {line}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+
+            {review.resolvedTitles.length > 0 ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <CheckCircle2 className="size-4 text-success" />
+                    Resolved since last review ({review.resolvedTitles.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <ul className="flex flex-col gap-1.5 text-sm">
+                    {review.resolvedTitles.map((title) => (
+                      <li key={title} className="rounded-md bg-muted/50 px-2.5 py-1.5">
+                        {title}
+                      </li>
+                    ))}
+                  </ul>
+                </CardContent>
+              </Card>
+            ) : null}
+          </div>
+        </TabsContent>
+      </Tabs>
+    </Page>
+  );
+}

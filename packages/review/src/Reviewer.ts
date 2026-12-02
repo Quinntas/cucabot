@@ -23,6 +23,7 @@ import type { Llm, LlmError } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import { scanSecrets } from "@cucabot/security";
 import { Clock, Context, Effect, Layer, Option, Result } from "effect";
+import { randomUUID } from "node:crypto";
 import { type PreparedFinding, type ReviewFinding, ReviewPassResult } from "./finding.ts";
 import { addedText, batchFiles, reviewableFiles } from "./plan.ts";
 import { postProcess } from "./postprocess.ts";
@@ -46,6 +47,7 @@ export interface ReviewRequest {
   readonly llm: Llm;
   readonly jiraKey?: string | null;
   readonly extraSections?: ReadonlyArray<string>;
+  readonly publicUrl?: string;
 }
 
 export interface LocalReviewRequest {
@@ -78,6 +80,7 @@ export type ReviewOutcome =
   | { readonly _tag: "Skipped"; readonly reason: string }
   | {
       readonly _tag: "Reviewed";
+      readonly reviewId: string;
       readonly verdict: Verdict;
       readonly findings: number;
       readonly incremental: boolean;
@@ -427,6 +430,11 @@ export class Reviewer extends Context.Service<
             scope.success.touchedSinceLastReview.has(finding.path) &&
             !raisedNow.has(finding.fingerprint),
         );
+        const reviewId = randomUUID();
+        const detailsUrl =
+          request.publicUrl === undefined
+            ? undefined
+            : `${request.publicUrl.replace(/\/+$/, "")}/${request.installationId}/reviews/${reviewId}`;
         const completedAt = yield* Clock.currentTimeMillis;
         const body = renderReviewBody({
           verdict,
@@ -440,6 +448,7 @@ export class Reviewer extends Context.Service<
           headSha: pull.head.sha,
           durationMillis: completedAt - startedAt,
           resolvedTitles: fixed.map((finding) => finding.title),
+          ...(detailsUrl === undefined ? {} : { detailsUrl }),
         });
 
         const saved = yield* postReview(request, pull, body, prepared, verdict);
@@ -454,7 +463,13 @@ export class Reviewer extends Context.Service<
         yield* publishCheck(request, pull, verdict, prepared.length);
 
         const finishedAt = yield* Clock.currentTimeMillis;
+        const commentByFingerprint = new Map(
+          saved
+            .filter((entry) => entry.commentId !== null)
+            .map((entry) => [entry.finding.fingerprint, entry.commentId]),
+        );
         yield* store.recordRun({
+          id: reviewId,
           installationId: request.installationId,
           repoId: request.repoId,
           prNumber: request.number,
@@ -463,14 +478,49 @@ export class Reviewer extends Context.Service<
           model: request.llm.model,
           summary: `${verdict}: ${prepared.length} finding(s)`,
           details: {
+            source: "pr",
+            title: pull.title,
+            author: pull.user.login,
             headSha: pull.head.sha,
+            headRef: pull.head.ref,
+            baseRef: pull.base.ref,
+            verdict,
             incremental: scope.success.incremental,
+            sensitivity: request.config.reviews.sensitivity,
+            reviewedFiles: files.length,
+            filePaths: files.map((file) => file.path),
+            additions: files.reduce((sum, file) => sum + file.additions, 0),
+            deletions: files.reduce((sum, file) => sum + file.deletions, 0),
             fixed: fixed.length,
+            resolvedTitles: fixed.map((finding) => finding.title),
+            guidelinesApplied: bundle.footer,
+            secrets: secrets.map((secret) => ({
+              path: secret.path,
+              line: secret.line,
+              title: secret.title,
+              preview: secret.preview,
+            })),
+            findings: prepared.map((finding) => ({
+              fingerprint: finding.fingerprint,
+              path: finding.path,
+              line: finding.line,
+              endLine: finding.endLine,
+              severity: finding.severity,
+              category: finding.category,
+              blocker: finding.blocker,
+              confidence: finding.confidence,
+              title: finding.title,
+              explanation: finding.explanation,
+              suggestion: finding.suggestion,
+              placement: finding.placement,
+              commentId: commentByFingerprint.get(finding.fingerprint) ?? null,
+            })),
           },
           durationMillis: finishedAt - startedAt,
         });
         return {
           _tag: "Reviewed",
+          reviewId,
           verdict,
           findings: prepared.length,
           incremental: scope.success.incremental,

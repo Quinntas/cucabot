@@ -123,9 +123,11 @@ cucabot pr compliance 42 --json
 
 ```bash
 cucabot repos list --json
-cucabot repos enable owner/repo
-cucabot repos disable owner/repo
-cucabot repos reindex owner/repo --json
+cucabot repos enable [owner/repo | name | id] --json
+cucabot repos disable [owner/repo | name | id] --json
+cucabot enable [owner/repo]     # shorthand for repos enable (defaults to current git repo)
+cucabot disable [owner/repo]    # shorthand for repos disable (defaults to current git repo)
+cucabot repos reindex [owner/repo] --json
 ```
 
 ## 4. Recommended review-and-fix workflow

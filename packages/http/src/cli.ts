@@ -16,11 +16,12 @@ import { parseUnifiedDiff, renderNumberedDiff } from "@cucabot/github";
 import { JobQueue } from "@cucabot/jobs";
 import { Models } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
-import { generateSummary, renderSummary, Reviewer } from "@cucabot/review";
+import { generateSummary, renderSummary, Reviewer, ReviewStore } from "@cucabot/review";
 import { renderComplianceReport, runComplianceScan, scanSecrets } from "@cucabot/security";
 import { Tenancy } from "@cucabot/tenancy";
 import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
+import { randomUUID } from "node:crypto";
 import { currentUser } from "./auth.ts";
 import { respond } from "./respond.ts";
 
@@ -43,6 +44,7 @@ export const CliRoutes = Layer.effectDiscard(
     const tenancy = yield* Tenancy;
     const models = yield* Models;
     const reviewer = yield* Reviewer;
+    const store = yield* ReviewStore;
     const graph = yield* CodeGraph;
     const memories = yield* Memories;
     const queue = yield* JobQueue;
@@ -174,7 +176,52 @@ export const CliRoutes = Layer.effectDiscard(
             config,
             llm,
           });
+          const reviewId = randomUUID();
+          const reportUrl = `${appConfig.publicUrl.replace(/\/+$/, "")}/${input.installationId}/reviews/${reviewId}`;
+          yield* store.recordRun({
+            id: reviewId,
+            installationId: input.installationId,
+            ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
+            kind: "review",
+            status: "succeeded",
+            model: outcome.model,
+            summary: `${outcome.verdict}: ${outcome.findings.length} finding(s) (CLI)`,
+            details: {
+              source: "cli",
+              title: input.title ?? "Local changes",
+              author: session.name || session.email,
+              verdict: outcome.verdict,
+              incremental: false,
+              sensitivity: config.reviews.sensitivity,
+              reviewedFiles: outcome.reviewedFiles,
+              filePaths: parsedFiles.map((file) => file.path),
+              additions: parsedFiles.reduce((sum, file) => sum + file.additions, 0),
+              deletions: parsedFiles.reduce((sum, file) => sum + file.deletions, 0),
+              fixed: 0,
+              resolvedTitles: [],
+              guidelinesApplied: outcome.guidelinesApplied,
+              secrets: outcome.secrets,
+              findings: outcome.findings.map((finding) => ({
+                fingerprint: finding.fingerprint,
+                path: finding.path,
+                line: finding.line,
+                endLine: finding.endLine,
+                severity: finding.severity,
+                category: finding.category,
+                blocker: finding.blocker,
+                confidence: finding.confidence,
+                title: finding.title,
+                explanation: finding.explanation,
+                suggestion: finding.suggestion,
+                placement: finding.placement,
+                commentId: null,
+              })),
+            },
+            durationMillis: outcome.durationMillis,
+          });
           return {
+            reviewId,
+            reportUrl,
             verdict: outcome.verdict,
             reviewedFiles: outcome.reviewedFiles,
             findings: outcome.findings.map((finding) => ({

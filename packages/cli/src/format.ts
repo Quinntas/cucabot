@@ -49,6 +49,10 @@ export const formatReviewOutput = (result: CliReviewResponse): string => {
     lines.push("", `Guidelines applied: ${result.guidelinesApplied.join(", ")}`);
   }
 
+  if (result.reportUrl !== undefined) {
+    lines.push("", `Details: ${result.reportUrl}`);
+  }
+
   return lines.join("\n");
 };
 
