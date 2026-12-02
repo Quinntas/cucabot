@@ -40,6 +40,53 @@ export const reviewableFiles = (
     )
     .filter((file) => !matchesAnyGlob([...GENERATED, ...settings.skipFiles], file.path));
 
+export type OmitReason = "max-files" | "max-file-lines" | "max-total-lines";
+
+export interface OmittedFile {
+  readonly path: string;
+  readonly changes: number;
+  readonly reason: OmitReason;
+}
+
+export interface LimitedFiles {
+  readonly files: ReadonlyArray<ChangedFile>;
+  readonly omitted: ReadonlyArray<OmittedFile>;
+}
+
+const changesOf = (file: ChangedFile) => file.additions + file.deletions;
+const within = (limit: number, value: number) => limit === 0 || value <= limit;
+
+/**
+ * Pure: applies the size limits for very large pull requests. Files with more
+ * changed lines than `maxFileLines` are skipped, then files are taken in order
+ * until `maxFiles` or the `maxTotalLines` budget is reached. A limit of `0` is off.
+ */
+export const applyReviewLimits = (
+  files: ReadonlyArray<ChangedFile>,
+  settings: ReviewSettings,
+): LimitedFiles => {
+  const kept: Array<ChangedFile> = [];
+  const omitted: Array<OmittedFile> = [];
+  let lines = 0;
+  for (const file of files) {
+    const changes = changesOf(file);
+    const reason: OmitReason | undefined = !within(settings.maxFileLines, changes)
+      ? "max-file-lines"
+      : !within(settings.maxFiles, kept.length + 1)
+        ? "max-files"
+        : !within(settings.maxTotalLines, lines + changes)
+          ? "max-total-lines"
+          : undefined;
+    if (reason === undefined) {
+      kept.push(file);
+      lines += changes;
+    } else {
+      omitted.push({ path: file.path, changes, reason });
+    }
+  }
+  return { files: kept, omitted };
+};
+
 /** Pure: groups files into batches whose rendered diff fits a token budget. */
 export const batchFiles = (
   files: ReadonlyArray<ChangedFile>,

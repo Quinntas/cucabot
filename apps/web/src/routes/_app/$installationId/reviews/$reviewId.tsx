@@ -1,5 +1,5 @@
 import { formatDuration, formatTimestamp } from "@cucabot/client";
-import { BRAND, type ReviewFindingDetail } from "@cucabot/contract";
+import { BRAND, type ReviewFindingDetail, type ReviewOmittedFile } from "@cucabot/contract";
 import { Alert, AlertDescription, AlertTitle } from "@cucabot/ui/components/alert";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
@@ -64,6 +64,12 @@ const FINDING_STATUS_STYLE: Readonly<Record<ReviewFindingDetail["status"], strin
   fixed: "bg-success/15 text-success border-transparent",
   resolved: "bg-success/15 text-success border-transparent",
   dismissed: "bg-muted text-muted-foreground border-transparent",
+};
+
+const OMIT_LABEL: Readonly<Record<ReviewOmittedFile["reason"], string>> = {
+  "max-files": "file limit",
+  "max-file-lines": "too large",
+  "max-total-lines": "line budget",
 };
 
 function FindingCard({
@@ -468,6 +474,35 @@ function ReviewDetailPage() {
           </Card>
 
           <div className="flex flex-col gap-6">
+            {review.omittedFiles.length > 0 ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <AlertTriangle className="size-4 text-warning" />
+                    Not reviewed ({review.omittedFiles.length})
+                  </CardTitle>
+                  <CardDescription>
+                    Files left out by the review limits in settings.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <ul className="flex flex-col gap-1.5 font-mono text-xs">
+                    {review.omittedFiles.map((file) => (
+                      <li
+                        key={file.path}
+                        className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5"
+                      >
+                        <span className="truncate">{file.path}</span>
+                        <span className="shrink-0 text-muted-foreground">
+                          {file.changes} lines · {OMIT_LABEL[file.reason]}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </CardContent>
+              </Card>
+            ) : null}
+
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">

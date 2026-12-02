@@ -8,6 +8,9 @@ const withDefault =
 
 const Strings = Schema.Array(Schema.String);
 
+/** A non-negative limit; `0` disables it. */
+const Limit = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
 export const Sensitivity = Schema.Literals(["low", "medium", "high"]);
 export type Sensitivity = typeof Sensitivity.Type;
 
@@ -35,6 +38,14 @@ export const ReviewSettings = Schema.Struct({
   skipFiles: Strings.pipe(withDefault<typeof Strings>([])),
   excludedLabels: Strings.pipe(withDefault<typeof Strings>([])),
   excludedUsers: Strings.pipe(withDefault<typeof Strings>([])),
+  /** Most files reviewed per pass; the rest are listed as not reviewed. `0` = no limit. */
+  maxFiles: Limit.pipe(withDefault(150)),
+  /** Files with more changed lines than this are skipped (usually generated). `0` = no limit. */
+  maxFileLines: Limit.pipe(withDefault(2_000)),
+  /** Total changed lines reviewed per pass; files past the budget are skipped. `0` = no limit. */
+  maxTotalLines: Limit.pipe(withDefault(15_000)),
+  /** Most inline comments posted; the rest are listed in the review body. `0` = no limit. */
+  maxComments: Limit.pipe(withDefault(30)),
 });
 export type ReviewSettings = typeof ReviewSettings.Type;
 

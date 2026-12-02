@@ -94,11 +94,20 @@ export const CliSecretView = Schema.Struct({
 });
 export type CliSecretView = typeof CliSecretView.Type;
 
+export const CliOmittedFile = Schema.Struct({
+  path: Schema.String,
+  changes: Schema.Number,
+  reason: Schema.Literals(["max-files", "max-file-lines", "max-total-lines"]),
+});
+export type CliOmittedFile = typeof CliOmittedFile.Type;
+
 export const CliReviewResponse = Schema.Struct({
   reviewId: Schema.optionalKey(Schema.String),
   reportUrl: Schema.optionalKey(Schema.String),
   verdict: Schema.Literals(["ready_to_merge", "needs_changes"]),
   reviewedFiles: Schema.Number,
+  /** Files left out by the review limits (absent from older servers). */
+  omittedFiles: Schema.optionalKey(Schema.Array(CliOmittedFile)),
   findings: Schema.Array(CliFindingView),
   secrets: Schema.Array(CliSecretView),
   guidelinesApplied: Schema.Array(Schema.String),

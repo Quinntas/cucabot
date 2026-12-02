@@ -1,6 +1,7 @@
 import { type DraftReviewComment, withMarker } from "@cucabot/github";
 import type { SecretFinding } from "@cucabot/security";
 import type { PreparedFinding, Severity } from "./finding.ts";
+import type { OmitReason, OmittedFile } from "./plan.ts";
 import { isBlocking, type Verdict } from "./verdict.ts";
 
 const SEVERITY_LABEL: Readonly<Record<Severity, string>> = {
@@ -44,7 +45,11 @@ export const draftComments = (
   options: RenderOptions,
 ): ReadonlyArray<DraftReviewComment> =>
   findings.flatMap((finding): ReadonlyArray<DraftReviewComment> => {
-    if (finding.placement === "suppressed" || finding.anchorLine === undefined) {
+    if (
+      finding.placement === "suppressed" ||
+      finding.placement === "overflow" ||
+      finding.anchorLine === undefined
+    ) {
       return [];
     }
     const endLine = finding.endLine ?? finding.anchorLine;
@@ -72,7 +77,15 @@ export interface ReviewBodyInput {
   readonly durationMillis?: number;
   readonly resolvedTitles?: ReadonlyArray<string>;
   readonly detailsUrl?: string;
+  /** Files left out by the review limits. */
+  readonly omittedFiles?: ReadonlyArray<OmittedFile>;
 }
+
+const OMIT_LABEL: Readonly<Record<OmitReason, string>> = {
+  "max-files": "file limit",
+  "max-file-lines": "too large",
+  "max-total-lines": "line budget",
+};
 
 const formatDuration = (millis: number | undefined): string => {
   if (millis === undefined || millis < 1000) {
@@ -109,6 +122,8 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
     (finding) => finding.placement === "outside-diff" && finding.anchorLine === undefined,
   );
   const suppressed = input.findings.filter((finding) => finding.placement === "suppressed");
+  const overflow = input.findings.filter((finding) => finding.placement === "overflow");
+  const omitted = input.omittedFiles ?? [];
   const resolved = input.resolvedTitles ?? [];
 
   const statusLine =
@@ -167,6 +182,19 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
       outside.map(
         (finding) =>
           `- \`${finding.path}:${finding.line}\` — **${finding.title}**: ${finding.explanation}`,
+      ),
+    ),
+    collapsible(
+      `More findings (${overflow.length})`,
+      overflow.map(
+        (finding) =>
+          `- \`${finding.path}:${finding.line}\` — ${SEVERITY_LABEL[finding.severity]} **${finding.title}**: ${finding.explanation}`,
+      ),
+    ),
+    collapsible(
+      `⚠️ Not reviewed: ${omitted.length} file${omitted.length === 1 ? "" : "s"} over the review limits`,
+      omitted.map(
+        (file) => `- \`${file.path}\` (${file.changes} lines, ${OMIT_LABEL[file.reason]})`,
       ),
     ),
     collapsible(

@@ -3,6 +3,7 @@ import { defaultRepoConfig, type ReviewSettings } from "@cucabot/config";
 import { type PullRequest, toChangedFile } from "@cucabot/github";
 import { Option } from "effect";
 import {
+  applyReviewLimits,
   batchFiles,
   decideVerdict,
   dedupe,
@@ -119,6 +120,50 @@ describe("postProcess", () => {
     expect(prepared?.placement).toBe("suppressed");
   });
 
+  test("maxComments keeps the highest-priority inline findings and overflows the rest", () => {
+    const prepared = postProcess({
+      findings: [
+        finding({ title: "Low one", severity: "low", line: 11, category: "performance" }),
+        finding({ title: "Critical one", severity: "critical", line: 12, category: "security" }),
+        finding({ title: "Blocking medium", severity: "medium", blocker: true, line: 14 }),
+      ],
+      files: [file],
+      settings: settings({ sensitivity: "high", maxComments: 2 }),
+      dismissed: new Set(),
+      previouslyRaised: new Set(),
+    });
+    expect(prepared.map((item) => [item.title, item.placement])).toEqual([
+      ["Critical one", "inline"],
+      ["Blocking medium", "inline"],
+      ["Low one", "overflow"],
+    ]);
+    expect(draftComments(prepared, { codeSuggestions: true })).toHaveLength(2);
+    const body = renderReviewBody({
+      verdict: "needs_changes",
+      findings: prepared,
+      secrets: [],
+      reviewedFiles: 1,
+      incremental: false,
+      guidelineFooter: [],
+      extraSections: [],
+      model: "m",
+      omittedFiles: [{ path: "gen/huge.ts", changes: 9000, reason: "max-file-lines" }],
+    });
+    expect(body).toContain("More findings (1)");
+    expect(body).toContain("Low one");
+    expect(body).toContain("Not reviewed: 1 file over the review limits");
+    expect(body).toContain("`gen/huge.ts` (9000 lines, too large)");
+  });
+
+  test("defaults restore the review limits", () => {
+    expect(settings()).toMatchObject({
+      maxFiles: 150,
+      maxFileLines: 2_000,
+      maxTotalLines: 15_000,
+      maxComments: 30,
+    });
+  });
+
   test("dedupe keeps the strongest duplicate", () => {
     const kept = dedupe([
       finding({ severity: "medium" }),
@@ -181,6 +226,15 @@ describe("verdict and rendering", () => {
   });
 });
 
+const sized = (name: string, additions: number) =>
+  toChangedFile({
+    filename: name,
+    status: "modified",
+    additions,
+    deletions: 0,
+    patch: "@@ -1 +1 @@\n+export const x = 1;",
+  });
+
 describe("planning", () => {
   test("skips lockfiles, removed files and configured globs", () => {
     const lock = toChangedFile({
@@ -204,17 +258,38 @@ describe("planning", () => {
     ).toEqual(["src/user.ts"]);
   });
 
-  test("reviews all files in large pull requests without artificial file caps", () => {
-    const many = Array.from({ length: 120 }, (_, index) =>
-      toChangedFile({
-        filename: `src/file-${index}.ts`,
-        status: "modified",
-        additions: 1,
-        deletions: 0,
-        patch: "@@ -1 +1 @@\n+export const x = 1;",
-      }),
+  test("default limits cap large pull requests at 150 files", () => {
+    const many = Array.from({ length: 200 }, (_, index) => sized(`src/file-${index}.ts`, 1));
+    const limited = applyReviewLimits(reviewableFiles(many, settings()), settings());
+    expect(limited.files).toHaveLength(150);
+    expect(limited.omitted).toHaveLength(50);
+    expect(limited.omitted[0]).toEqual({
+      path: "src/file-150.ts",
+      changes: 1,
+      reason: "max-files",
+    });
+  });
+
+  test("skips oversized files and stops at the total line budget", () => {
+    const limited = applyReviewLimits(
+      [sized("a.ts", 50), sized("huge.ts", 500), sized("b.ts", 80), sized("c.ts", 30)],
+      settings({ maxFileLines: 100, maxTotalLines: 100 }),
     );
-    expect(reviewableFiles(many, settings())).toHaveLength(120);
+    expect(limited.files.map((item) => item.path)).toEqual(["a.ts", "c.ts"]);
+    expect(limited.omitted.map((item) => [item.path, item.reason])).toEqual([
+      ["huge.ts", "max-file-lines"],
+      ["b.ts", "max-total-lines"],
+    ]);
+  });
+
+  test("a limit of 0 turns it off", () => {
+    const many = Array.from({ length: 200 }, (_, index) => sized(`src/file-${index}.ts`, 5_000));
+    const limited = applyReviewLimits(
+      many,
+      settings({ maxFiles: 0, maxFileLines: 0, maxTotalLines: 0 }),
+    );
+    expect(limited.files).toHaveLength(200);
+    expect(limited.omitted).toHaveLength(0);
   });
 
   test("batches by token budget", () => {

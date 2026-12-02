@@ -35,4 +35,19 @@ describe("RepoConfig", () => {
     );
     expect(result._tag).toBe("Failure");
   });
+
+  test("review limits default sensibly, can be overridden and reject negatives", async () => {
+    expect(defaultRepoConfig.reviews.maxFiles).toBe(150);
+    expect(defaultRepoConfig.reviews.maxComments).toBe(30);
+    const config = await Effect.runPromise(
+      resolveRepoConfig([{ reviews: { maxFiles: 300 } }, { reviews: { maxComments: 0 } }]),
+    );
+    expect(config.reviews.maxFiles).toBe(300);
+    expect(config.reviews.maxComments).toBe(0);
+    expect(config.reviews.maxTotalLines).toBe(15_000);
+    const negative = await Effect.runPromise(
+      Effect.result(resolveRepoConfig([{ reviews: { maxFiles: -1 } }])),
+    );
+    expect(negative._tag).toBe("Failure");
+  });
 });

@@ -195,6 +195,7 @@ export const CliRoutes = Layer.effectDiscard(
               sensitivity: config.reviews.sensitivity,
               reviewedFiles: outcome.reviewedFiles,
               filePaths: parsedFiles.map((file) => file.path),
+              omittedFiles: outcome.omittedFiles,
               additions: parsedFiles.reduce((sum, file) => sum + file.additions, 0),
               deletions: parsedFiles.reduce((sum, file) => sum + file.deletions, 0),
               fixed: 0,
@@ -224,6 +225,7 @@ export const CliRoutes = Layer.effectDiscard(
             reportUrl,
             verdict: outcome.verdict,
             reviewedFiles: outcome.reviewedFiles,
+            omittedFiles: outcome.omittedFiles,
             findings: outcome.findings.map((finding) => ({
               path: finding.path,
               line: finding.line,
