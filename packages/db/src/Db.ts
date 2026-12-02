@@ -19,28 +19,43 @@ const errorText = (value: unknown): string => {
   if (typeof value === "string") {
     return value;
   }
+  const parts: Array<string> = [];
   if (value instanceof Error) {
-    return `${value.name}: ${value.message}`;
+    parts.push(value.name, value.message);
+  } else if (Predicate.hasProperty(value, "message") && Predicate.isString(value.message)) {
+    parts.push(value.message);
   }
-  if (Predicate.hasProperty(value, "message") && Predicate.isString(value.message)) {
-    return value.message;
+  if (Predicate.hasProperty(value, "code") && Predicate.isString(value.code)) {
+    parts.push(value.code);
   }
-  return "";
+  return parts.join(": ");
 };
 
 /** Pure: whether a database error represents a transient connection/startup failure worth retrying. */
 export const isTransientDbError = (error: unknown): boolean => {
   const seen = new Set<unknown>();
-  let current: unknown = error;
-  while (current !== null && current !== undefined && !seen.has(current)) {
+  const queue: Array<unknown> = [error];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === null || current === undefined || seen.has(current)) {
+      continue;
+    }
     seen.add(current);
     if (TRANSIENT_DB_PATTERN.test(errorText(current))) {
       return true;
     }
-    if (typeof current === "object" && "cause" in current) {
-      current = current.cause;
-    } else {
-      break;
+    if (typeof current === "object") {
+      if ("cause" in current) {
+        queue.push(current.cause);
+      }
+      if ("reason" in current) {
+        queue.push(current.reason);
+      }
+      if ("errors" in current && Array.isArray(current.errors)) {
+        for (const nested of current.errors) {
+          queue.push(nested);
+        }
+      }
     }
   }
   return false;

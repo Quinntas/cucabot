@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { defaultRepoConfig, type RepoConfig } from "@cucabot/config";
 import { hasMarker, type PullRequest, type WebhookEvent } from "@cucabot/github";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import {
   clearStatusComment,
   isoWeek,
+  planPrStatus,
   renderWorkingStatus,
   routeWebhook,
   shouldAutoReview,
@@ -53,7 +54,7 @@ const jobs = (event: WebhookEvent) =>
   );
 
 describe("routeWebhook", () => {
-  test("opened PRs are tracked, reviewed, summarized, and immediately acknowledged", () => {
+  test("opened PRs are tracked, immediately acknowledged before enqueueing review and summary", () => {
     const event: WebhookEvent = {
       _tag: "PullRequest",
       payload: {
@@ -65,11 +66,11 @@ describe("routeWebhook", () => {
         sender: user,
       },
     };
-    expect(tags(event)).toEqual(["TrackPull", "Enqueue", "Enqueue", "NotifyWorking"]);
+    expect(tags(event)).toEqual(["TrackPull", "NotifyWorking", "Enqueue", "Enqueue"]);
     expect(jobs(event)).toEqual(["ReviewPullRequest", "SummarizePullRequest"]);
   });
 
-  test("synchronize PRs enqueue review and immediately post working status", () => {
+  test("synchronize PRs post working status before enqueueing review", () => {
     const actions = routeWebhook(
       {
         _tag: "PullRequest",
@@ -85,10 +86,10 @@ describe("routeWebhook", () => {
       context,
       "help",
     );
-    expect(actions.map((action) => action._tag)).toEqual(["TrackPull", "Enqueue", "NotifyWorking"]);
-    const notify = actions[2];
-    expect(notify?._tag === "NotifyWorking" && hasMarker(STATUS_MARKER, notify.body)).toBe(true);
-    expect(notify?._tag === "NotifyWorking" && notify.body).toContain("`abcdef1`");
+    expect(actions.map((action) => action._tag)).toEqual(["TrackPull", "NotifyWorking", "Enqueue"]);
+    const notify = actions[1];
+    expect(notify?._tag === "NotifyWorking" && notify.trigger).toBe("synchronize");
+    expect(notify?._tag === "NotifyWorking" && notify.pull?.head.sha).toBe("abcdef123456");
   });
 
   test("merged PRs trigger memory extraction", () => {
@@ -106,7 +107,7 @@ describe("routeWebhook", () => {
     expect(jobs(event)).toEqual(["ExtractMemories"]);
   });
 
-  test("commands in PR comments enqueue work and acknowledge immediately", () => {
+  test("commands in PR comments acknowledge immediately before enqueueing work", () => {
     const event: WebhookEvent = {
       _tag: "IssueComment",
       payload: {
@@ -118,15 +119,15 @@ describe("routeWebhook", () => {
       },
     };
     const actions = routeWebhook(event, context, "help");
-    expect(actions.map((action) => action._tag)).toEqual(["React", "Enqueue", "NotifyWorking"]);
-    const [, enqueue, notify] = actions;
+    expect(actions.map((action) => action._tag)).toEqual(["React", "NotifyWorking", "Enqueue"]);
+    const [, notify, enqueue] = actions;
     expect(
       enqueue?._tag === "Enqueue" && enqueue.job._tag === "ReviewPullRequest" && enqueue.job.mode,
     ).toBe("full");
     expect(notify?._tag === "NotifyWorking" && notify.body).toContain("@ada");
   });
 
-  test("checked re-review checkbox enqueues full review and posts working status", () => {
+  test("checked re-review checkbox posts working status before enqueueing full review", () => {
     const actions = routeWebhook(
       {
         _tag: "PullRequestReview",
@@ -141,7 +142,7 @@ describe("routeWebhook", () => {
       context,
       "help",
     );
-    expect(actions.map((action) => action._tag)).toEqual(["Enqueue", "NotifyWorking"]);
+    expect(actions.map((action) => action._tag)).toEqual(["NotifyWorking", "Enqueue"]);
   });
 
   test("bot comments and plain comments are ignored", () => {
@@ -321,14 +322,52 @@ describe("automation helpers", () => {
     expect(isoWeek(Date.UTC(2021, 0, 3))).toBe("2020-W53");
   });
 
-  test("status comment upserts in place and clears cleanly", async () => {
+  test("planPrStatus coordinates ownership and eligibility across review and summary", () => {
+    const opened = planPrStatus(pull, "opened", defaultRepoConfig);
+    expect(opened.owner).toBe("review");
+    expect(Option.getOrNull(opened.workingBody)).toContain(
+      "reviewing `abc` and generating a summary",
+    );
+
+    const draft = planPrStatus({ ...pull, draft: true }, "opened", defaultRepoConfig);
+    expect(draft.willReview).toBe(false);
+    expect(draft.willSummarize).toBe(true);
+    expect(draft.owner).toBe("summary");
+    expect(Option.getOrNull(draft.workingBody)).toContain("generating a summary `abc`");
+
+    const draftNoSummary = planPrStatus({ ...pull, draft: true }, "opened", {
+      ...defaultRepoConfig,
+      summary: { ...defaultRepoConfig.summary, auto: false },
+    });
+    expect(draftNoSummary.owner).toBe("none");
+    expect(Option.isNone(draftNoSummary.workingBody)).toBe(true);
+
+    const sync = planPrStatus(pull, "synchronize", defaultRepoConfig);
+    expect(sync.owner).toBe("review");
+    expect(Option.getOrNull(sync.workingBody)).toContain("latest changes `abc`");
+
+    const syncDisabled = planPrStatus(pull, "synchronize", config({ onPush: false }));
+    expect(syncDisabled.owner).toBe("none");
+    expect(Option.isNone(syncDisabled.workingBody)).toBe(true);
+  });
+
+  test("status comment only updates and deletes comments authored by this bot", async () => {
+    const botUser = { login: "cucabot[bot]", id: 2, type: "Bot" };
     const comments: Array<{
       id: number;
       body: string;
-      user: null;
+      user: { login: string; id: number; type: string } | null;
       created_at: string;
       html_url: string;
-    }> = [];
+    }> = [
+      {
+        id: 1,
+        body: "<!-- cucabot:status -->\nspoofed by human",
+        user,
+        created_at: "2026-12-01T00:00:00Z",
+        html_url: "https://example.com/1",
+      },
+    ];
     let nextId = 100;
     const client: StatusClient = {
       listIssueComments: () => Effect.succeed([...comments]),
@@ -336,7 +375,7 @@ describe("automation helpers", () => {
         Effect.sync(() => {
           const id = nextId++;
           const html_url = `https://example.com/${id}`;
-          comments.push({ id, body, user: null, created_at: "2026-12-01T00:00:00Z", html_url });
+          comments.push({ id, body, user: botUser, created_at: "2026-12-01T00:00:00Z", html_url });
           return { id, html_url };
         }),
       updateIssueComment: (_coords, id, body) =>
@@ -363,10 +402,13 @@ describe("automation helpers", () => {
         coords,
         7,
         renderWorkingStatus({ kind: "pr_open", headSha: "1111111" }),
+        botUser.login,
       ),
     );
-    expect(comments).toHaveLength(1);
-    expect(comments[0]?.body).toContain("`1111111`");
+    expect(comments).toHaveLength(2);
+    expect(comments[0]?.body).toContain("spoofed by human");
+    expect(hasMarker(STATUS_MARKER, comments[1]?.body ?? "")).toBe(true);
+    expect(comments[1]?.body).toContain("`1111111`");
 
     await Effect.runPromise(
       upsertStatusComment(
@@ -374,12 +416,14 @@ describe("automation helpers", () => {
         coords,
         7,
         renderWorkingStatus({ kind: "pr_sync", headSha: "2222222" }),
+        botUser.login,
       ),
     );
-    expect(comments).toHaveLength(1);
-    expect(comments[0]?.body).toContain("`2222222`");
+    expect(comments).toHaveLength(2);
+    expect(comments[1]?.body).toContain("`2222222`");
 
-    await Effect.runPromise(clearStatusComment(client, coords, 7));
-    expect(comments).toHaveLength(0);
+    await Effect.runPromise(clearStatusComment(client, coords, 7, botUser.login));
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.id).toBe(1);
   });
 });

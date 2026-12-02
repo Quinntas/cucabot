@@ -2,12 +2,11 @@ import { helpText } from "@cucabot/commands";
 import { AppConfig, botLogin, defaultRepoConfig, resolveRepoConfig } from "@cucabot/config";
 import { decodeWebhook, GitHubApp, verifySignature, WebhookError } from "@cucabot/github";
 import { JobQueue } from "@cucabot/jobs";
-import { exclusionReason, ReviewStore } from "@cucabot/review";
+import { ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Context, Effect, Layer, Match, Option, Redacted } from "effect";
-import { shouldAutoReview } from "./handlers.ts";
-import { type Action, routeWebhook } from "./route.ts";
-import { renderWorkingStatus, upsertStatusComment } from "./status.ts";
+import { type Action, type RepoRef, routeWebhook } from "./route.ts";
+import { clearStatusComment, planPrStatus, upsertStatusComment } from "./status.ts";
 
 export interface Delivery {
   readonly event: string;
@@ -90,36 +89,28 @@ export class Automations extends Context.Service<
                 .pipe(Effect.asVoid),
             NotifyWorking: ({ ref, number, body, pull, trigger }) =>
               Effect.gen(function* () {
-                let resolvedBody = body;
+                let resolvedBody: string | undefined = body;
                 if (pull !== undefined && trigger !== undefined) {
                   const settings = yield* tenancy.effectiveSettings(ref.installationId, ref.repoId);
                   const repoConfig = yield* resolveRepoConfig([
                     defaultRepoConfig,
                     settings.defaults,
                   ]).pipe(Effect.orElseSucceed(() => defaultRepoConfig));
-                  const willReview =
-                    shouldAutoReview(trigger, repoConfig) &&
-                    Option.isNone(exclusionReason(pull, repoConfig.reviews, false));
-                  const willSummarize = trigger !== "synchronize" && repoConfig.summary.auto;
-                  if (!willReview && !willSummarize) {
+                  const plan = planPrStatus(pull, trigger, repoConfig);
+                  if (Option.isNone(plan.workingBody)) {
                     return;
                   }
-                  if (willReview && willSummarize) {
-                    resolvedBody = renderWorkingStatus({ kind: "pr_open", headSha: pull.head.sha });
-                  } else if (willReview) {
-                    resolvedBody = renderWorkingStatus({
-                      kind: trigger === "synchronize" ? "pr_sync" : "review",
-                      headSha: pull.head.sha,
-                    });
-                  } else {
-                    resolvedBody = renderWorkingStatus({ kind: "summary", headSha: pull.head.sha });
-                  }
+                  resolvedBody = plan.workingBody.value;
+                }
+                if (resolvedBody === undefined) {
+                  return;
                 }
                 yield* upsertStatusComment(
                   github.forInstallation(ref.installationId),
                   { owner: ref.owner, repo: ref.repo },
                   number,
                   resolvedBody,
+                  context.botLogin,
                 );
               }),
           });
@@ -150,15 +141,28 @@ export class Automations extends Context.Service<
             return [];
           }
           const actions = routeWebhook(event.value, context, help);
+          let notified: { readonly ref: RepoRef; readonly number: number } | undefined;
+          let enqueuedAny = false;
           let enqueueFailed = false;
           for (const action of actions) {
-            if (action._tag === "NotifyWorking" && enqueueFailed) {
-              continue;
-            }
             const ok = yield* execute(action);
-            if (!ok && action._tag === "Enqueue") {
-              enqueueFailed = true;
+            if (action._tag === "NotifyWorking" && ok) {
+              notified = { ref: action.ref, number: action.number };
+            } else if (action._tag === "Enqueue") {
+              if (ok) {
+                enqueuedAny = true;
+              } else {
+                enqueueFailed = true;
+              }
             }
+          }
+          if (enqueueFailed && !enqueuedAny && notified !== undefined) {
+            yield* clearStatusComment(
+              github.forInstallation(notified.ref.installationId),
+              { owner: notified.ref.owner, repo: notified.ref.repo },
+              notified.number,
+              context.botLogin,
+            );
           }
           yield* Effect.logDebug("Webhook processed", {
             event: delivery.event,

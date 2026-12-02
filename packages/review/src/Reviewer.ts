@@ -22,7 +22,7 @@ import {
 import type { Llm, LlmError } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import { scanSecrets } from "@cucabot/security";
-import { Clock, Context, Effect, Layer, Option, Result } from "effect";
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, Predicate, Result } from "effect";
 import { randomUUID } from "node:crypto";
 import { type PreparedFinding, type ReviewFinding, ReviewPassResult } from "./finding.ts";
 import {
@@ -297,6 +297,22 @@ const publishCheck = (
       ? request.client.updateCheckRun(request.coordinates, checkRunId.value, input)
       : request.client.createCheckRun(request.coordinates, input)
   ).pipe(Effect.ignore);
+};
+
+const sanitizedFailureSummary = (cause: Cause.Cause<unknown>): string => {
+  if (Cause.hasInterruptsOnly(cause)) {
+    return "The review was interrupted before completion.";
+  }
+  const error = Cause.squash(cause);
+  const tag =
+    Predicate.hasProperty(error, "_tag") && Predicate.isString(error._tag) ? error._tag : undefined;
+  if (tag === "LlmError") {
+    return "The review could not be completed due to an LLM provider error.";
+  }
+  if (tag === "GitHubError") {
+    return "The review could not be completed due to a GitHub API error.";
+  }
+  return "The review could not be completed due to an internal error.";
 };
 
 const failCheck = (
@@ -589,8 +605,10 @@ export class Reviewer extends Context.Service<
             files: files.length,
           } satisfies ReviewOutcome;
         }).pipe(
-          Effect.tapError((error: DbError | GitHubError | LlmError) =>
-            checkCompleted ? Effect.void : failCheck(request, pull, checkRunId, error.message),
+          Effect.onExit((exit) =>
+            !checkCompleted && Exit.isFailure(exit)
+              ? failCheck(request, pull, checkRunId, sanitizedFailureSummary(exit.cause))
+              : Effect.void,
           ),
         );
       });

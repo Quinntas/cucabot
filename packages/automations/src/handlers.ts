@@ -28,21 +28,18 @@ import { Insights, digestText } from "@cucabot/insights";
 import { type JobHandlers, type JobOf, JobQueue, NonRetryableError } from "@cucabot/jobs";
 import { Models, type ModelTier } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
-import {
-  exclusionReason,
-  generateSummary,
-  renderSummary,
-  Reviewer,
-  ReviewStore,
-} from "@cucabot/review";
+import { generateSummary, renderSummary, Reviewer, ReviewStore } from "@cucabot/review";
 import { renderComplianceReport, runComplianceScan } from "@cucabot/security";
 import { Tenancy } from "@cucabot/tenancy";
 import { Clock, Effect, Option } from "effect";
 import { loadRepoConfig } from "./repoConfig.ts";
 import {
   clearStatusComment,
+  isAutoPullTrigger,
+  planPrStatus,
   renderStatusNotice,
   renderWorkingStatus,
+  shouldAutoReview,
   upsertStatusComment,
 } from "./status.ts";
 
@@ -80,6 +77,7 @@ const reportNonRetryableStatus = (
   coordinates: RepoCoordinates,
   number: number,
   action: string,
+  ownerBotLogin: string,
 ) =>
   Effect.tapError((error: unknown) =>
     error instanceof NonRetryableError
@@ -88,24 +86,10 @@ const reportNonRetryableStatus = (
           coordinates,
           number,
           renderStatusNotice(`⚠️ **${BRAND.displayName}** could not ${action}: ${error.message}`),
+          ownerBotLogin,
         ).pipe(Effect.ignore)
       : Effect.void,
   );
-
-/** Pure: whether a review trigger should run under the repository settings. */
-export const shouldAutoReview = (trigger: string, config: RepoConfig): boolean => {
-  const { auto, onPush, afterWorkflow } = config.reviews;
-  if (trigger === "command") {
-    return true;
-  }
-  if (trigger === "workflow") {
-    return afterWorkflow;
-  }
-  if (!auto || afterWorkflow) {
-    return false;
-  }
-  return trigger !== "synchronize" || onPush;
-};
 
 /**
  * Builds the handler for every job type. Each handler loads the repository
@@ -114,6 +98,7 @@ export const shouldAutoReview = (trigger: string, config: RepoConfig): boolean =
  */
 export const makeJobHandlers = Effect.gen(function* () {
   const appConfig = yield* AppConfig;
+  const ownBotLogin = botLogin(appConfig);
   const github = yield* GitHubApp;
   const checkout = yield* Checkout;
   const tenancy = yield* Tenancy;
@@ -291,16 +276,14 @@ export const makeJobHandlers = Effect.gen(function* () {
       }
       const pull = yield* context.client.getPull(context.coordinates, job.number);
       const rawConfig = yield* context.config(pull.base.ref);
-      const summaryOwnsStatus =
-        job.trigger !== "command" &&
-        job.trigger !== "synchronize" &&
-        rawConfig.summary.auto &&
-        (!shouldAutoReview(job.trigger, rawConfig) ||
-          Option.isSome(exclusionReason(pull, rawConfig.reviews, false)));
+      const ownsStatus =
+        job.trigger === "command" ||
+        (isAutoPullTrigger(job.trigger) &&
+          planPrStatus(pull, job.trigger, rawConfig).owner === "review");
       const clearStatus = () =>
-        summaryOwnsStatus
-          ? Effect.void
-          : clearStatusComment(context.client, context.coordinates, job.number);
+        ownsStatus
+          ? clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin)
+          : Effect.void;
       if (!shouldAutoReview(job.trigger, rawConfig)) {
         yield* clearStatus();
         return;
@@ -343,7 +326,15 @@ export const makeJobHandlers = Effect.gen(function* () {
       }
       const config = yield* entitlements.clampReviewConfig(job.installationId, rawConfig);
       const llm = yield* llmFor(job.installationId, "review", config, job.repoId).pipe(
-        reportNonRetryableStatus(context.client, context.coordinates, job.number, "review this PR"),
+        ownsStatus
+          ? reportNonRetryableStatus(
+              context.client,
+              context.coordinates,
+              job.number,
+              "review this PR",
+              ownBotLogin,
+            )
+          : (effect) => effect,
       );
       const [allowJira, allowClickup, allowNotion] = yield* Effect.all([
         entitlements.hasFeature(job.installationId, "jiraIntegration"),
@@ -396,6 +387,7 @@ export const makeJobHandlers = Effect.gen(function* () {
             renderStatusNotice(
               `⏭️ **${BRAND.displayName}** skipped this review: ${outcome.reason}.`,
             ),
+            ownBotLogin,
           ).pipe(Effect.ignore);
         } else {
           yield* clearStatus();
@@ -413,15 +405,10 @@ export const makeJobHandlers = Effect.gen(function* () {
       }
       const pull = yield* context.client.getPull(context.coordinates, job.number);
       const config = yield* context.config(pull.base.ref);
-      const ownsStatus =
-        job.manual ||
-        !(
-          shouldAutoReview("opened", config) &&
-          Option.isNone(exclusionReason(pull, config.reviews, false))
-        );
+      const ownsStatus = job.manual || planPrStatus(pull, "opened", config).owner === "summary";
       if (!job.manual && !config.summary.auto) {
         if (ownsStatus) {
-          yield* clearStatusComment(context.client, context.coordinates, job.number);
+          yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
         }
         return;
       }
@@ -437,7 +424,12 @@ export const makeJobHandlers = Effect.gen(function* () {
                 .pipe(Effect.ignore);
             }
             if (ownsStatus) {
-              yield* clearStatusComment(context.client, context.coordinates, job.number);
+              yield* clearStatusComment(
+                context.client,
+                context.coordinates,
+                job.number,
+                ownBotLogin,
+              );
             }
             return planSkipReport(gate.value);
           }
@@ -448,6 +440,7 @@ export const makeJobHandlers = Effect.gen(function* () {
                   context.coordinates,
                   job.number,
                   "generate a summary",
+                  ownBotLogin,
                 )
               : (effect) => effect,
           );
@@ -493,7 +486,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           yield* store.upsertPull(job.installationId, job.repoId, pull);
           yield* store.setSummaryComment(key, comment.id);
           if (ownsStatus) {
-            yield* clearStatusComment(context.client, context.coordinates, job.number);
+            yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
           }
           if (
             config.integrations.notionSync &&
@@ -540,9 +533,9 @@ export const makeJobHandlers = Effect.gen(function* () {
         const current = reviewComments.find((item) => item.id === job.commentId);
         const rootId = current?.in_reply_to_id ?? current?.id;
         const root = reviewComments.find((item) => item.id === rootId);
-        const ownLogin = botLogin(appConfig);
         const isOwnThread =
-          root !== undefined && (hasMarker("finding", root.body) || root.user?.login === ownLogin);
+          root !== undefined &&
+          (hasMarker("finding", root.body) || root.user?.login === ownBotLogin);
         if (!isOwnThread) {
           return;
         }
@@ -554,6 +547,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           context.coordinates,
           job.number,
           renderWorkingStatus({ kind: "answer", author: job.author }),
+          ownBotLogin,
         ).pipe(Effect.ignore);
       }
 
@@ -576,7 +570,7 @@ export const makeJobHandlers = Effect.gen(function* () {
                   : context.client.createIssueComment(context.coordinates, job.number, notice)
               ).pipe(Effect.ignore);
             }
-            yield* clearStatusComment(context.client, context.coordinates, job.number);
+            yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
             return planSkipReport(gate.value);
           }
           const llm = yield* llmFor(job.installationId, "review", config, job.repoId).pipe(
@@ -585,6 +579,7 @@ export const makeJobHandlers = Effect.gen(function* () {
               context.coordinates,
               job.number,
               "answer your question",
+              ownBotLogin,
             ),
           );
           const files = yield* reviewer.changedFiles(
@@ -615,7 +610,7 @@ export const makeJobHandlers = Effect.gen(function* () {
             memories: renderMemories(learned),
             llm,
           });
-          yield* clearStatusComment(context.client, context.coordinates, job.number);
+          yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
           return { summary: "answered question", model: llm.model } satisfies RunReport;
         }),
       );
@@ -643,7 +638,7 @@ export const makeJobHandlers = Effect.gen(function* () {
               formatPlanNotice(gate.value),
             )
             .pipe(Effect.ignore);
-          yield* clearStatusComment(context.client, context.coordinates, job.number);
+          yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
           return planSkipReport(gate.value);
         }
         if (!config.agents.reviewFixer) {
@@ -653,11 +648,17 @@ export const makeJobHandlers = Effect.gen(function* () {
             job.commentId,
             "The review fixer is disabled for this repository (`agents.reviewFixer`).",
           );
-          yield* clearStatusComment(context.client, context.coordinates, job.number);
+          yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
           return { status: "skipped", summary: "review fixer disabled" } satisfies RunReport;
         }
         const llm = yield* llmFor(job.installationId, "review", config, job.repoId).pipe(
-          reportNonRetryableStatus(context.client, context.coordinates, job.number, "apply a fix"),
+          reportNonRetryableStatus(
+            context.client,
+            context.coordinates,
+            job.number,
+            "apply a fix",
+            ownBotLogin,
+          ),
         );
         const outcome = yield* applyReviewFix({
           client: context.client,
@@ -669,7 +670,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           llm,
           context: "",
         });
-        yield* clearStatusComment(context.client, context.coordinates, job.number);
+        yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
         return {
           status: outcome._tag === "Committed" ? "succeeded" : "skipped",
           summary: outcome._tag === "Committed" ? `committed ${outcome.sha}` : outcome.reason,
@@ -693,7 +694,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           yield* context.client
             .createIssueComment(context.coordinates, job.number, formatPlanNotice(gate.value))
             .pipe(Effect.ignore);
-          yield* clearStatusComment(context.client, context.coordinates, job.number);
+          yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
           return planSkipReport(gate.value);
         }
         const pull = yield* context.client.getPull(context.coordinates, job.number);
@@ -704,6 +705,7 @@ export const makeJobHandlers = Effect.gen(function* () {
             context.coordinates,
             job.number,
             "draft release notes",
+            ownBotLogin,
           ),
         );
         yield* generateReleaseNotes({
@@ -712,7 +714,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           number: job.number,
           llm,
         });
-        yield* clearStatusComment(context.client, context.coordinates, job.number);
+        yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
         return { summary: "release notes posted", model: llm.model } satisfies RunReport;
       }),
     );
@@ -732,7 +734,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           yield* context.client
             .createIssueComment(context.coordinates, job.number, formatPlanNotice(gate.value))
             .pipe(Effect.ignore);
-          yield* clearStatusComment(context.client, context.coordinates, job.number);
+          yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
           return planSkipReport(gate.value);
         }
         const pull = yield* context.client.getPull(context.coordinates, job.number);
@@ -743,6 +745,7 @@ export const makeJobHandlers = Effect.gen(function* () {
             context.coordinates,
             job.number,
             "run a compliance scan",
+            ownBotLogin,
           ),
         );
         const files = yield* reviewer.changedFiles(context.client, context.coordinates, job.number);
@@ -762,7 +765,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           job.number,
           renderComplianceReport(report),
         );
-        yield* clearStatusComment(context.client, context.coordinates, job.number);
+        yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
         return {
           summary: `${report.findings.length} compliance finding(s)`,
           model: llm.model,
