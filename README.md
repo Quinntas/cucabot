@@ -223,7 +223,8 @@ cucabot to monitor. Use the **Scope** selector in the sidebar to switch between 
 | **Memory** | Learned repo & org-norm patterns: edit, pin, disable, archive, or copy across repos |
 | **Integrations** | Jira, ClickUp, Notion, and Slack settings & encrypted secrets (org or per-repo) |
 | **Members** | Invite team members and manage admin/member roles |
-| **CLI & Skill** | CLI install & login snippets, Agent Skill commands, and personal/CI token management |
+| **CLI Tokens** | Personal and CI token management |
+| **Docs** | Repository setup, in-repo guidelines, CLI installation, and Agent Skill commands |
 
 ## Repository Config (`.cucabot.json`)
 

@@ -42,9 +42,18 @@ import {
 import { Switch } from "@cucabot/ui/components/switch";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { Schema } from "effect";
-import { BookText, Copy, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import {
+  BookOpen,
+  BookText,
+  Copy,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
@@ -409,15 +418,6 @@ function SharedRulesSourceCard({
   );
 }
 
-const CONFIG_EXAMPLE = `{
-  "guidelines": {
-    "autoDetect": ["**/REVIEW.md"],
-    "patterns": [
-      { "pattern": "**/migrations/*.sql", "instructions": "No destructive migrations." }
-    ]
-  }
-}`;
-
 const buildGuidelineColumns = (
   isAdmin: boolean,
   repoMap: ReadonlyMap<number, RepositoryView>,
@@ -586,7 +586,13 @@ function GuidelinesPage() {
             : `Guidelines active for ${repoName} (includes org-wide rules). Copy rules to any other repository in one click.`
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" asChild>
+              <Link to="/$installationId/docs" params={{ installationId }} hash="guidelines">
+                <BookOpen />
+                In-repo guidelines
+              </Link>
+            </Button>
             {ownGuidelinesCount > 0 ? (
               <AdminButton isAdmin={isAdmin} variant="outline" onClick={() => setCopyingAll(true)}>
                 <Copy />
@@ -639,23 +645,6 @@ function GuidelinesPage() {
           )}
         </>
       ) : null}
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">In-repo guidelines (REVIEW.md)</CardTitle>
-          <CardDescription>
-            You can also commit <code className="rounded bg-muted px-1 py-0.5">REVIEW.md</code>{" "}
-            files in any directory — deeper files win, and rules are always read from the base
-            branch. File-pattern rules can also live in{" "}
-            <code className="rounded bg-muted px-1 py-0.5">.cucabot.json</code>:
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <pre className="whitespace-pre-wrap break-words rounded-lg bg-muted p-4 font-mono text-[13px] leading-5">
-            {CONFIG_EXAMPLE}
-          </pre>
-        </CardContent>
-      </Card>
 
       {dialogOpen ? (
         <GuidelineDialog

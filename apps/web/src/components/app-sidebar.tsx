@@ -38,6 +38,7 @@ import {
 } from "@tanstack/react-router";
 import {
   Activity,
+  BookOpen,
   BookText,
   Brain,
   Check,
@@ -75,6 +76,7 @@ type NavPath =
   | "/$installationId/settings"
   | "/$installationId/members"
   | "/$installationId/cli"
+  | "/$installationId/docs"
   | "/$installationId/billing";
 
 interface NavItem {
@@ -108,8 +110,9 @@ const NAV: ReadonlyArray<{ readonly label: string; readonly items: ReadonlyArray
     items: [
       { to: "/$installationId/integrations", label: "Integrations", icon: Plug, scoped: true },
       { to: "/$installationId/members", label: "Members", icon: Users },
-      { to: "/$installationId/cli", label: "CLI & Skill", icon: Terminal },
+      { to: "/$installationId/cli", label: "CLI Tokens", icon: Terminal },
       { to: "/$installationId/billing", label: "Billing & Plan", icon: CreditCard },
+      { to: "/$installationId/docs", label: "Docs", icon: BookOpen },
     ],
   },
 ];

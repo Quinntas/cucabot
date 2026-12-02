@@ -19,7 +19,7 @@ import {
 } from "@cucabot/ui/components/dropdown-menu";
 import { FieldGroup } from "@cucabot/ui/components/field";
 import { Progress } from "@cucabot/ui/components/progress";
-import { Tabs, TabsList, TabsTrigger } from "@cucabot/ui/components/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@cucabot/ui/components/tabs";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
@@ -376,20 +376,22 @@ function MemoryPage() {
             Archived · {data.filter(inTab("archived")).length}
           </TabsTrigger>
         </TabsList>
-      </Tabs>
-      <DataTable
-        key={`${tab}-${repo ?? "all"}`}
-        data={rows}
-        columns={columns}
-        searchPlaceholder="Search memories"
-        empty={
-          <EmptyState
-            icon={Brain}
-            title="Nothing learned here yet"
-            description="When a developer replies and resolves a review thread or fixes a finding before merging, cucabot stores the rule for that repository."
+        <TabsContent key={tab} value={tab} className="mt-4">
+          <DataTable
+            key={`${tab}-${repo ?? "all"}`}
+            data={rows}
+            columns={columns}
+            searchPlaceholder="Search memories"
+            empty={
+              <EmptyState
+                icon={Brain}
+                title="Nothing learned here yet"
+                description="When a developer replies and resolves a review thread or fixes a finding before merging, cucabot stores the rule for that repository."
+              />
+            }
           />
-        }
-      />
+        </TabsContent>
+      </Tabs>
       {editing === null ? null : (
         <EditMemoryDialog memory={editing} onClose={() => setEditing(null)} />
       )}

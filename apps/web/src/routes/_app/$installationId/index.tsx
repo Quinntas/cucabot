@@ -7,16 +7,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@cucabot/ui/components/card";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@cucabot/ui/components/table";
 import { ToggleGroup, ToggleGroupItem } from "@cucabot/ui/components/toggle-group";
 import { useSuspenseQuery } from "@tanstack/react-query";
+import { createColumnHelper } from "@tanstack/react-table";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   CheckCheck,
@@ -33,6 +26,7 @@ import {
   FindingsByCategoryChart,
   FindingsBySeverityChart,
 } from "#components/charts";
+import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { KpiCard } from "#components/kpi-card";
 import { Page, PageHeader } from "#components/page";
 import { EmptyState } from "#components/states";
@@ -95,6 +89,30 @@ function PeriodFilter({
 
 const hasActivity = (data: OverviewView) =>
   data.pulls.opened > 0 || data.findings.total > 0 || data.agents.length > 0;
+
+const contributorColumn = createColumnHelper<
+  DataTableFeatures,
+  OverviewView["contributors"][number]
+>();
+const contributorColumns = contributorColumn.columns([
+  contributorColumn.display({
+    id: "author",
+    header: "Author",
+    cell: ({ row }) => <span className="font-mono text-[13px]">{row.original.author}</span>,
+  }),
+  contributorColumn.display({
+    id: "opened",
+    header: () => <div className="text-right">PRs</div>,
+    cell: ({ row }) => <div className="text-right tabular-nums">{row.original.opened}</div>,
+  }),
+  contributorColumn.display({
+    id: "merge",
+    header: () => <div className="text-right">Merge</div>,
+    cell: ({ row }) => (
+      <div className="text-right tabular-nums">{formatHours(row.original.medianHoursToMerge)}</div>
+    ),
+  }),
+]);
 
 function ChartCard({
   title,
@@ -193,30 +211,12 @@ function OverviewPage() {
                 <CardDescription>By pull requests opened.</CardDescription>
               </CardHeader>
               <CardContent>
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead>Author</TableHead>
-                      <TableHead className="text-right">PRs</TableHead>
-                      <TableHead className="text-right">Merge</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {data.contributors.slice(0, 8).map((contributor) => (
-                      <TableRow key={contributor.author}>
-                        <TableCell className="font-mono text-[13px]">
-                          {contributor.author}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {contributor.opened}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {formatHours(contributor.medianHoursToMerge)}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                <DataTable
+                  data={data.contributors}
+                  columns={contributorColumns}
+                  pageSize={8}
+                  empty={<p className="text-muted-foreground">No contributors in this period.</p>}
+                />
               </CardContent>
             </Card>
           </div>
