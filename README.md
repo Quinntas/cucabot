@@ -33,14 +33,14 @@ and Agent Skill.
 
 | Command | Effect |
 | --- | --- |
-| `#cucabot review` / `@cucabot review` | Review changes since the last review |
-| `#cucabot full review` / check `re-review this PR` box | Review the whole PR |
-| `#cucabot summary` | Regenerate the sticky summary |
-| `#cucabot release notes` | Generate features / improvements / fixes / breaking notes |
-| `#cucabot compliance` | Run a security / SOC 2 compliance scan of the diff |
+| `@cucabot review` | Review changes since the last review |
+| `@cucabot full review` / check `re-review this PR` box | Review the whole PR |
+| `@cucabot summary` | Regenerate the sticky summary |
+| `@cucabot release notes` | Generate features / improvements / fixes / breaking notes |
+| `@cucabot compliance` | Run a security / SOC 2 compliance scan of the diff |
 | `@cucabot fix this` (reply to a review comment) | Commit the fix to the PR branch |
 | `@cucabot <question>` | Answer using the thread, diff, code graph, and team memory |
-| `#cucabot help` | List available commands |
+| `@cucabot help` | List available commands |
 
 When **Reply to review thread follow-ups** (`reviews.replyToThreads`) is enabled, replying directly
 to any cucabot review comment automatically posts a follow-up answer in the same thread without

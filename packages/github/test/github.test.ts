@@ -65,7 +65,7 @@ describe("webhooks", () => {
       decodeWebhook("issue_comment", {
         action: "created",
         issue: { number: 3, pull_request: { url: "x" } },
-        comment: { id: 9, body: "#cucabot review", user: { login: "dev", id: 1, type: "User" } },
+        comment: { id: 9, body: "@cucabot review", user: { login: "dev", id: 1, type: "User" } },
         repository: {
           id: 5,
           name: "repo",

@@ -24,7 +24,7 @@ export const hasCheckedRereviewBox = (body: string): boolean => CHECKED_REREVIEW
 const escape = (value: string) => value.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 
 /**
- * Text after the bot trigger (`#slug`, `@slug` or a leading "slug,"), if present.
+ * Text after the bot trigger (`@slug` or a leading "slug,"), if present.
  * Always accepts `BRAND.botAlias` as an alias alongside the configured GitHub App slug.
  */
 export const extractInvocation = (body: string, slug: string): Option.Option<string> => {
@@ -33,7 +33,7 @@ export const extractInvocation = (body: string, slug: string): Option.Option<str
     slug.toLowerCase() === alias.toLowerCase() ? [escape(slug)] : [escape(slug), escape(alias)];
   const group = `(?:${names.join("|")})`;
   const trigger = new RegExp(
-    String.raw`(?:^|\s)[#@]${group}\b[\s,:]*([\s\S]*)$|^\s*${group}\b[\s,:]*([\s\S]*)$`,
+    String.raw`(?:^|\s)@${group}\b[\s,:]*([\s\S]*)$|^\s*${group}\b[\s,:]*([\s\S]*)$`,
     "i",
   );
   const match = trigger.exec(body.trim());
@@ -78,11 +78,11 @@ export const helpText = (slug: string): string =>
     `### ${BRAND.displayName} commands`,
     `| Command | What it does |`,
     `| --- | --- |`,
-    `| \`#${slug} review\` | Review the changes since the last review |`,
-    `| \`#${slug} full review\` | Review the whole pull request again |`,
-    `| \`#${slug} summary\` | Regenerate the PR summary |`,
-    `| \`#${slug} release notes\` | Draft release notes grouped into features, improvements and fixes |`,
-    `| \`#${slug} compliance\` | Run a SOC 2 compliance scan of the diff |`,
+    `| \`@${slug} review\` | Review the changes since the last review |`,
+    `| \`@${slug} full review\` | Review the whole pull request again |`,
+    `| \`@${slug} summary\` | Regenerate the PR summary |`,
+    `| \`@${slug} release notes\` | Draft release notes grouped into features, improvements and fixes |`,
+    `| \`@${slug} compliance\` | Run a SOC 2 compliance scan of the diff |`,
     `| \`@${slug} fix this\` (reply to a review comment) | Commit a fix for that comment |`,
     `| \`@${slug} <question>\` | Ask about this PR, the codebase or past decisions |`,
   ].join("\n");
