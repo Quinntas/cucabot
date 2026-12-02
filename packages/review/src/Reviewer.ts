@@ -266,22 +266,57 @@ const postReview = (
     }));
   });
 
+const startCheck = (request: ReviewRequest, pull: PullRequest, fileCount: number) =>
+  request.client
+    .createCheckRun(request.coordinates, {
+      name: BRAND.displayName,
+      headSha: pull.head.sha,
+      status: "in_progress",
+      title: "Review in progress",
+      summary: `Reviewing ${fileCount} file${fileCount === 1 ? "" : "s"}...`,
+    })
+    .pipe(Effect.option);
+
 const publishCheck = (
   request: ReviewRequest,
   pull: PullRequest,
   verdict: Verdict,
   findings: number,
+  checkRunId: Option.Option<number>,
+) => {
+  const input = {
+    name: BRAND.displayName,
+    headSha: pull.head.sha,
+    status: "completed" as const,
+    conclusion: verdict === "ready_to_merge" ? ("success" as const) : ("neutral" as const),
+    title: verdict === "ready_to_merge" ? "Ready to merge" : "Needs changes",
+    summary: `${findings} finding(s)`,
+  };
+  return (
+    Option.isSome(checkRunId)
+      ? request.client.updateCheckRun(request.coordinates, checkRunId.value, input)
+      : request.client.createCheckRun(request.coordinates, input)
+  ).pipe(Effect.ignore);
+};
+
+const failCheck = (
+  request: ReviewRequest,
+  pull: PullRequest,
+  checkRunId: Option.Option<number>,
+  summary: string,
 ) =>
-  request.client
-    .createCheckRun(request.coordinates, {
-      name: BRAND.displayName,
-      headSha: pull.head.sha,
-      status: "completed",
-      conclusion: verdict === "ready_to_merge" ? "success" : "neutral",
-      title: verdict === "ready_to_merge" ? "Ready to merge" : "Needs changes",
-      summary: `${findings} finding(s)`,
-    })
-    .pipe(Effect.ignore);
+  Option.isSome(checkRunId)
+    ? request.client
+        .updateCheckRun(request.coordinates, checkRunId.value, {
+          name: BRAND.displayName,
+          headSha: pull.head.sha,
+          status: "completed",
+          conclusion: "neutral",
+          title: "Review failed",
+          summary,
+        })
+        .pipe(Effect.ignore)
+    : Effect.void;
 
 /** Comment ids of open findings that a human reacted to with 👎. */
 const thumbsDownComments = (request: ReviewRequest, previous: ReadonlyArray<FindingRow>) =>
@@ -387,164 +422,177 @@ export class Reviewer extends Context.Service<
           } satisfies ReviewOutcome;
         }
 
+        const checkRunId = yield* startCheck(request, pull, files.length);
+        let checkCompleted = false;
+
         const changedPaths = files.map((file) => file.path);
         const diffText = addedText(files);
         const readFile = (path: string) =>
           request.client.getFileContent(request.coordinates, path, pull.head.sha);
-        const [bundle, learned, context] = yield* Effect.all(
-          [
-            guidelines
-              .load({
-                client: request.client,
-                coordinates: request.coordinates,
-                baseRef: pull.base.ref,
-                installationId: request.installationId,
-                repoId: request.repoId,
-                config: request.config,
-                changedPaths,
-                diffText,
-              })
-              .pipe(
-                Effect.catchTag("GitHubError", (error) =>
-                  Effect.logWarning(`Guidelines unavailable: ${error.message}`).pipe(
-                    Effect.as(emptyBundle),
+        return yield* Effect.gen(function* () {
+          const [bundle, learned, context] = yield* Effect.all(
+            [
+              guidelines
+                .load({
+                  client: request.client,
+                  coordinates: request.coordinates,
+                  baseRef: pull.base.ref,
+                  installationId: request.installationId,
+                  repoId: request.repoId,
+                  config: request.config,
+                  changedPaths,
+                  diffText,
+                })
+                .pipe(
+                  Effect.catchTag("GitHubError", (error) =>
+                    Effect.logWarning(`Guidelines unavailable: ${error.message}`).pipe(
+                      Effect.as(emptyBundle),
+                    ),
                   ),
                 ),
+              memories.relevant(request.installationId, request.repoId, changedPaths, diffText, 10),
+              contextFor(request.repoId, files, readFile, request.config).pipe(
+                Effect.catchTag("GitHubError", () => Effect.succeed(renderContext(emptyContext))),
               ),
-            memories.relevant(request.installationId, request.repoId, changedPaths, diffText, 10),
-            contextFor(request.repoId, files, readFile, request.config).pipe(
-              Effect.catchTag("GitHubError", () => Effect.succeed(renderContext(emptyContext))),
-            ),
-          ],
-          { concurrency: "unbounded" },
-        );
+            ],
+            { concurrency: "unbounded" },
+          );
 
-        const raw = yield* runPasses(request.llm, request.config.reviews.sensitivity, files, {
-          title: pull.title,
-          description: pull.body ?? "",
-          context,
-          guidelines: bundle.text,
-          memories: renderMemories(learned),
-        });
-
-        const previous = yield* store.findingsFor(key);
-        // 👎 reactions do not emit webhooks, so they are collected before each review.
-        yield* store.setStatusByComments(yield* thumbsDownComments(request, previous), "dismissed");
-        const dismissed = yield* store.dismissedFingerprints(request.repoId);
-        const prepared = postProcess({
-          findings: raw,
-          files,
-          settings: request.config.reviews,
-          dismissed,
-          previouslyRaised: new Set(previous.map((finding) => finding.fingerprint)),
-        });
-        const secrets = request.config.agents.securityScan ? scanSecrets(files) : [];
-        const verdict = secrets.length > 0 ? "needs_changes" : decideVerdict(prepared);
-        const raisedNow = new Set(prepared.map((finding) => finding.fingerprint));
-        const fixed = previous.filter(
-          (finding) =>
-            finding.status === "open" &&
-            scope.success.touchedSinceLastReview.has(finding.path) &&
-            !raisedNow.has(finding.fingerprint),
-        );
-        const reviewId = randomUUID();
-        const detailsUrl =
-          request.publicUrl === undefined
-            ? undefined
-            : `${request.publicUrl.replace(/\/+$/, "")}/${request.installationId}/reviews/${reviewId}`;
-        const completedAt = yield* Clock.currentTimeMillis;
-        const body = renderReviewBody({
-          verdict,
-          findings: prepared,
-          secrets,
-          reviewedFiles: files.length,
-          incremental: scope.success.incremental,
-          guidelineFooter: bundle.footer,
-          extraSections: request.extraSections ?? [],
-          model: request.llm.model,
-          headSha: pull.head.sha,
-          durationMillis: completedAt - startedAt,
-          resolvedTitles: fixed.map((finding) => finding.title),
-          omittedFiles: omitted,
-          ...(detailsUrl === undefined ? {} : { detailsUrl }),
-        });
-
-        const saved = yield* postReview(request, pull, body, prepared, verdict);
-        const fresh = saved.filter(({ finding }) => finding.placement !== "suppressed");
-        yield* store.saveFindings(key, pull.head.sha, fresh);
-
-        yield* store.setStatus(
-          fixed.map((finding) => finding.id),
-          "fixed",
-        );
-        yield* store.markReviewed(key, pull.head.sha);
-        yield* publishCheck(request, pull, verdict, prepared.length);
-
-        const finishedAt = yield* Clock.currentTimeMillis;
-        const commentByFingerprint = new Map(
-          saved
-            .filter((entry) => entry.commentId !== null)
-            .map((entry) => [entry.finding.fingerprint, entry.commentId]),
-        );
-        yield* store.recordRun({
-          id: reviewId,
-          installationId: request.installationId,
-          repoId: request.repoId,
-          prNumber: request.number,
-          kind: "review",
-          status: "succeeded",
-          model: request.llm.model,
-          summary: `${verdict}: ${prepared.length} finding(s)`,
-          details: {
-            source: "pr",
+          const raw = yield* runPasses(request.llm, request.config.reviews.sensitivity, files, {
             title: pull.title,
-            author: pull.user.login,
-            headSha: pull.head.sha,
-            headRef: pull.head.ref,
-            baseRef: pull.base.ref,
+            description: pull.body ?? "",
+            context,
+            guidelines: bundle.text,
+            memories: renderMemories(learned),
+          });
+
+          const previous = yield* store.findingsFor(key);
+          // 👎 reactions do not emit webhooks, so they are collected before each review.
+          yield* store.setStatusByComments(
+            yield* thumbsDownComments(request, previous),
+            "dismissed",
+          );
+          const dismissed = yield* store.dismissedFingerprints(request.repoId);
+          const prepared = postProcess({
+            findings: raw,
+            files,
+            settings: request.config.reviews,
+            dismissed,
+            previouslyRaised: new Set(previous.map((finding) => finding.fingerprint)),
+          });
+          const secrets = request.config.agents.securityScan ? scanSecrets(files) : [];
+          const verdict = secrets.length > 0 ? "needs_changes" : decideVerdict(prepared);
+          const raisedNow = new Set(prepared.map((finding) => finding.fingerprint));
+          const fixed = previous.filter(
+            (finding) =>
+              finding.status === "open" &&
+              scope.success.touchedSinceLastReview.has(finding.path) &&
+              !raisedNow.has(finding.fingerprint),
+          );
+          const reviewId = randomUUID();
+          const detailsUrl =
+            request.publicUrl === undefined
+              ? undefined
+              : `${request.publicUrl.replace(/\/+$/, "")}/${request.installationId}/reviews/${reviewId}`;
+          const completedAt = yield* Clock.currentTimeMillis;
+          const body = renderReviewBody({
             verdict,
-            incremental: scope.success.incremental,
-            sensitivity: request.config.reviews.sensitivity,
+            findings: prepared,
+            secrets,
             reviewedFiles: files.length,
-            filePaths: files.map((file) => file.path),
-            omittedFiles: omitted,
-            additions: files.reduce((sum, file) => sum + file.additions, 0),
-            deletions: files.reduce((sum, file) => sum + file.deletions, 0),
-            fixed: fixed.length,
+            incremental: scope.success.incremental,
+            guidelineFooter: bundle.footer,
+            extraSections: request.extraSections ?? [],
+            model: request.llm.model,
+            headSha: pull.head.sha,
+            durationMillis: completedAt - startedAt,
             resolvedTitles: fixed.map((finding) => finding.title),
-            guidelinesApplied: bundle.footer,
-            secrets: secrets.map((secret) => ({
-              path: secret.path,
-              line: secret.line,
-              title: secret.title,
-              preview: secret.preview,
-            })),
-            findings: prepared.map((finding) => ({
-              fingerprint: finding.fingerprint,
-              path: finding.path,
-              line: finding.line,
-              endLine: finding.endLine,
-              severity: finding.severity,
-              category: finding.category,
-              blocker: finding.blocker,
-              confidence: finding.confidence,
-              title: finding.title,
-              explanation: finding.explanation,
-              suggestion: finding.suggestion,
-              placement: finding.placement,
-              commentId: commentByFingerprint.get(finding.fingerprint) ?? null,
-            })),
-          },
-          durationMillis: finishedAt - startedAt,
-        });
-        return {
-          _tag: "Reviewed",
-          reviewId,
-          verdict,
-          findings: prepared.length,
-          incremental: scope.success.incremental,
-          files: files.length,
-        } satisfies ReviewOutcome;
+            omittedFiles: omitted,
+            ...(detailsUrl === undefined ? {} : { detailsUrl }),
+          });
+
+          const saved = yield* postReview(request, pull, body, prepared, verdict);
+          const fresh = saved.filter(({ finding }) => finding.placement !== "suppressed");
+          yield* store.saveFindings(key, pull.head.sha, fresh);
+
+          yield* store.setStatus(
+            fixed.map((finding) => finding.id),
+            "fixed",
+          );
+          yield* store.markReviewed(key, pull.head.sha);
+          yield* publishCheck(request, pull, verdict, prepared.length, checkRunId);
+          checkCompleted = true;
+
+          const finishedAt = yield* Clock.currentTimeMillis;
+          const commentByFingerprint = new Map(
+            saved
+              .filter((entry) => entry.commentId !== null)
+              .map((entry) => [entry.finding.fingerprint, entry.commentId]),
+          );
+          yield* store.recordRun({
+            id: reviewId,
+            installationId: request.installationId,
+            repoId: request.repoId,
+            prNumber: request.number,
+            kind: "review",
+            status: "succeeded",
+            model: request.llm.model,
+            summary: `${verdict}: ${prepared.length} finding(s)`,
+            details: {
+              source: "pr",
+              title: pull.title,
+              author: pull.user.login,
+              headSha: pull.head.sha,
+              headRef: pull.head.ref,
+              baseRef: pull.base.ref,
+              verdict,
+              incremental: scope.success.incremental,
+              sensitivity: request.config.reviews.sensitivity,
+              reviewedFiles: files.length,
+              filePaths: files.map((file) => file.path),
+              omittedFiles: omitted,
+              additions: files.reduce((sum, file) => sum + file.additions, 0),
+              deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+              fixed: fixed.length,
+              resolvedTitles: fixed.map((finding) => finding.title),
+              guidelinesApplied: bundle.footer,
+              secrets: secrets.map((secret) => ({
+                path: secret.path,
+                line: secret.line,
+                title: secret.title,
+                preview: secret.preview,
+              })),
+              findings: prepared.map((finding) => ({
+                fingerprint: finding.fingerprint,
+                path: finding.path,
+                line: finding.line,
+                endLine: finding.endLine,
+                severity: finding.severity,
+                category: finding.category,
+                blocker: finding.blocker,
+                confidence: finding.confidence,
+                title: finding.title,
+                explanation: finding.explanation,
+                suggestion: finding.suggestion,
+                placement: finding.placement,
+                commentId: commentByFingerprint.get(finding.fingerprint) ?? null,
+              })),
+            },
+            durationMillis: finishedAt - startedAt,
+          });
+          return {
+            _tag: "Reviewed",
+            reviewId,
+            verdict,
+            findings: prepared.length,
+            incremental: scope.success.incremental,
+            files: files.length,
+          } satisfies ReviewOutcome;
+        }).pipe(
+          Effect.tapError((error: DbError | GitHubError | LlmError) =>
+            checkCompleted ? Effect.void : failCheck(request, pull, checkRunId, error.message),
+          ),
+        );
       });
 
       const reviewLocalDiff = Effect.fn("Reviewer.reviewLocalDiff")(function* (

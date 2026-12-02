@@ -281,6 +281,12 @@ export const makeGitHubClient = (rest: Rest) => {
       body: { body },
     });
 
+  const deleteIssueComment = (coordinates: RepoCoordinates, commentId: number) =>
+    rest.noContent({
+      method: "DELETE",
+      path: `${repoPath(coordinates)}/issues/comments/${commentId}`,
+    });
+
   const addReaction = (
     coordinates: RepoCoordinates,
     kind: CommentKind,
@@ -427,6 +433,7 @@ export const makeGitHubClient = (rest: Rest) => {
     getIssueComment,
     createIssueComment,
     updateIssueComment,
+    deleteIssueComment,
     addReaction,
     listReactions,
     createCheckRun,

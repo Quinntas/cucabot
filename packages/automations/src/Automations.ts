@@ -1,11 +1,13 @@
 import { helpText } from "@cucabot/commands";
-import { AppConfig, botLogin } from "@cucabot/config";
+import { AppConfig, botLogin, defaultRepoConfig, resolveRepoConfig } from "@cucabot/config";
 import { decodeWebhook, GitHubApp, verifySignature, WebhookError } from "@cucabot/github";
 import { JobQueue } from "@cucabot/jobs";
-import { ReviewStore } from "@cucabot/review";
+import { exclusionReason, ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Context, Effect, Layer, Match, Option, Redacted } from "effect";
+import { shouldAutoReview } from "./handlers.ts";
 import { type Action, routeWebhook } from "./route.ts";
+import { renderWorkingStatus, upsertStatusComment } from "./status.ts";
 
 export interface Delivery {
   readonly event: string;
@@ -21,6 +23,7 @@ const repoIdOf = (action: Action): number | undefined => {
     case "TrackPull":
     case "React":
     case "Reply":
+    case "NotifyWorking":
       return action.ref.repoId;
     case "UpsertInstallation":
     case "RemoveInstallation":
@@ -58,7 +61,7 @@ export class Automations extends Context.Service<
               action: action._tag,
               repoId,
             });
-            return;
+            return true;
           }
           yield* Match.valueTags(action, {
             Enqueue: ({ job, options }) => queue.enqueue(job, options),
@@ -85,10 +88,45 @@ export class Automations extends Context.Service<
                 .forInstallation(ref.installationId)
                 .createIssueComment({ owner: ref.owner, repo: ref.repo }, number, body)
                 .pipe(Effect.asVoid),
+            NotifyWorking: ({ ref, number, body, pull, trigger }) =>
+              Effect.gen(function* () {
+                let resolvedBody = body;
+                if (pull !== undefined && trigger !== undefined) {
+                  const settings = yield* tenancy.effectiveSettings(ref.installationId, ref.repoId);
+                  const repoConfig = yield* resolveRepoConfig([
+                    defaultRepoConfig,
+                    settings.defaults,
+                  ]).pipe(Effect.orElseSucceed(() => defaultRepoConfig));
+                  const willReview =
+                    shouldAutoReview(trigger, repoConfig) &&
+                    Option.isNone(exclusionReason(pull, repoConfig.reviews, false));
+                  const willSummarize = trigger !== "synchronize" && repoConfig.summary.auto;
+                  if (!willReview && !willSummarize) {
+                    return;
+                  }
+                  if (willReview && willSummarize) {
+                    resolvedBody = renderWorkingStatus({ kind: "pr_open", headSha: pull.head.sha });
+                  } else if (willReview) {
+                    resolvedBody = renderWorkingStatus({
+                      kind: trigger === "synchronize" ? "pr_sync" : "review",
+                      headSha: pull.head.sha,
+                    });
+                  } else {
+                    resolvedBody = renderWorkingStatus({ kind: "summary", headSha: pull.head.sha });
+                  }
+                }
+                yield* upsertStatusComment(
+                  github.forInstallation(ref.installationId),
+                  { owner: ref.owner, repo: ref.repo },
+                  number,
+                  resolvedBody,
+                );
+              }),
           });
+          return true;
         }).pipe(
           Effect.catchCause((cause) =>
-            Effect.logError(`Action ${action._tag} failed`, cause).pipe(Effect.as(undefined)),
+            Effect.logError(`Action ${action._tag} failed`, cause).pipe(Effect.as(false)),
           ),
         );
 
@@ -112,7 +150,16 @@ export class Automations extends Context.Service<
             return [];
           }
           const actions = routeWebhook(event.value, context, help);
-          yield* Effect.forEach(actions, execute, { discard: true });
+          let enqueueFailed = false;
+          for (const action of actions) {
+            if (action._tag === "NotifyWorking" && enqueueFailed) {
+              continue;
+            }
+            const ok = yield* execute(action);
+            if (!ok && action._tag === "Enqueue") {
+              enqueueFailed = true;
+            }
+          }
           yield* Effect.logDebug("Webhook processed", {
             event: delivery.event,
             actions: actions.length,

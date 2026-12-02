@@ -9,6 +9,7 @@ import {
 import type { EnqueueOptions, Job } from "@cucabot/jobs";
 import type { InstallationInput, RepositoryInput } from "@cucabot/tenancy";
 import { Data, Option } from "effect";
+import { renderWorkingStatus } from "./status.ts";
 
 export interface RepoRef {
   readonly installationId: number;
@@ -43,6 +44,13 @@ export type Action = Data.TaggedEnum<{
     readonly content: ReactionContent;
   };
   Reply: { readonly ref: RepoRef; readonly number: number; readonly body: string };
+  NotifyWorking: {
+    readonly ref: RepoRef;
+    readonly number: number;
+    readonly body: string;
+    readonly pull?: PullRequest;
+    readonly trigger?: "opened" | "reopened" | "ready_for_review" | "synchronize";
+  };
 }>;
 
 export const Action = Data.taggedEnum<Action>();
@@ -94,6 +102,14 @@ export const commandActions = (
 ): ReadonlyArray<Action> => {
   const scope = { ...ref, number };
   const ack = Action.React({ ref, commentId: comment.id, kind: comment.kind, content: "eyes" });
+  const working = (
+    kind: "review" | "summary" | "release_notes" | "compliance" | "answer" | "review_fix",
+  ) =>
+    Action.NotifyWorking({
+      ref,
+      number,
+      body: renderWorkingStatus({ kind, author: comment.author }),
+    });
   switch (command._tag) {
     case "Review":
       return [
@@ -104,13 +120,18 @@ export const commandActions = (
           mode: command.full ? "full" : "incremental",
           trigger: "command",
         }),
+        working("review"),
       ];
     case "Summary":
-      return [ack, enqueue({ _tag: "SummarizePullRequest", ...scope, manual: true })];
+      return [
+        ack,
+        enqueue({ _tag: "SummarizePullRequest", ...scope, manual: true }),
+        working("summary"),
+      ];
     case "ReleaseNotes":
-      return [ack, enqueue({ _tag: "GenerateReleaseNotes", ...scope })];
+      return [ack, enqueue({ _tag: "GenerateReleaseNotes", ...scope }), working("release_notes")];
     case "Compliance":
-      return [ack, enqueue({ _tag: "RunComplianceScan", ...scope })];
+      return [ack, enqueue({ _tag: "RunComplianceScan", ...scope }), working("compliance")];
     case "Help":
       return [Action.Reply({ ref, number, body: helpText })];
     case "Ask":
@@ -124,6 +145,7 @@ export const commandActions = (
           question: command.question,
           author: comment.author,
         }),
+        working("answer"),
       ];
     case "Fix":
       return comment.kind === "review"
@@ -137,6 +159,7 @@ export const commandActions = (
               instruction: command.instruction,
               author: comment.author,
             }),
+            working("review_fix"),
           ]
         : [
             Action.Reply({
@@ -232,6 +255,13 @@ export const routeWebhook = (
               { _tag: "SummarizePullRequest", ...scope, manual: false },
               { dedupeKey: `summary:${ref.repoId}:${pull.number}:${pull.head.sha}` },
             ),
+            Action.NotifyWorking({
+              ref,
+              number: pull.number,
+              body: renderWorkingStatus({ kind: "pr_open", headSha: pull.head.sha }),
+              pull,
+              trigger: action,
+            }),
           ];
         case "synchronize":
           return [
@@ -240,6 +270,13 @@ export const routeWebhook = (
               { _tag: "ReviewPullRequest", ...scope, mode: "auto", trigger: "synchronize" },
               { dedupeKey: `review:${ref.repoId}:${pull.number}:${pull.head.sha}` },
             ),
+            Action.NotifyWorking({
+              ref,
+              number: pull.number,
+              body: renderWorkingStatus({ kind: "pr_sync", headSha: pull.head.sha }),
+              pull,
+              trigger: "synchronize",
+            }),
           ];
         case "closed":
           return pull.merged
@@ -273,6 +310,11 @@ export const routeWebhook = (
             number: issue.number,
             mode: "full",
             trigger: "command",
+          }),
+          Action.NotifyWorking({
+            ref,
+            number: issue.number,
+            body: renderWorkingStatus({ kind: "review" }),
           }),
         ];
       }
@@ -309,6 +351,11 @@ export const routeWebhook = (
           number: pull_request.number,
           mode: "full",
           trigger: "command",
+        }),
+        Action.NotifyWorking({
+          ref,
+          number: pull_request.number,
+          body: renderWorkingStatus({ kind: "review" }),
         }),
       ];
     }

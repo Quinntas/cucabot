@@ -2,7 +2,7 @@ import { AppConfig } from "@cucabot/config";
 import { PgClient } from "@effect/sql-pg";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import { migrate } from "drizzle-orm/effect-postgres/migrator";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Duration, Effect, Layer, Predicate, Schedule, Schema } from "effect";
 import { fileURLToPath } from "node:url";
 
 export type Database = PgDrizzle.EffectPgDatabase;
@@ -11,6 +11,40 @@ export type Database = PgDrizzle.EffectPgDatabase;
 export const MIGRATION_LOCK_KEY = 6_102_948_172;
 
 const clientsByDb = new WeakMap<Database, PgClient.PgClient>();
+
+const TRANSIENT_DB_PATTERN =
+  /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EPIPE|EAI_AGAIN|Failed to connect|Connection closed|ConnectionError|57P0[123]/i;
+
+const errorText = (value: unknown): string => {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (value instanceof Error) {
+    return `${value.name}: ${value.message}`;
+  }
+  if (Predicate.hasProperty(value, "message") && Predicate.isString(value.message)) {
+    return value.message;
+  }
+  return "";
+};
+
+/** Pure: whether a database error represents a transient connection/startup failure worth retrying. */
+export const isTransientDbError = (error: unknown): boolean => {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current !== null && current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    if (TRANSIENT_DB_PATTERN.test(errorText(current))) {
+      return true;
+    }
+    if (typeof current === "object" && "cause" in current) {
+      current = current.cause;
+    } else {
+      break;
+    }
+  }
+  return false;
+};
 
 export class DbError extends Schema.TaggedError<DbError>()("DbError", {
   message: Schema.String,
@@ -31,7 +65,14 @@ export class Db extends Context.Service<Db, Database>()("@cucabot/db/Db") {
       Layer.unwrap(
         Effect.gen(function* () {
           const config = yield* AppConfig;
-          return PgClient.layer({ url: config.databaseUrl, applicationName: "cucabot" });
+          return PgClient.layer({
+            url: config.databaseUrl,
+            applicationName: "cucabot",
+            keepAlive: Duration.seconds(30),
+            idleTimeout: Duration.seconds(30),
+            connectionTTL: Duration.minutes(5),
+            connectTimeout: Duration.seconds(10),
+          });
         }),
       ),
     ),
@@ -56,12 +97,7 @@ export const query = <A, E, R>(
 
 export const migrationsFolder = fileURLToPath(new URL("../drizzle", import.meta.url));
 
-/**
- * Applies pending Drizzle migrations automatically on backend startup.
- * Acquires a Postgres session advisory lock on a dedicated reserved connection
- * so concurrent `server` and `worker` instances serialize cleanly without racing on DDL.
- */
-export const runMigrations: Effect.Effect<void, DbError, Db> = Effect.scoped(
+const applyMigrationsOnce: Effect.Effect<void, DbError, Db> = Effect.scoped(
   Effect.gen(function* () {
     const db = yield* Db;
     const pg = clientsByDb.get(db);
@@ -82,5 +118,26 @@ export const runMigrations: Effect.Effect<void, DbError, Db> = Effect.scoped(
       yield* migrate(db, { migrationsFolder }).pipe(Effect.mapError(dbError));
     }
     yield* Effect.logInfo("Database migrations applied");
+  }),
+);
+
+/**
+ * Applies pending Drizzle migrations automatically on backend startup.
+ * Acquires a Postgres session advisory lock on a dedicated reserved connection
+ * so concurrent `server` and `worker` instances serialize cleanly without racing on DDL,
+ * and retries transient connection failures while Postgres is starting up.
+ */
+export const runMigrations: Effect.Effect<void, DbError, Db> = applyMigrationsOnce.pipe(
+  Effect.tapError((error) =>
+    isTransientDbError(error)
+      ? Effect.logWarning(
+          `Database unavailable during startup migrations, retrying: ${error.message}`,
+        )
+      : Effect.void,
+  ),
+  Effect.retry({
+    while: isTransientDbError,
+    schedule: Schedule.exponential("500 millis"),
+    times: 6,
   }),
 );

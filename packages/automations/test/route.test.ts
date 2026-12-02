@@ -1,7 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { defaultRepoConfig, type RepoConfig } from "@cucabot/config";
-import type { PullRequest, WebhookEvent } from "@cucabot/github";
-import { isoWeek, routeWebhook, shouldAutoReview } from "../src/index.ts";
+import { hasMarker, type PullRequest, type WebhookEvent } from "@cucabot/github";
+import { Effect } from "effect";
+import {
+  clearStatusComment,
+  isoWeek,
+  renderWorkingStatus,
+  routeWebhook,
+  shouldAutoReview,
+  STATUS_MARKER,
+  type StatusClient,
+  upsertStatusComment,
+} from "../src/index.ts";
 
 const context = { appSlug: "cucabot", botLogin: "cucabot[bot]" };
 const repository = {
@@ -43,7 +53,7 @@ const jobs = (event: WebhookEvent) =>
   );
 
 describe("routeWebhook", () => {
-  test("opened PRs are tracked, reviewed and summarized", () => {
+  test("opened PRs are tracked, reviewed, summarized, and immediately acknowledged", () => {
     const event: WebhookEvent = {
       _tag: "PullRequest",
       payload: {
@@ -55,8 +65,30 @@ describe("routeWebhook", () => {
         sender: user,
       },
     };
-    expect(tags(event)).toEqual(["TrackPull", "Enqueue", "Enqueue"]);
+    expect(tags(event)).toEqual(["TrackPull", "Enqueue", "Enqueue", "NotifyWorking"]);
     expect(jobs(event)).toEqual(["ReviewPullRequest", "SummarizePullRequest"]);
+  });
+
+  test("synchronize PRs enqueue review and immediately post working status", () => {
+    const actions = routeWebhook(
+      {
+        _tag: "PullRequest",
+        payload: {
+          action: "synchronize",
+          number: 7,
+          pull_request: { ...pull, head: { ...pull.head, sha: "abcdef123456" } },
+          repository,
+          installation: { id: 1 },
+          sender: user,
+        },
+      },
+      context,
+      "help",
+    );
+    expect(actions.map((action) => action._tag)).toEqual(["TrackPull", "Enqueue", "NotifyWorking"]);
+    const notify = actions[2];
+    expect(notify?._tag === "NotifyWorking" && hasMarker(STATUS_MARKER, notify.body)).toBe(true);
+    expect(notify?._tag === "NotifyWorking" && notify.body).toContain("`abcdef1`");
   });
 
   test("merged PRs trigger memory extraction", () => {
@@ -74,7 +106,7 @@ describe("routeWebhook", () => {
     expect(jobs(event)).toEqual(["ExtractMemories"]);
   });
 
-  test("commands in PR comments enqueue work and acknowledge", () => {
+  test("commands in PR comments enqueue work and acknowledge immediately", () => {
     const event: WebhookEvent = {
       _tag: "IssueComment",
       payload: {
@@ -86,11 +118,30 @@ describe("routeWebhook", () => {
       },
     };
     const actions = routeWebhook(event, context, "help");
-    expect(actions.map((action) => action._tag)).toEqual(["React", "Enqueue"]);
-    const [, enqueue] = actions;
+    expect(actions.map((action) => action._tag)).toEqual(["React", "Enqueue", "NotifyWorking"]);
+    const [, enqueue, notify] = actions;
     expect(
       enqueue?._tag === "Enqueue" && enqueue.job._tag === "ReviewPullRequest" && enqueue.job.mode,
     ).toBe("full");
+    expect(notify?._tag === "NotifyWorking" && notify.body).toContain("@ada");
+  });
+
+  test("checked re-review checkbox enqueues full review and posts working status", () => {
+    const actions = routeWebhook(
+      {
+        _tag: "PullRequestReview",
+        payload: {
+          action: "edited",
+          review: { id: 11, body: "<!-- cucabot:review -->\n- [x] 🔁 re-review this PR", user },
+          pull_request: { number: 7 },
+          repository,
+          installation: { id: 1 },
+        },
+      },
+      context,
+      "help",
+    );
+    expect(actions.map((action) => action._tag)).toEqual(["Enqueue", "NotifyWorking"]);
   });
 
   test("bot comments and plain comments are ignored", () => {
@@ -268,5 +319,67 @@ describe("automation helpers", () => {
   test("isoWeek labels", () => {
     expect(isoWeek(Date.UTC(2026, 11, 1))).toBe("2026-W49");
     expect(isoWeek(Date.UTC(2021, 0, 3))).toBe("2020-W53");
+  });
+
+  test("status comment upserts in place and clears cleanly", async () => {
+    const comments: Array<{
+      id: number;
+      body: string;
+      user: null;
+      created_at: string;
+      html_url: string;
+    }> = [];
+    let nextId = 100;
+    const client: StatusClient = {
+      listIssueComments: () => Effect.succeed([...comments]),
+      createIssueComment: (_coords, _number, body) =>
+        Effect.sync(() => {
+          const id = nextId++;
+          const html_url = `https://example.com/${id}`;
+          comments.push({ id, body, user: null, created_at: "2026-12-01T00:00:00Z", html_url });
+          return { id, html_url };
+        }),
+      updateIssueComment: (_coords, id, body) =>
+        Effect.sync(() => {
+          const item = comments.find((entry) => entry.id === id);
+          if (item !== undefined) {
+            item.body = body;
+          }
+          return { id, html_url: `https://example.com/${id}` };
+        }),
+      deleteIssueComment: (_coords, id) =>
+        Effect.sync(() => {
+          const index = comments.findIndex((entry) => entry.id === id);
+          if (index >= 0) {
+            comments.splice(index, 1);
+          }
+        }),
+    };
+    const coords = { owner: "acme", repo: "app" };
+
+    await Effect.runPromise(
+      upsertStatusComment(
+        client,
+        coords,
+        7,
+        renderWorkingStatus({ kind: "pr_open", headSha: "1111111" }),
+      ),
+    );
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain("`1111111`");
+
+    await Effect.runPromise(
+      upsertStatusComment(
+        client,
+        coords,
+        7,
+        renderWorkingStatus({ kind: "pr_sync", headSha: "2222222" }),
+      ),
+    );
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain("`2222222`");
+
+    await Effect.runPromise(clearStatusComment(client, coords, 7));
+    expect(comments).toHaveLength(0);
   });
 });
