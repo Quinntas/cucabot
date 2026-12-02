@@ -60,10 +60,11 @@ export class Automations extends Context.Service<
               action: action._tag,
               repoId,
             });
-            return "skipped" as const;
+            return { status: "skipped" as const };
           }
           if (action._tag === "NotifyWorking") {
             let resolvedBody: string | undefined = action.body;
+            let ownerJob: "ReviewPullRequest" | "SummarizePullRequest" | "any" = "any";
             if (action.pull !== undefined && action.trigger !== undefined) {
               const settings = yield* tenancy.effectiveSettings(
                 action.ref.installationId,
@@ -75,12 +76,13 @@ export class Automations extends Context.Service<
               ]).pipe(Effect.orElseSucceed(() => defaultRepoConfig));
               const plan = planPrStatus(action.pull, action.trigger, repoConfig);
               if (Option.isNone(plan.workingBody)) {
-                return "skipped" as const;
+                return { status: "skipped" as const };
               }
               resolvedBody = plan.workingBody.value;
+              ownerJob = plan.owner === "summary" ? "SummarizePullRequest" : "ReviewPullRequest";
             }
             if (resolvedBody === undefined) {
-              return "skipped" as const;
+              return { status: "skipped" as const };
             }
             yield* upsertStatusComment(
               github.forInstallation(action.ref.installationId),
@@ -89,7 +91,7 @@ export class Automations extends Context.Service<
               resolvedBody,
               context.botLogin,
             );
-            return "executed" as const;
+            return { status: "executed" as const, ownerJob };
           }
           yield* Match.valueTags(action, {
             Enqueue: ({ job, options }) => queue.enqueue(job, options),
@@ -117,11 +119,11 @@ export class Automations extends Context.Service<
                 .createIssueComment({ owner: ref.owner, repo: ref.repo }, number, body)
                 .pipe(Effect.asVoid),
           });
-          return "executed" as const;
+          return { status: "executed" as const };
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.logError(`Action ${action._tag} failed`, cause).pipe(
-              Effect.as("failed" as const),
+              Effect.as({ status: "failed" as const }),
             ),
           ),
         );
@@ -146,22 +148,37 @@ export class Automations extends Context.Service<
             return [];
           }
           const actions = routeWebhook(event.value, context, help);
-          let notified: { readonly ref: RepoRef; readonly number: number } | undefined;
-          let enqueuedAny = false;
+          let notified:
+            | {
+                readonly ref: RepoRef;
+                readonly number: number;
+                readonly ownerJob: "ReviewPullRequest" | "SummarizePullRequest" | "any";
+              }
+            | undefined;
+          const enqueuedTags = new Set<string>();
           let enqueueFailed = false;
           for (const action of actions) {
             const outcome = yield* execute(action);
-            if (action._tag === "NotifyWorking" && outcome === "executed") {
-              notified = { ref: action.ref, number: action.number };
+            if (action._tag === "NotifyWorking" && outcome.status === "executed") {
+              notified = {
+                ref: action.ref,
+                number: action.number,
+                ownerJob: "ownerJob" in outcome ? outcome.ownerJob : "any",
+              };
             } else if (action._tag === "Enqueue") {
-              if (outcome === "executed") {
-                enqueuedAny = true;
-              } else if (outcome === "failed") {
+              if (outcome.status === "executed") {
+                enqueuedTags.add(action.job._tag);
+              } else if (outcome.status === "failed") {
                 enqueueFailed = true;
               }
             }
           }
-          if (enqueueFailed && !enqueuedAny && notified !== undefined) {
+          const ownerEnqueued =
+            notified !== undefined &&
+            (notified.ownerJob === "any"
+              ? enqueuedTags.size > 0
+              : enqueuedTags.has(notified.ownerJob));
+          if (enqueueFailed && notified !== undefined && !ownerEnqueued) {
             yield* clearStatusComment(
               github.forInstallation(notified.ref.installationId),
               { owner: notified.ref.owner, repo: notified.ref.repo },

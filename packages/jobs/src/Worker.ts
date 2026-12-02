@@ -72,35 +72,36 @@ const summarizeCause = (cause: Cause.Cause<unknown>): string => {
 const workerLoop = <R>(
   handle: (job: Job) => Effect.Effect<void, unknown, R>,
   pollInterval: Duration.Input,
-) => {
-  let consecutiveErrors = 0;
-  return Effect.gen(function* () {
-    const queue = yield* JobQueue;
-    const [claimed] = yield* queue.claim(1);
-    consecutiveErrors = 0;
-    if (claimed === undefined) {
-      yield* Effect.sleep(pollInterval);
-      return;
-    }
-    yield* runClaimed(queue, handle, claimed);
-  }).pipe(
-    Effect.catchCause((cause) => {
-      if (Cause.hasInterruptsOnly(cause)) {
-        return Effect.interrupt;
+) =>
+  Effect.suspend(() => {
+    let consecutiveErrors = 0;
+    return Effect.gen(function* () {
+      const queue = yield* JobQueue;
+      const [claimed] = yield* queue.claim(1);
+      consecutiveErrors = 0;
+      if (claimed === undefined) {
+        yield* Effect.sleep(pollInterval);
+        return;
       }
-      consecutiveErrors += 1;
-      const delay = workerErrorBackoff(consecutiveErrors, pollInterval);
-      const log =
-        consecutiveErrors === 1
-          ? Effect.logError("Worker loop error", Cause.pretty(cause))
-          : Effect.logWarning(
-              `Worker loop error (#${consecutiveErrors}, retrying in ${Math.round(Duration.toSeconds(delay))}s): ${summarizeCause(cause)}`,
-            );
-      return log.pipe(Effect.andThen(Effect.sleep(delay)));
-    }),
-    Effect.forever,
-  );
-};
+      yield* runClaimed(queue, handle, claimed);
+    }).pipe(
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) {
+          return Effect.interrupt;
+        }
+        consecutiveErrors += 1;
+        const delay = workerErrorBackoff(consecutiveErrors, pollInterval);
+        const log =
+          consecutiveErrors === 1
+            ? Effect.logError("Worker loop error", Cause.pretty(cause))
+            : Effect.logWarning(
+                `Worker loop error (#${consecutiveErrors}, retrying in ${Math.round(Duration.toSeconds(delay))}s): ${summarizeCause(cause)}`,
+              );
+        return log.pipe(Effect.andThen(Effect.sleep(delay)));
+      }),
+      Effect.forever,
+    );
+  });
 
 const staleRecovery = (staleAfter: Duration.Input) =>
   Effect.gen(function* () {

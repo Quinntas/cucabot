@@ -279,10 +279,9 @@ export const makeJobHandlers = Effect.gen(function* () {
       const statusPlan = isAutoPullTrigger(job.trigger)
         ? planPrStatus(pull, job.trigger, rawConfig)
         : undefined;
-      const ownsStatus =
-        job.trigger === "command" || (statusPlan !== undefined && statusPlan.owner !== "summary");
+      const ownsStatus = job.trigger === "command" || statusPlan?.owner === "review";
       const clearStatus = () =>
-        ownsStatus
+        ownsStatus || statusPlan?.owner === "none"
           ? clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin)
           : Effect.void;
       if (!shouldAutoReview(job.trigger, rawConfig)) {

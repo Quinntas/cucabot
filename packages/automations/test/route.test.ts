@@ -349,6 +349,18 @@ describe("automation helpers", () => {
     const syncDisabled = planPrStatus(pull, "synchronize", config({ onPush: false }));
     expect(syncDisabled.owner).toBe("none");
     expect(Option.isNone(syncDisabled.workingBody)).toBe(true);
+
+    const reopened = planPrStatus(pull, "reopened", defaultRepoConfig);
+    expect(reopened.owner).toBe("review");
+
+    const ready = planPrStatus(pull, "ready_for_review", config({ auto: false }));
+    expect(ready.willReview).toBe(false);
+    expect(ready.willSummarize).toBe(true);
+    expect(ready.owner).toBe("summary");
+
+    const afterWorkflow = planPrStatus(pull, "opened", config({ afterWorkflow: true }));
+    expect(afterWorkflow.willReview).toBe(false);
+    expect(afterWorkflow.owner).toBe("summary");
   });
 
   test("status comment only updates and deletes comments authored by this bot", async () => {
