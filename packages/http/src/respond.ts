@@ -72,11 +72,13 @@ export const respond = <A, E, R>(
     Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { status })),
     Effect.catch(errorResponse),
     Effect.catchCause((cause) =>
-      Effect.logError("Unhandled defect", Cause.pretty(cause)).pipe(
-        Effect.as(
-          HttpServerResponse.jsonUnsafe({ error: "Internal server error" }, { status: 500 }),
-        ),
-      ),
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : Effect.logError("Unhandled defect", Cause.pretty(cause)).pipe(
+            Effect.as(
+              HttpServerResponse.jsonUnsafe({ error: "Internal server error" }, { status: 500 }),
+            ),
+          ),
     ),
   );
 

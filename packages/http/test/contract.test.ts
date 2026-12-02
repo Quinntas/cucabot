@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { OverviewView, PlanErrorPayload, RunView } from "@cucabot/contract";
 import { overview } from "@cucabot/insights";
-import { Schema } from "effect";
-import { allowWithinWindow, newlyEnabledGatedFeatures, statusFor } from "../src/index.ts";
+import { Cause, Effect, Exit, Schema } from "effect";
+import { allowWithinWindow, newlyEnabledGatedFeatures, respond, statusFor } from "../src/index.ts";
 
 /** Simulates the wire: what the server serializes is what the dashboard decodes. */
 const overTheWire = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
@@ -89,5 +89,10 @@ describe("http helpers", () => {
     const third = allowWithinWindow(second.history, 2, 600_000, 3);
     expect(allowWithinWindow(third.history, 3, 600_000, 3).allowed).toBe(false);
     expect(allowWithinWindow(third.history, 700_000, 600_000, 3).allowed).toBe(true);
+  });
+
+  test("respond preserves fiber interruption instead of turning client aborts into 500s", async () => {
+    const exit = await Effect.runPromiseExit(respond(Effect.interrupt));
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
   });
 });

@@ -53,11 +53,25 @@ const staticFile = (pathname: string): string | undefined => {
   return candidate.startsWith(`${clientDir}${sep}`) ? candidate : undefined;
 };
 
+const isAbortError = (error: unknown, signal?: AbortSignal): boolean =>
+  signal?.aborted === true ||
+  (error instanceof Error && error.name === "AbortError") ||
+  (typeof DOMException !== "undefined" &&
+    error instanceof DOMException &&
+    error.name === "AbortError");
+
 const handler = await loadHandler();
 
 Bun.serve({
   port,
   idleTimeout: 255,
+  error(error) {
+    if (isAbortError(error)) {
+      return new Response(null, { status: 499 });
+    }
+    process.stderr.write(`Unhandled dashboard server error: ${String(error)}\n`);
+    return new Response("Internal server error", { status: 500 });
+  },
   async fetch(request) {
     const { pathname } = new URL(request.url);
     if (pathname === "/healthz") {
@@ -78,7 +92,14 @@ Bun.serve({
         });
       }
     }
-    return withSecurityHeaders(await handler(request));
+    try {
+      return withSecurityHeaders(await handler(request));
+    } catch (error) {
+      if (isAbortError(error, request.signal)) {
+        return new Response(null, { status: 499 });
+      }
+      throw error;
+    }
   },
 });
 

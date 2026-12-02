@@ -10,13 +10,29 @@ import { AppLayer } from "./layers.ts";
 
 const Migrations = Layer.effectDiscard(runMigrations);
 
+const isAbortError = (error: unknown): boolean =>
+  (error instanceof Error && error.name === "AbortError") ||
+  (typeof DOMException !== "undefined" &&
+    error instanceof DOMException &&
+    error.name === "AbortError");
+
 const ServerLive = HttpRouter.serve(HttpRoutes).pipe(
   Layer.provide(
     Layer.unwrap(
       Effect.gen(function* () {
         const config = yield* AppConfig;
         yield* Effect.logInfo(`HTTP server listening on :${config.port}`);
-        return BunHttpServer.layer({ port: config.port, idleTimeout: 255 });
+        return BunHttpServer.layer({
+          port: config.port,
+          idleTimeout: 255,
+          error(error) {
+            if (isAbortError(error)) {
+              return new Response(null, { status: 499 });
+            }
+            process.stderr.write(`Unhandled HTTP server error: ${String(error)}\n`);
+            return new Response("Internal server error", { status: 500 });
+          },
+        });
       }),
     ),
   ),

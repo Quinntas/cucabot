@@ -52,26 +52,56 @@ const runClaimed = <R>(
     }),
   );
 
+const MAX_WORKER_ERROR_BACKOFF = Duration.seconds(30);
+
+/** Pure: exponential backoff for consecutive worker loop errors, capped at 30 seconds. */
+export const workerErrorBackoff = (
+  consecutiveErrors: number,
+  pollInterval: Duration.Input,
+): Duration.Duration => {
+  const baseMillis = Math.max(Duration.toMillis(pollInterval), 1_000);
+  const exponent = Math.min(Math.max(0, consecutiveErrors - 1), 10);
+  return Duration.min(Duration.millis(baseMillis * 2 ** exponent), MAX_WORKER_ERROR_BACKOFF);
+};
+
+const summarizeCause = (cause: Cause.Cause<unknown>): string => {
+  const first = Cause.squash(cause);
+  return first instanceof Error ? first.message : Cause.pretty(cause);
+};
+
 const workerLoop = <R>(
   handle: (job: Job) => Effect.Effect<void, unknown, R>,
   pollInterval: Duration.Input,
 ) =>
-  Effect.gen(function* () {
-    const queue = yield* JobQueue;
-    const [claimed] = yield* queue.claim(1);
-    if (claimed === undefined) {
-      yield* Effect.sleep(pollInterval);
-      return;
-    }
-    yield* runClaimed(queue, handle, claimed);
-  }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logError("Worker loop error", Cause.pretty(cause)).pipe(
-        Effect.andThen(Effect.sleep(pollInterval)),
-      ),
-    ),
-    Effect.forever,
-  );
+  Effect.suspend(() => {
+    let consecutiveErrors = 0;
+    return Effect.gen(function* () {
+      const queue = yield* JobQueue;
+      const [claimed] = yield* queue.claim(1);
+      consecutiveErrors = 0;
+      if (claimed === undefined) {
+        yield* Effect.sleep(pollInterval);
+        return;
+      }
+      yield* runClaimed(queue, handle, claimed);
+    }).pipe(
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) {
+          return Effect.interrupt;
+        }
+        consecutiveErrors += 1;
+        const delay = workerErrorBackoff(consecutiveErrors, pollInterval);
+        const log =
+          consecutiveErrors === 1
+            ? Effect.logError("Worker loop error", Cause.pretty(cause))
+            : Effect.logWarning(
+                `Worker loop error (#${consecutiveErrors}, retrying in ${Math.round(Duration.toSeconds(delay))}s): ${summarizeCause(cause)}`,
+              );
+        return log.pipe(Effect.andThen(Effect.sleep(delay)));
+      }),
+      Effect.forever,
+    );
+  });
 
 const staleRecovery = (staleAfter: Duration.Input) =>
   Effect.gen(function* () {
@@ -82,7 +112,9 @@ const staleRecovery = (staleAfter: Duration.Input) =>
     }
     yield* Effect.sleep(Duration.minutes(1));
   }).pipe(
-    Effect.catchCause(() => Effect.sleep(Duration.minutes(1))),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.sleep(Duration.minutes(1)),
+    ),
     Effect.forever,
   );
 

@@ -9,6 +9,7 @@ import {
 import type { EnqueueOptions, Job } from "@cucabot/jobs";
 import type { InstallationInput, RepositoryInput } from "@cucabot/tenancy";
 import { Data, Option } from "effect";
+import { type AutoPullTrigger, renderWorkingStatus } from "./status.ts";
 
 export interface RepoRef {
   readonly installationId: number;
@@ -43,6 +44,13 @@ export type Action = Data.TaggedEnum<{
     readonly content: ReactionContent;
   };
   Reply: { readonly ref: RepoRef; readonly number: number; readonly body: string };
+  NotifyWorking: {
+    readonly ref: RepoRef;
+    readonly number: number;
+    readonly body?: string;
+    readonly pull?: PullRequest;
+    readonly trigger?: AutoPullTrigger;
+  };
 }>;
 
 export const Action = Data.taggedEnum<Action>();
@@ -94,10 +102,19 @@ export const commandActions = (
 ): ReadonlyArray<Action> => {
   const scope = { ...ref, number };
   const ack = Action.React({ ref, commentId: comment.id, kind: comment.kind, content: "eyes" });
+  const working = (
+    kind: "review" | "summary" | "release_notes" | "compliance" | "answer" | "review_fix",
+  ) =>
+    Action.NotifyWorking({
+      ref,
+      number,
+      body: renderWorkingStatus({ kind, author: comment.author }),
+    });
   switch (command._tag) {
     case "Review":
       return [
         ack,
+        working("review"),
         enqueue({
           _tag: "ReviewPullRequest",
           ...scope,
@@ -106,16 +123,21 @@ export const commandActions = (
         }),
       ];
     case "Summary":
-      return [ack, enqueue({ _tag: "SummarizePullRequest", ...scope, manual: true })];
+      return [
+        ack,
+        working("summary"),
+        enqueue({ _tag: "SummarizePullRequest", ...scope, manual: true }),
+      ];
     case "ReleaseNotes":
-      return [ack, enqueue({ _tag: "GenerateReleaseNotes", ...scope })];
+      return [ack, working("release_notes"), enqueue({ _tag: "GenerateReleaseNotes", ...scope })];
     case "Compliance":
-      return [ack, enqueue({ _tag: "RunComplianceScan", ...scope })];
+      return [ack, working("compliance"), enqueue({ _tag: "RunComplianceScan", ...scope })];
     case "Help":
       return [Action.Reply({ ref, number, body: helpText })];
     case "Ask":
       return [
         ack,
+        working("answer"),
         enqueue({
           _tag: "AnswerQuestion",
           ...scope,
@@ -129,6 +151,7 @@ export const commandActions = (
       return comment.kind === "review"
         ? [
             ack,
+            working("review_fix"),
             enqueue({
               _tag: "ApplyReviewFix",
               ...scope,
@@ -224,6 +247,7 @@ export const routeWebhook = (
         case "ready_for_review":
           return [
             track,
+            Action.NotifyWorking({ ref, number: pull.number, pull, trigger: action }),
             enqueue(
               { _tag: "ReviewPullRequest", ...scope, mode: "auto", trigger: action },
               { dedupeKey: `review:${ref.repoId}:${pull.number}:${pull.head.sha}` },
@@ -236,6 +260,7 @@ export const routeWebhook = (
         case "synchronize":
           return [
             track,
+            Action.NotifyWorking({ ref, number: pull.number, pull, trigger: "synchronize" }),
             enqueue(
               { _tag: "ReviewPullRequest", ...scope, mode: "auto", trigger: "synchronize" },
               { dedupeKey: `review:${ref.repoId}:${pull.number}:${pull.head.sha}` },
@@ -267,6 +292,11 @@ export const routeWebhook = (
         hasCheckedRereviewBox(comment.body)
       ) {
         return [
+          Action.NotifyWorking({
+            ref,
+            number: issue.number,
+            body: renderWorkingStatus({ kind: "review" }),
+          }),
           enqueue({
             _tag: "ReviewPullRequest",
             ...ref,
@@ -303,6 +333,11 @@ export const routeWebhook = (
       }
       const ref = refOf(installation.id, repository);
       return [
+        Action.NotifyWorking({
+          ref,
+          number: pull_request.number,
+          body: renderWorkingStatus({ kind: "review" }),
+        }),
         enqueue({
           _tag: "ReviewPullRequest",
           ...ref,

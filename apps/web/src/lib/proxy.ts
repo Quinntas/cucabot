@@ -4,6 +4,14 @@ const apiUrl = (): string =>
 /** Response headers that must not be copied (the body is already decoded). */
 const HOP_BY_HOP = ["content-encoding", "content-length", "transfer-encoding", "connection"];
 
+/** Pure: whether a request failed because the client closed the connection. */
+export const isClientAbortError = (error: unknown, signal?: AbortSignal): boolean =>
+  signal?.aborted === true ||
+  (error instanceof Error && error.name === "AbortError") ||
+  (typeof DOMException !== "undefined" &&
+    error instanceof DOMException &&
+    error.name === "AbortError");
+
 /**
  * Same-origin proxy to the cucabot API server (`/api/*` and `/webhooks/*`).
  * Keeps auth cookies first-party, preserves reverse-proxy headers (such as
@@ -11,6 +19,9 @@ const HOP_BY_HOP = ["content-encoding", "content-length", "transfer-encoding", "
  * request bodies untouched so GitHub webhook HMAC verification succeeds.
  */
 export const proxyToApi = async ({ request }: { readonly request: Request }): Promise<Response> => {
+  if (request.signal.aborted) {
+    return new Response(null, { status: 499 });
+  }
   const incoming = new URL(request.url);
   const target = new URL(`${incoming.pathname}${incoming.search}`, `${apiUrl()}/`);
   const headers = new Headers(request.headers);
@@ -28,9 +39,13 @@ export const proxyToApi = async ({ request }: { readonly request: Request }): Pr
       method: request.method,
       headers,
       redirect: "manual",
+      signal: request.signal,
       ...(hasBody ? { body: await request.arrayBuffer() } : {}),
     });
-  } catch {
+  } catch (error) {
+    if (isClientAbortError(error, request.signal)) {
+      return new Response(null, { status: 499 });
+    }
     return Response.json(
       { error: "Upstream API server is unavailable. Please retry in a moment." },
       { status: 502 },

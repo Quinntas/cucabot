@@ -1,12 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import { Duration, Effect } from "effect";
-import { backoffFor, decodeJob, dispatch, type JobHandlers } from "../src/index.ts";
+import {
+  backoffFor,
+  decodeJob,
+  dispatch,
+  type JobHandlers,
+  workerErrorBackoff,
+} from "../src/index.ts";
 
 describe("jobs", () => {
   test("backoff grows exponentially and is capped", () => {
     expect(Duration.toSeconds(backoffFor(1))).toBe(15);
     expect(Duration.toSeconds(backoffFor(3))).toBe(60);
     expect(Duration.toMinutes(backoffFor(20))).toBe(30);
+  });
+
+  test("workerErrorBackoff backs off on consecutive loop errors and caps at 30s", () => {
+    expect(Duration.toSeconds(workerErrorBackoff(1, Duration.millis(1000)))).toBe(1);
+    expect(Duration.toSeconds(workerErrorBackoff(2, Duration.millis(1000)))).toBe(2);
+    expect(Duration.toSeconds(workerErrorBackoff(3, Duration.millis(1000)))).toBe(4);
+    expect(Duration.toSeconds(workerErrorBackoff(6, Duration.millis(1000)))).toBe(30);
+    expect(Duration.toSeconds(workerErrorBackoff(20, Duration.millis(1000)))).toBe(30);
   });
 
   test("decodeJob validates payloads", async () => {

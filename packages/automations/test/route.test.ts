@@ -1,7 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { defaultRepoConfig, type RepoConfig } from "@cucabot/config";
-import type { PullRequest, WebhookEvent } from "@cucabot/github";
-import { isoWeek, routeWebhook, shouldAutoReview } from "../src/index.ts";
+import { GitHubError, hasMarker, type PullRequest, type WebhookEvent } from "@cucabot/github";
+import { Effect, Option } from "effect";
+import {
+  clearStatusComment,
+  isoWeek,
+  planPrStatus,
+  renderWorkingStatus,
+  routeWebhook,
+  shouldAutoReview,
+  STATUS_MARKER,
+  type StatusClient,
+  upsertStatusComment,
+} from "../src/index.ts";
 
 const context = { appSlug: "cucabot", botLogin: "cucabot[bot]" };
 const repository = {
@@ -43,7 +54,7 @@ const jobs = (event: WebhookEvent) =>
   );
 
 describe("routeWebhook", () => {
-  test("opened PRs are tracked, reviewed and summarized", () => {
+  test("opened PRs are tracked, immediately acknowledged before enqueueing review and summary", () => {
     const event: WebhookEvent = {
       _tag: "PullRequest",
       payload: {
@@ -55,8 +66,30 @@ describe("routeWebhook", () => {
         sender: user,
       },
     };
-    expect(tags(event)).toEqual(["TrackPull", "Enqueue", "Enqueue"]);
+    expect(tags(event)).toEqual(["TrackPull", "NotifyWorking", "Enqueue", "Enqueue"]);
     expect(jobs(event)).toEqual(["ReviewPullRequest", "SummarizePullRequest"]);
+  });
+
+  test("synchronize PRs post working status before enqueueing review", () => {
+    const actions = routeWebhook(
+      {
+        _tag: "PullRequest",
+        payload: {
+          action: "synchronize",
+          number: 7,
+          pull_request: { ...pull, head: { ...pull.head, sha: "abcdef123456" } },
+          repository,
+          installation: { id: 1 },
+          sender: user,
+        },
+      },
+      context,
+      "help",
+    );
+    expect(actions.map((action) => action._tag)).toEqual(["TrackPull", "NotifyWorking", "Enqueue"]);
+    const notify = actions[1];
+    expect(notify?._tag === "NotifyWorking" && notify.trigger).toBe("synchronize");
+    expect(notify?._tag === "NotifyWorking" && notify.pull?.head.sha).toBe("abcdef123456");
   });
 
   test("merged PRs trigger memory extraction", () => {
@@ -74,7 +107,7 @@ describe("routeWebhook", () => {
     expect(jobs(event)).toEqual(["ExtractMemories"]);
   });
 
-  test("commands in PR comments enqueue work and acknowledge", () => {
+  test("commands in PR comments acknowledge immediately before enqueueing work", () => {
     const event: WebhookEvent = {
       _tag: "IssueComment",
       payload: {
@@ -86,11 +119,30 @@ describe("routeWebhook", () => {
       },
     };
     const actions = routeWebhook(event, context, "help");
-    expect(actions.map((action) => action._tag)).toEqual(["React", "Enqueue"]);
-    const [, enqueue] = actions;
+    expect(actions.map((action) => action._tag)).toEqual(["React", "NotifyWorking", "Enqueue"]);
+    const [, notify, enqueue] = actions;
     expect(
       enqueue?._tag === "Enqueue" && enqueue.job._tag === "ReviewPullRequest" && enqueue.job.mode,
     ).toBe("full");
+    expect(notify?._tag === "NotifyWorking" && notify.body).toContain("@ada");
+  });
+
+  test("checked re-review checkbox posts working status before enqueueing full review", () => {
+    const actions = routeWebhook(
+      {
+        _tag: "PullRequestReview",
+        payload: {
+          action: "edited",
+          review: { id: 11, body: "<!-- cucabot:review -->\n- [x] 🔁 re-review this PR", user },
+          pull_request: { number: 7 },
+          repository,
+          installation: { id: 1 },
+        },
+      },
+      context,
+      "help",
+    );
+    expect(actions.map((action) => action._tag)).toEqual(["NotifyWorking", "Enqueue"]);
   });
 
   test("bot comments and plain comments are ignored", () => {
@@ -268,5 +320,166 @@ describe("automation helpers", () => {
   test("isoWeek labels", () => {
     expect(isoWeek(Date.UTC(2026, 11, 1))).toBe("2026-W49");
     expect(isoWeek(Date.UTC(2021, 0, 3))).toBe("2020-W53");
+  });
+
+  test("planPrStatus coordinates ownership and eligibility across review and summary", () => {
+    const opened = planPrStatus(pull, "opened", defaultRepoConfig);
+    expect(opened.owner).toBe("review");
+    expect(Option.getOrNull(opened.workingBody)).toContain(
+      "reviewing `abc` and generating a summary",
+    );
+
+    const draft = planPrStatus({ ...pull, draft: true }, "opened", defaultRepoConfig);
+    expect(draft.willReview).toBe(false);
+    expect(draft.willSummarize).toBe(true);
+    expect(draft.owner).toBe("summary");
+    expect(Option.getOrNull(draft.workingBody)).toContain("generating a summary `abc`");
+
+    const draftNoSummary = planPrStatus({ ...pull, draft: true }, "opened", {
+      ...defaultRepoConfig,
+      summary: { ...defaultRepoConfig.summary, auto: false },
+    });
+    expect(draftNoSummary.owner).toBe("none");
+    expect(Option.isNone(draftNoSummary.workingBody)).toBe(true);
+
+    const sync = planPrStatus(pull, "synchronize", defaultRepoConfig);
+    expect(sync.owner).toBe("review");
+    expect(Option.getOrNull(sync.workingBody)).toContain("latest changes `abc`");
+
+    const syncDisabled = planPrStatus(pull, "synchronize", config({ onPush: false }));
+    expect(syncDisabled.owner).toBe("none");
+    expect(Option.isNone(syncDisabled.workingBody)).toBe(true);
+
+    const reopened = planPrStatus(pull, "reopened", defaultRepoConfig);
+    expect(reopened.owner).toBe("review");
+
+    const ready = planPrStatus(pull, "ready_for_review", config({ auto: false }));
+    expect(ready.willReview).toBe(false);
+    expect(ready.willSummarize).toBe(true);
+    expect(ready.owner).toBe("summary");
+
+    const afterWorkflow = planPrStatus(pull, "opened", config({ afterWorkflow: true }));
+    expect(afterWorkflow.willReview).toBe(false);
+    expect(afterWorkflow.owner).toBe("summary");
+  });
+
+  test("status comment only updates and deletes comments authored by this bot", async () => {
+    const botUser = { login: "cucabot[bot]", id: 2, type: "Bot" };
+    const comments: Array<{
+      id: number;
+      body: string;
+      user: { login: string; id: number; type: string } | null;
+      created_at: string;
+      html_url: string;
+    }> = [
+      {
+        id: 1,
+        body: "<!-- cucabot:status -->\nspoofed by human",
+        user,
+        created_at: "2026-12-01T00:00:00Z",
+        html_url: "https://example.com/1",
+      },
+    ];
+    let nextId = 100;
+    const client: StatusClient = {
+      listIssueComments: () => Effect.succeed([...comments]),
+      createIssueComment: (_coords, _number, body) =>
+        Effect.sync(() => {
+          const id = nextId++;
+          const html_url = `https://example.com/${id}`;
+          comments.push({ id, body, user: botUser, created_at: "2026-12-01T00:00:00Z", html_url });
+          return { id, html_url };
+        }),
+      updateIssueComment: (_coords, id, body) =>
+        Effect.sync(() => {
+          const item = comments.find((entry) => entry.id === id);
+          if (item !== undefined) {
+            item.body = body;
+          }
+          return { id, html_url: `https://example.com/${id}` };
+        }),
+      deleteIssueComment: (_coords, id) =>
+        Effect.sync(() => {
+          const index = comments.findIndex((entry) => entry.id === id);
+          if (index >= 0) {
+            comments.splice(index, 1);
+          }
+        }),
+    };
+    const coords = { owner: "acme", repo: "app" };
+
+    await Effect.runPromise(
+      upsertStatusComment(
+        client,
+        coords,
+        7,
+        renderWorkingStatus({ kind: "pr_open", headSha: "1111111" }),
+        botUser.login,
+      ),
+    );
+    expect(comments).toHaveLength(2);
+    expect(comments[0]?.body).toContain("spoofed by human");
+    expect(hasMarker(STATUS_MARKER, comments[1]?.body ?? "")).toBe(true);
+    expect(comments[1]?.body).toContain("`1111111`");
+
+    await Effect.runPromise(
+      upsertStatusComment(
+        client,
+        coords,
+        7,
+        renderWorkingStatus({ kind: "pr_sync", headSha: "2222222" }),
+        botUser.login,
+      ),
+    );
+    expect(comments).toHaveLength(2);
+    expect(comments[1]?.body).toContain("`2222222`");
+
+    await Effect.runPromise(clearStatusComment(client, coords, 7, botUser.login));
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.id).toBe(1);
+  });
+
+  test("upsertStatusComment falls back to creating a new comment if update returns 404", async () => {
+    const botUser = { login: "cucabot[bot]", id: 2, type: "Bot" };
+    let createdBody: string | undefined;
+    const client: StatusClient = {
+      listIssueComments: () =>
+        Effect.succeed([
+          {
+            id: 50,
+            body: renderWorkingStatus({ kind: "pr_open", headSha: "1111111" }),
+            user: botUser,
+            created_at: "2026-12-01T00:00:00Z",
+            html_url: "https://example.com/50",
+          },
+        ]),
+      updateIssueComment: () =>
+        Effect.fail(
+          new GitHubError({
+            method: "PATCH",
+            path: "/repos/acme/app/issues/comments/50",
+            status: 404,
+            message: "Not Found",
+          }),
+        ),
+      createIssueComment: (_coords, _number, body) =>
+        Effect.sync(() => {
+          createdBody = body;
+          return { id: 51, html_url: "https://example.com/51" };
+        }),
+      deleteIssueComment: () => Effect.void,
+    };
+
+    const result = await Effect.runPromise(
+      upsertStatusComment(
+        client,
+        { owner: "acme", repo: "app" },
+        7,
+        renderWorkingStatus({ kind: "pr_sync", headSha: "2222222" }),
+        botUser.login,
+      ),
+    );
+    expect(result.id).toBe(51);
+    expect(createdBody).toContain("`2222222`");
   });
 });
