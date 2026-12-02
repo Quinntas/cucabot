@@ -12,7 +12,13 @@ import {
   toPlanErrorPayload,
 } from "@cucabot/billing";
 import { CodeGraph } from "@cucabot/code-graph";
-import { AppConfig, botLogin, type RepoConfig, resolveRepoConfig } from "@cucabot/config";
+import {
+  AppConfig,
+  botLogin,
+  defaultRepoConfig,
+  type RepoConfig,
+  resolveRepoConfig,
+} from "@cucabot/config";
 import { BRAND } from "@cucabot/contract";
 import type { AgentRunKind, AgentRunStatus, DbError } from "@cucabot/db";
 import {
@@ -35,10 +41,10 @@ import { Clock, Effect, Option } from "effect";
 import { loadRepoConfig } from "./repoConfig.ts";
 import {
   clearStatusComment,
-  isAutoPullTrigger,
   planPrStatus,
   renderStatusNotice,
   renderWorkingStatus,
+  reviewOwnsStatus,
   shouldAutoReview,
   upsertStatusComment,
 } from "./status.ts";
@@ -85,7 +91,7 @@ const reportNonRetryableStatus = (
           client,
           coordinates,
           number,
-          renderStatusNotice(`⚠️ **${BRAND.displayName}** could not ${action}: ${error.message}`),
+          renderStatusNotice(`⚠️ Could not ${action}: ${error.message}`),
           ownerBotLogin,
         ).pipe(Effect.ignore)
       : Effect.void,
@@ -276,12 +282,13 @@ export const makeJobHandlers = Effect.gen(function* () {
       }
       const pull = yield* context.client.getPull(context.coordinates, job.number);
       const rawConfig = yield* context.config(pull.base.ref);
-      const statusPlan = isAutoPullTrigger(job.trigger)
-        ? planPrStatus(pull, job.trigger, rawConfig)
-        : undefined;
-      const ownsStatus = job.trigger === "command" || statusPlan?.owner === "review";
+      const dbConfig = yield* resolveRepoConfig([
+        defaultRepoConfig,
+        context.settings.defaults,
+      ]).pipe(Effect.orElseSucceed(() => defaultRepoConfig));
+      const ownsStatus = reviewOwnsStatus(pull, job.trigger, rawConfig, dbConfig);
       const clearStatus = () =>
-        ownsStatus || statusPlan?.owner === "none"
+        ownsStatus
           ? clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin)
           : Effect.void;
       if (!shouldAutoReview(job.trigger, rawConfig)) {
@@ -384,9 +391,7 @@ export const makeJobHandlers = Effect.gen(function* () {
             context.client,
             context.coordinates,
             job.number,
-            renderStatusNotice(
-              `⏭️ **${BRAND.displayName}** skipped this review: ${outcome.reason}.`,
-            ),
+            renderStatusNotice(`⏭️ Skipped this review: ${outcome.reason}.`),
             ownBotLogin,
           ).pipe(Effect.ignore);
         } else {
@@ -546,7 +551,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           context.client,
           context.coordinates,
           job.number,
-          renderWorkingStatus({ kind: "answer", author: job.author }),
+          renderWorkingStatus("answer"),
           ownBotLogin,
         ).pipe(Effect.ignore);
       }

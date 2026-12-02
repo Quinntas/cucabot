@@ -9,7 +9,7 @@ import {
 import type { EnqueueOptions, Job } from "@cucabot/jobs";
 import type { InstallationInput, RepositoryInput } from "@cucabot/tenancy";
 import { Data, Option } from "effect";
-import { type AutoPullTrigger, renderWorkingStatus } from "./status.ts";
+import { type AutoPullTrigger, renderWorkingStatus, type WorkingStatusKind } from "./status.ts";
 
 export interface RepoRef {
   readonly installationId: number;
@@ -102,19 +102,17 @@ export const commandActions = (
 ): ReadonlyArray<Action> => {
   const scope = { ...ref, number };
   const ack = Action.React({ ref, commentId: comment.id, kind: comment.kind, content: "eyes" });
-  const working = (
-    kind: "review" | "summary" | "release_notes" | "compliance" | "answer" | "review_fix",
-  ) =>
+  const working = (kind: WorkingStatusKind) =>
     Action.NotifyWorking({
       ref,
       number,
-      body: renderWorkingStatus({ kind, author: comment.author }),
+      body: renderWorkingStatus(kind),
     });
   switch (command._tag) {
     case "Review":
       return [
         ack,
-        working("review"),
+        working(command.full ? "rereview_full" : "rereview"),
         enqueue({
           _tag: "ReviewPullRequest",
           ...scope,
@@ -295,7 +293,7 @@ export const routeWebhook = (
           Action.NotifyWorking({
             ref,
             number: issue.number,
-            body: renderWorkingStatus({ kind: "review" }),
+            body: renderWorkingStatus("rereview_full"),
           }),
           enqueue({
             _tag: "ReviewPullRequest",
@@ -336,7 +334,7 @@ export const routeWebhook = (
         Action.NotifyWorking({
           ref,
           number: pull_request.number,
-          body: renderWorkingStatus({ kind: "review" }),
+          body: renderWorkingStatus("rereview_full"),
         }),
         enqueue({
           _tag: "ReviewPullRequest",

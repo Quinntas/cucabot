@@ -7,6 +7,7 @@ import {
   isoWeek,
   planPrStatus,
   renderWorkingStatus,
+  reviewOwnsStatus,
   routeWebhook,
   shouldAutoReview,
   STATUS_MARKER,
@@ -108,7 +109,7 @@ describe("routeWebhook", () => {
   });
 
   test("commands in PR comments acknowledge immediately before enqueueing work", () => {
-    const event: WebhookEvent = {
+    const fullEvent: WebhookEvent = {
       _tag: "IssueComment",
       payload: {
         action: "created",
@@ -118,13 +119,38 @@ describe("routeWebhook", () => {
         installation: { id: 1 },
       },
     };
-    const actions = routeWebhook(event, context, "help");
-    expect(actions.map((action) => action._tag)).toEqual(["React", "NotifyWorking", "Enqueue"]);
-    const [, notify, enqueue] = actions;
+    const fullActions = routeWebhook(fullEvent, context, "help");
+    expect(fullActions.map((action) => action._tag)).toEqual(["React", "NotifyWorking", "Enqueue"]);
+    const [, fullNotify, fullEnqueue] = fullActions;
     expect(
-      enqueue?._tag === "Enqueue" && enqueue.job._tag === "ReviewPullRequest" && enqueue.job.mode,
+      fullEnqueue?._tag === "Enqueue" &&
+        fullEnqueue.job._tag === "ReviewPullRequest" &&
+        fullEnqueue.job.mode,
     ).toBe("full");
-    expect(notify?._tag === "NotifyWorking" && notify.body).toContain("@ada");
+    expect(fullNotify?._tag === "NotifyWorking" && fullNotify.body).toContain(
+      "🔄 Re-reviewing this pull request",
+    );
+
+    const incrementalEvent: WebhookEvent = {
+      _tag: "IssueComment",
+      payload: {
+        action: "created",
+        issue: { number: 7, pull_request: { url: "x" } },
+        comment: { id: 100, body: "@cucabot review", user },
+        repository,
+        installation: { id: 1 },
+      },
+    };
+    const incrementalActions = routeWebhook(incrementalEvent, context, "help");
+    const [, incNotify, incEnqueue] = incrementalActions;
+    expect(
+      incEnqueue?._tag === "Enqueue" &&
+        incEnqueue.job._tag === "ReviewPullRequest" &&
+        incEnqueue.job.mode,
+    ).toBe("incremental");
+    expect(incNotify?._tag === "NotifyWorking" && incNotify.body).toContain(
+      "🔄 Re-reviewing your latest changes",
+    );
   });
 
   test("checked re-review checkbox posts working status before enqueueing full review", () => {
@@ -143,6 +169,9 @@ describe("routeWebhook", () => {
       "help",
     );
     expect(actions.map((action) => action._tag)).toEqual(["NotifyWorking", "Enqueue"]);
+    expect(actions[0]?._tag === "NotifyWorking" && actions[0].body).toContain(
+      "🔄 Re-reviewing this pull request",
+    );
   });
 
   test("bot comments and plain comments are ignored", () => {
@@ -308,9 +337,10 @@ const config = (reviews: Partial<RepoConfig["reviews"]>): RepoConfig => ({
 });
 
 describe("automation helpers", () => {
-  test("shouldAutoReview honours auto, onPush and afterWorkflow", () => {
+  test("shouldAutoReview honours auto, onPush (off by default) and afterWorkflow", () => {
     expect(shouldAutoReview("opened", config({}))).toBe(true);
-    expect(shouldAutoReview("synchronize", config({ onPush: false }))).toBe(false);
+    expect(shouldAutoReview("synchronize", defaultRepoConfig)).toBe(false);
+    expect(shouldAutoReview("synchronize", config({ onPush: true }))).toBe(true);
     expect(shouldAutoReview("opened", config({ auto: false }))).toBe(false);
     expect(shouldAutoReview("opened", config({ afterWorkflow: true }))).toBe(false);
     expect(shouldAutoReview("workflow", config({ afterWorkflow: true }))).toBe(true);
@@ -326,14 +356,14 @@ describe("automation helpers", () => {
     const opened = planPrStatus(pull, "opened", defaultRepoConfig);
     expect(opened.owner).toBe("review");
     expect(Option.getOrNull(opened.workingBody)).toContain(
-      "reviewing `abc` and generating a summary",
+      "🔍 Reviewing your pull request and generating a summary",
     );
 
     const draft = planPrStatus({ ...pull, draft: true }, "opened", defaultRepoConfig);
     expect(draft.willReview).toBe(false);
     expect(draft.willSummarize).toBe(true);
     expect(draft.owner).toBe("summary");
-    expect(Option.getOrNull(draft.workingBody)).toContain("generating a summary `abc`");
+    expect(Option.getOrNull(draft.workingBody)).toContain("📝 Generating a PR summary");
 
     const draftNoSummary = planPrStatus({ ...pull, draft: true }, "opened", {
       ...defaultRepoConfig,
@@ -342,13 +372,15 @@ describe("automation helpers", () => {
     expect(draftNoSummary.owner).toBe("none");
     expect(Option.isNone(draftNoSummary.workingBody)).toBe(true);
 
-    const sync = planPrStatus(pull, "synchronize", defaultRepoConfig);
-    expect(sync.owner).toBe("review");
-    expect(Option.getOrNull(sync.workingBody)).toContain("latest changes `abc`");
+    const syncDefault = planPrStatus(pull, "synchronize", defaultRepoConfig);
+    expect(syncDefault.owner).toBe("none");
+    expect(Option.isNone(syncDefault.workingBody)).toBe(true);
 
-    const syncDisabled = planPrStatus(pull, "synchronize", config({ onPush: false }));
-    expect(syncDisabled.owner).toBe("none");
-    expect(Option.isNone(syncDisabled.workingBody)).toBe(true);
+    const syncOptIn = planPrStatus(pull, "synchronize", config({ onPush: true }));
+    expect(syncOptIn.owner).toBe("review");
+    expect(Option.getOrNull(syncOptIn.workingBody)).toContain(
+      "🔄 Re-reviewing your latest changes",
+    );
 
     const reopened = planPrStatus(pull, "reopened", defaultRepoConfig);
     expect(reopened.owner).toBe("review");
@@ -361,6 +393,20 @@ describe("automation helpers", () => {
     const afterWorkflow = planPrStatus(pull, "opened", config({ afterWorkflow: true }));
     expect(afterWorkflow.willReview).toBe(false);
     expect(afterWorkflow.owner).toBe("summary");
+  });
+
+  test("reviewOwnsStatus does not clear active status on no-op synchronize pushes", () => {
+    expect(reviewOwnsStatus(pull, "synchronize", defaultRepoConfig, defaultRepoConfig)).toBe(false);
+    expect(reviewOwnsStatus(pull, "synchronize", defaultRepoConfig, config({ onPush: true }))).toBe(
+      true,
+    );
+    expect(reviewOwnsStatus(pull, "opened", defaultRepoConfig, defaultRepoConfig)).toBe(true);
+    expect(reviewOwnsStatus(pull, "opened", config({ auto: false }), defaultRepoConfig)).toBe(
+      false,
+    );
+    expect(reviewOwnsStatus(pull, "command", config({ auto: false }), defaultRepoConfig)).toBe(
+      true,
+    );
   });
 
   test("status comment only updates and deletes comments authored by this bot", async () => {
@@ -409,30 +455,18 @@ describe("automation helpers", () => {
     const coords = { owner: "acme", repo: "app" };
 
     await Effect.runPromise(
-      upsertStatusComment(
-        client,
-        coords,
-        7,
-        renderWorkingStatus({ kind: "pr_open", headSha: "1111111" }),
-        botUser.login,
-      ),
+      upsertStatusComment(client, coords, 7, renderWorkingStatus("pr_open"), botUser.login),
     );
     expect(comments).toHaveLength(2);
     expect(comments[0]?.body).toContain("spoofed by human");
     expect(hasMarker(STATUS_MARKER, comments[1]?.body ?? "")).toBe(true);
-    expect(comments[1]?.body).toContain("`1111111`");
+    expect(comments[1]?.body).toContain("🔍 Reviewing your pull request");
 
     await Effect.runPromise(
-      upsertStatusComment(
-        client,
-        coords,
-        7,
-        renderWorkingStatus({ kind: "pr_sync", headSha: "2222222" }),
-        botUser.login,
-      ),
+      upsertStatusComment(client, coords, 7, renderWorkingStatus("rereview"), botUser.login),
     );
     expect(comments).toHaveLength(2);
-    expect(comments[1]?.body).toContain("`2222222`");
+    expect(comments[1]?.body).toContain("🔄 Re-reviewing your latest changes");
 
     await Effect.runPromise(clearStatusComment(client, coords, 7, botUser.login));
     expect(comments).toHaveLength(1);
@@ -447,7 +481,7 @@ describe("automation helpers", () => {
         Effect.succeed([
           {
             id: 50,
-            body: renderWorkingStatus({ kind: "pr_open", headSha: "1111111" }),
+            body: renderWorkingStatus("pr_open"),
             user: botUser,
             created_at: "2026-12-01T00:00:00Z",
             html_url: "https://example.com/50",
@@ -475,11 +509,11 @@ describe("automation helpers", () => {
         client,
         { owner: "acme", repo: "app" },
         7,
-        renderWorkingStatus({ kind: "pr_sync", headSha: "2222222" }),
+        renderWorkingStatus("rereview"),
         botUser.login,
       ),
     );
     expect(result.id).toBe(51);
-    expect(createdBody).toContain("`2222222`");
+    expect(createdBody).toContain("🔄 Re-reviewing your latest changes");
   });
 });

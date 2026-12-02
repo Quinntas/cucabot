@@ -1,5 +1,4 @@
 import type { RepoConfig } from "@cucabot/config";
-import { BRAND } from "@cucabot/contract";
 import {
   type GitHubClient,
   hasMarker,
@@ -14,8 +13,9 @@ export const STATUS_MARKER = "status";
 
 export type WorkingStatusKind =
   | "pr_open"
-  | "pr_sync"
   | "review"
+  | "rereview"
+  | "rereview_full"
   | "summary"
   | "release_notes"
   | "compliance"
@@ -29,12 +29,6 @@ export const isAutoPullTrigger = (value: string): value is AutoPullTrigger =>
   value === "reopened" ||
   value === "ready_for_review" ||
   value === "synchronize";
-
-export interface WorkingStatusInput {
-  readonly kind: WorkingStatusKind;
-  readonly headSha?: string;
-  readonly author?: string;
-}
 
 export interface PrStatusPlan {
   readonly willReview: boolean;
@@ -59,44 +53,22 @@ export const shouldAutoReview = (trigger: string, config: RepoConfig): boolean =
   return trigger !== "synchronize" || onPush;
 };
 
-const shortSha = (sha: string | undefined): string =>
-  sha === undefined || sha === "" ? "" : ` \`${sha.slice(0, 7)}\``;
-
-const forAuthor = (author: string | undefined): string =>
-  author === undefined || author === "" ? "" : ` for @${author}`;
+const WORKING_STATUS: Readonly<Record<WorkingStatusKind, string>> = {
+  pr_open:
+    "🔍 Reviewing your pull request and generating a summary — usually done in a couple of minutes.",
+  review: "🔍 Reviewing your pull request — usually done in a couple of minutes.",
+  rereview: "🔄 Re-reviewing your latest changes — usually done in a couple of minutes.",
+  rereview_full: "🔄 Re-reviewing this pull request — usually done in a couple of minutes.",
+  summary: "📝 Generating a PR summary — usually done in under a minute.",
+  release_notes: "📝 Drafting release notes — usually done in under a minute.",
+  compliance: "🛡️ Running a compliance scan — usually done in a couple of minutes.",
+  answer: "💬 Looking into your question — back in a moment.",
+  review_fix: "🔧 Preparing a fix — usually done in a minute or two.",
+};
 
 /** Pure: immediate PR comment body letting the user know the bot is working. */
-export const renderWorkingStatus = (input: WorkingStatusInput): string => {
-  const name = `**${BRAND.displayName}**`;
-  let line: string;
-  switch (input.kind) {
-    case "pr_open":
-      line = `⏳ ${name} is reviewing${shortSha(input.headSha)} and generating a summary...`;
-      break;
-    case "pr_sync":
-      line = `⏳ ${name} is reviewing the latest changes${shortSha(input.headSha)}...`;
-      break;
-    case "review":
-      line = `⏳ ${name} is reviewing this pull request${shortSha(input.headSha)}${forAuthor(input.author)}...`;
-      break;
-    case "summary":
-      line = `⏳ ${name} is generating a summary${shortSha(input.headSha)}${forAuthor(input.author)}...`;
-      break;
-    case "release_notes":
-      line = `⏳ ${name} is drafting release notes${forAuthor(input.author)}...`;
-      break;
-    case "compliance":
-      line = `⏳ ${name} is running a compliance scan${forAuthor(input.author)}...`;
-      break;
-    case "answer":
-      line = `⏳ ${name} is looking into your question${forAuthor(input.author)}...`;
-      break;
-    case "review_fix":
-      line = `⏳ ${name} is preparing a fix${forAuthor(input.author)}...`;
-      break;
-  }
-  return withMarker(STATUS_MARKER, line);
-};
+export const renderWorkingStatus = (kind: WorkingStatusKind): string =>
+  withMarker(STATUS_MARKER, WORKING_STATUS[kind]);
 
 /** Pure: replaces the working status with a concise notice (e.g. skip or configuration error). */
 export const renderStatusNotice = (message: string): string => withMarker(STATUS_MARKER, message);
@@ -123,15 +95,39 @@ export const planPrStatus = (
       ? "pr_open"
       : willReview
         ? trigger === "synchronize"
-          ? "pr_sync"
+          ? "rereview"
           : "review"
         : "summary";
   return {
     willReview,
     willSummarize,
     owner,
-    workingBody: Option.some(renderWorkingStatus({ kind, headSha: pull.head.sha })),
+    workingBody: Option.some(renderWorkingStatus(kind)),
   };
+};
+
+/**
+ * Pure: whether a ReviewPullRequest job owns clearing the PR status comment.
+ * Avoids wiping an active status comment when a no-op trigger (like synchronize
+ * with onPush disabled) neither posted a status comment nor runs a review.
+ */
+export const reviewOwnsStatus = (
+  pull: PullRequest,
+  trigger: string,
+  repoConfig: RepoConfig,
+  dbConfig: RepoConfig,
+): boolean => {
+  if (trigger === "command") {
+    return true;
+  }
+  if (!isAutoPullTrigger(trigger)) {
+    return false;
+  }
+  const repoPlan = planPrStatus(pull, trigger, repoConfig);
+  if (repoPlan.owner === "summary") {
+    return false;
+  }
+  return repoPlan.owner === "review" || planPrStatus(pull, trigger, dbConfig).owner === "review";
 };
 
 export type StatusClient = Pick<

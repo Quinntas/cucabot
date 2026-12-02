@@ -17,7 +17,7 @@ and Agent Skill.
 | Area | What it does |
 | --- | --- |
 | **Per-repo opt-in & scoping** | Repositories are opt-in (off by default); configure settings, models, guidelines, memory, and integrations org-wide or per-repository via the sidebar scope picker, with copy-between-repos for memory and guidelines |
-| **Reviews** | Full PR reviews (batched by LLM token budget, with configurable file, line and comment limits for very large PRs) · auto review on open / push (incremental) / draft / after CI · multi-pass (correctness, security, design) · severity + blocker + confidence · committable suggestions · **Ready to Merge / Needs Changes** · checkbox re-review · optional approve / request changes · GitHub check run |
+| **Reviews** | Full PR reviews (batched by LLM token budget, with configurable file, line and comment limits for very large PRs) · auto review on open (optional on push / draft / after CI) · multi-pass (correctness, security, design) · severity + blocker + confidence · committable suggestions · **Ready to Merge / Needs Changes** · checkbox re-review · optional approve / request changes · GitHub check run |
 | **Summaries** | Sticky Optibot-style PR summaries (`basic` default, optional `detailed` walkthrough) |
 | **Noise control & threads** | Sensitivity (`low`/`medium`/`high`) · skip globs · excluded labels/users · resolve a thread or react 👎 to dismiss · suppress repeated issues · outside-diff findings · optional automatic follow-up replies in the same review thread (`reviews.replyToThreads`) |
 | **Code graph** | tree-sitter (TS/TSX/JS/Python/Go/Java/Rust) symbols, imports, calls, heritage, test links · incremental re-index on push · callers, outbound definitions, import dependents, and related tests injected into every review |
@@ -233,7 +233,7 @@ Read from the repository's base branch. Overrides org defaults and per-repo dash
 {
   "reviews": {
     "auto": true,
-    "onPush": true,
+    "onPush": false,
     "onDraft": false,
     "afterWorkflow": false,
     "allowApprove": false,
