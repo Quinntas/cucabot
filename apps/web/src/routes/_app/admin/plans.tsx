@@ -346,7 +346,7 @@ const planColumns = (onEdit: (row: AdminInstallationBillingView) => void) =>
         <>
           <div className="font-medium">{row.accountLogin}</div>
           <div className="font-mono text-xs text-muted-foreground">
-            #{row.installationId} ? {row.accountType}
+            #{row.installationId} · {row.accountType}
           </div>
         </>
       ),
@@ -371,9 +371,9 @@ const planColumns = (onEdit: (row: AdminInstallationBillingView) => void) =>
       header: "Usage (reviews / agents / repos)",
       cell: ({ row: { original: row } }) => (
         <span className="font-mono text-xs tabular-nums">
-          {row.usage.reviewsUsed}/{row.limits.reviewsPerMonth ?? "?"} ? {row.usage.agentRunsUsed}/
-          {row.limits.agentRunsPerMonth ?? "?"} ? {row.usage.enabledRepos}/
-          {row.limits.maxEnabledRepos ?? "?"}
+          {row.usage.reviewsUsed}/{row.limits.reviewsPerMonth ?? "∞"} · {row.usage.agentRunsUsed}/
+          {row.limits.agentRunsPerMonth ?? "∞"} · {row.usage.enabledRepos}/
+          {row.limits.maxEnabledRepos ?? "∞"}
         </span>
       ),
     }),
