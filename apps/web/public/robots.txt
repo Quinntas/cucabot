@@ -1,5 +1,11 @@
 User-agent: *
 Allow: /
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /skill.md
+Allow: /docs.md
+Allow: /docs.json
+Allow: /docs/
 Allow: /privacy
 Allow: /terms
 Allow: /cookies

@@ -1,4 +1,10 @@
-import { BRAND, CLI_ENV_API_KEY, CLI_ENV_API_URL, cliInstallCommand } from "@cucabot/contract";
+import {
+  AGENT_MCP_TOOLS,
+  BRAND,
+  CLI_ENV_API_KEY,
+  CLI_ENV_API_URL,
+  cliBinaryInstallCommands,
+} from "@cucabot/contract";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { CopySnippet } from "#components/copy-snippet";
 import { Page, PageHeader } from "#components/page";
@@ -13,6 +19,7 @@ const sections = [
   { id: "repository-config", title: "Repository configuration" },
   { id: "guidelines", title: "In-repository guidelines" },
   { id: "cli", title: "CLI installation" },
+  { id: "agent-docs", title: "Agent-readable docs" },
   { id: "mcp-server", title: "MCP server" },
   { id: "agent-skill", title: "Agent Skill" },
   { id: "ci", title: "CI and headless use" },
@@ -31,29 +38,8 @@ const mcpConfigExample = JSON.stringify(
   2,
 );
 
-const mcpTools = [
-  {
-    name: "cucabot_review",
-    description:
-      "Run AI code review on local git changes using guidelines, memory, and code graph.",
-  },
-  {
-    name: "cucabot_graph",
-    description: "Inspect code-graph impact, callers, definitions, and related tests.",
-  },
-  {
-    name: "cucabot_ask",
-    description: "Ask questions about the repository or local diff.",
-  },
-  {
-    name: "cucabot_security",
-    description: "Run secret scanning and SOC 2 / security compliance analysis.",
-  },
-  {
-    name: "cucabot_summary",
-    description: "Generate a concise PR-style summary for local changes.",
-  },
-] as const;
+const mcpTools = AGENT_MCP_TOOLS;
+const installCommands = cliBinaryInstallCommands();
 
 const configExample = `{
   "guidelines": {
@@ -148,15 +134,38 @@ function DocsPage() {
           <section id="cli">
             <h2>CLI installation</h2>
             <p>
-              Install with Bun, then authenticate in your browser. Run a review from a local
-              repository. The CLI sends the diff and changed file snapshots to this server for
-              review.
+              Install the standalone native binary (no runtime dependencies) or install globally
+              with Bun, then authenticate once in your browser. The CLI sends only the local diff
+              and changed file snapshots to this server for review.
             </p>
-            <CopySnippet label="Install the CLI" command={cliInstallCommand()} />
+            <CopySnippet
+              label="Install standalone binary (macOS / Linux)"
+              command={installCommands.unix}
+            />
+            <CopySnippet
+              label="Install standalone binary (Windows PowerShell)"
+              command={installCommands.windows}
+            />
+            <CopySnippet label="Or install globally with Bun" command={installCommands.bun} />
             <CopySnippet label="Sign in" command={`${BRAND.cliCommand} login --server ${origin}`} />
             <CopySnippet
               label="Review a branch"
               command={`${BRAND.cliCommand} review --branch origin/main`}
+            />
+          </section>
+          <section id="agent-docs">
+            <h2>Agent-readable docs</h2>
+            <p>
+              AI coding agents can pull structured Markdown or JSON documentation directly from the
+              CLI (offline, no login required) or over HTTP from this server without authentication.
+            </p>
+            <CopySnippet
+              label="Pull docs from the CLI"
+              command={`${BRAND.cliCommand} docs\n${BRAND.cliCommand} docs --list --json\n${BRAND.cliCommand} docs cli\n${BRAND.cliCommand} docs --full`}
+            />
+            <CopySnippet
+              label="Pull docs over HTTP (no auth required)"
+              command={`curl -fsSL ${origin}/llms.txt\ncurl -fsSL ${origin}/llms-full.txt\ncurl -fsSL ${origin}/skill.md\ncurl -fsSL ${origin}/docs.json`}
             />
           </section>
           <section id="mcp-server">

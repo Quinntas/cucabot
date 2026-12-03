@@ -3,12 +3,14 @@ import { ApiRoutes } from "./api.ts";
 import { AuthRoutes } from "./auth.ts";
 import { BillingRoutes } from "./billing.ts";
 import { CliRoutes } from "./cli.ts";
+import { DocsRoutes } from "./docs.ts";
 import { WebhookRoutes } from "./webhooks.ts";
 
 export * from "./api.ts";
 export * from "./auth.ts";
 export * from "./billing.ts";
 export * from "./cli.ts";
+export * from "./docs.ts";
 export * from "./respond.ts";
 export * from "./runningJobs.ts";
 export * from "./webhooks.ts";
@@ -20,4 +22,5 @@ export const HttpRoutes = Layer.mergeAll(
   ApiRoutes,
   BillingRoutes,
   CliRoutes,
+  DocsRoutes,
 );

@@ -7,9 +7,13 @@ Antigravity, and T3 Code.
 
 ## Prerequisites
 
-1. **Install the CLI with Bun:**
+1. **Install the CLI (standalone binary or Bun):**
 
    ```bash
+   # Standalone native binary (macOS / Linux)
+   curl -fsSL https://raw.githubusercontent.com/Quinntas/cucabot/main/scripts/install.sh | sh
+
+   # Or install globally with Bun
    bun install -g github:Quinntas/cucabot
    ```
 
@@ -86,6 +90,7 @@ not send credentials to the wrong host:
 | `cucabot_ask` | Ask a question about the repository or local changes using the code graph and team memory | `question` (string, required), `branch` (string), `staged` (boolean), `repo` (`owner/name`) |
 | `cucabot_security` | Run secret scanning and SOC 2 / security compliance analysis on local changes | `staged` (boolean), `branch` (string), `repo` (`owner/name`) |
 | `cucabot_summary` | Generate a concise PR-style change summary for local changes | `staged` (boolean), `branch` (string), `repo` (`owner/name`) |
+| `cucabot_docs` | Read agent-friendly cucabot documentation offline (no auth required) | `topic` (`"overview"` \| `"all"` \| topic id), `format` (`"markdown"` \| `"json"`) |
 
 ## How it works
 

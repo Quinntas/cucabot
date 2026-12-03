@@ -52,17 +52,29 @@ The CLI is a thin client: it sends only your local diff and changed file snapsho
 self-hosted server, where models, repo guidelines, memory, and the code graph run.
 
 ```bash
-# Install globally with Bun
+# Install standalone native binary (recommended — no Bun or Node required)
+curl -fsSL https://raw.githubusercontent.com/Quinntas/cucabot/main/scripts/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+# Windows PowerShell:
+# irm https://raw.githubusercontent.com/Quinntas/cucabot/main/scripts/install.ps1 | iex
+
+# Or install globally with Bun (uses pre-bundled standalone CLI)
 bun install -g github:Quinntas/cucabot
 
-# Or from a local checkout
+# Or compile & install the standalone binary from a local checkout
 bun skills/cucabot/scripts/install.ts
 
 # Authenticate once in your browser (stores a 90-day personal token)
-cucabot login --server http://localhost:3091
+cucabot login --server https://cucabot.com
 
 # Check auth & detected repository
 cucabot status
+
+# Pull agent-friendly documentation offline (Markdown or JSON)
+cucabot docs
+cucabot docs --list --json
+cucabot docs mcp
+cucabot docs --full
 
 # Local repository workflows (add --json for machine-readable output)
 cucabot review --agent
@@ -90,7 +102,14 @@ claude plugin install cucabot@cucabot
 ```
 
 Other coding agents (Cursor, Antigravity, Codex, T3 Code) can load
-[`skills/cucabot/SKILL.md`](skills/cucabot/SKILL.md) directly.
+[`skills/cucabot/SKILL.md`](skills/cucabot/SKILL.md) directly, run `cucabot docs` offline, or fetch
+agent-readable docs without authentication from:
+
+- `https://cucabot.com/llms.txt` (concise index)
+- `https://cucabot.com/llms-full.txt` (complete single-file Markdown)
+- `https://cucabot.com/skill.md` (Agent Skill with frontmatter)
+- `https://cucabot.com/docs.json` (structured JSON reference)
+- `https://cucabot.com/docs/<topic>.md` (`quickstart`, `cli`, `workflow`, `mcp`, `config`, `guidelines`, `pr`, `ci`, `skill`)
 
 ## Models: BYOK or Your Own Account
 

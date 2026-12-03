@@ -3,12 +3,14 @@
  * `dist/client` and delegates everything else (SSR, `/api/*` and `/webhooks/*` proxy)
  * to the TanStack Start fetch handler. Run `bun run build` first.
  */
+import { matchAgentDocsResponse } from "@cucabot/contract";
 import { Predicate } from "effect";
 import { join, resolve, sep } from "node:path";
 
 const clientDir = resolve(import.meta.dir, "dist", "client");
 const serverEntry = join(import.meta.dir, "dist", "server", "server.js");
 const port = Number(process.env["PORT"] ?? 3001);
+const configuredPublicUrl = process.env["PUBLIC_URL"]?.trim() || undefined;
 
 type FetchHandler = (request: Request) => Response | Promise<Response>;
 
@@ -76,6 +78,13 @@ Bun.serve({
     const { pathname } = new URL(request.url);
     if (pathname === "/healthz") {
       return Response.json({ status: "ok" });
+    }
+    const agentDocs = matchAgentDocsResponse(
+      request,
+      configuredPublicUrl === undefined ? undefined : { serverUrl: configuredPublicUrl },
+    );
+    if (agentDocs !== undefined) {
+      return agentDocs;
     }
     const path = staticFile(pathname);
     if (path !== undefined && pathname !== "/") {
