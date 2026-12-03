@@ -9,7 +9,7 @@ import { toast } from "sonner";
 import { Wordmark } from "#components/brand";
 import { GitHubIcon } from "#components/provider-icons";
 
-export const Route = createFileRoute("/_app/")({
+export const Route = createFileRoute("/_app/app")({
   loader: async ({ context }) => {
     const installations = await context.queryClient.ensureQueryData(
       context.queries.installations(),

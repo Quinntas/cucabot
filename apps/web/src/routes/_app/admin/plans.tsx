@@ -436,7 +436,7 @@ function AdminPlansPage() {
           description="Your email is not listed in SUPER_ADMIN_EMAILS."
           action={
             <Button variant="outline" asChild>
-              <Link to="/">
+              <Link to="/app">
                 <ArrowLeft />
                 Back to dashboard
               </Link>
@@ -458,7 +458,7 @@ function AdminPlansPage() {
         description="Assign Business tiers, custom limits, or feature overrides to any installation."
         actions={
           <Button variant="outline" size="sm" asChild>
-            <Link to="/">
+            <Link to="/app">
               <ArrowLeft />
               Back to dashboard
             </Link>
