@@ -1,4 +1,4 @@
-import { formatDuration, formatTimestamp } from "@cucabot/client";
+import { formatDuration, formatNumber, formatTimestamp, queryKeys } from "@cucabot/client";
 import { BRAND, type ReviewFindingDetail, type ReviewOmittedFile } from "@cucabot/contract";
 import { Alert, AlertDescription, AlertTitle } from "@cucabot/ui/components/alert";
 import { Badge } from "@cucabot/ui/components/badge";
@@ -10,6 +10,15 @@ import {
   CardHeader,
   CardTitle,
 } from "@cucabot/ui/components/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@cucabot/ui/components/dialog";
+import { FieldGroup } from "@cucabot/ui/components/field";
 import { Input } from "@cucabot/ui/components/input";
 import { Progress } from "@cucabot/ui/components/progress";
 import {
@@ -21,14 +30,19 @@ import {
 } from "@cucabot/ui/components/select";
 import { Separator } from "@cucabot/ui/components/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@cucabot/ui/components/tabs";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { Schema } from "effect";
 import {
   AlertTriangle,
   ArrowLeft,
+  Ban,
   BookText,
+  Brain,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   ExternalLink,
   FileCode2,
   FolderGit2,
@@ -36,12 +50,15 @@ import {
   GitBranch,
   GitPullRequest,
   KeyRound,
+  RotateCcw,
   Search,
   ShieldAlert,
   Terminal,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 import { SeverityLabel } from "#components/badges";
+import { useAppForm } from "#components/form";
 import { KpiCard } from "#components/kpi-card";
 import { Page, PageHeader } from "#components/page";
 import { EmptyState, PageSkeleton, RouteError } from "#components/states";
@@ -72,13 +89,115 @@ const OMIT_LABEL: Readonly<Record<ReviewOmittedFile["reason"], string>> = {
   "max-total-lines": "line budget",
 };
 
+const TeachMemorySchema = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    pattern: Schema.NonEmptyString,
+    rationale: Schema.String,
+    pathGlob: Schema.String,
+  }),
+);
+
+function TeachMemoryDialog({
+  finding,
+  repoId,
+  onClose,
+}: {
+  readonly finding: ReviewFindingDetail;
+  readonly repoId: number | null;
+  readonly onClose: () => void;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const queryClient = useQueryClient();
+  const dir = finding.path.includes("/")
+    ? `${finding.path.slice(0, finding.path.lastIndexOf("/"))}/**`
+    : "";
+
+  const form = useAppForm({
+    defaultValues: {
+      pattern: `Do not flag: ${finding.title}`,
+      rationale: `Taught from review finding on ${finding.path}`,
+      pathGlob: dir,
+    },
+    validators: { onChange: TeachMemorySchema },
+    onSubmit: async ({ value }) => {
+      await api.createMemory(installationId, {
+        repoId,
+        category: "convention",
+        pattern: value.pattern,
+        rationale: value.rationale,
+        pathGlob: value.pathGlob.trim() === "" ? null : value.pathGlob.trim(),
+        pinned: true,
+        source: `review finding (${finding.path})`,
+      });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.memoriesAll(installationId) });
+      toast.success("Saved to team memory");
+      onClose();
+    },
+  });
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Teach cucabot from this finding</DialogTitle>
+          <DialogDescription>
+            Turn this finding into a pinned, protected memory so future reviews follow your
+            team&apos;s preference.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <FieldGroup>
+            <form.AppField name="pattern">
+              {(field) => <field.TextareaField label="Rule / instruction" rows={3} />}
+            </form.AppField>
+            <form.AppField name="rationale">
+              {(field) => <field.TextareaField label="Why it matters" rows={2} />}
+            </form.AppField>
+            <form.AppField name="pathGlob">
+              {(field) => (
+                <field.TextField
+                  label="Path scope (optional glob)"
+                  placeholder="packages/http/**"
+                />
+              )}
+            </form.AppField>
+          </FieldGroup>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <form.AppForm>
+              <form.SubmitButton label="Save memory" />
+            </form.AppForm>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function FindingCard({
   finding,
   prUrl,
+  canUpdateStatus,
+  isAdmin,
+  onUpdateStatus,
+  onTeachMemory,
 }: {
   readonly finding: ReviewFindingDetail;
   readonly prUrl: string | null;
+  readonly canUpdateStatus: boolean;
+  readonly isAdmin: boolean;
+  readonly onUpdateStatus: (fingerprint: string, status: "open" | "fixed" | "dismissed") => void;
+  readonly onTeachMemory: (finding: ReviewFindingDetail) => void;
 }) {
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const location =
     finding.line === null
       ? finding.path
@@ -89,6 +208,20 @@ function FindingCard({
     prUrl !== null && finding.commentId !== null
       ? `${prUrl}#discussion_r${finding.commentId}`
       : null;
+
+  const copyPrompt = async () => {
+    if (!finding.agentPrompt) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(finding.agentPrompt);
+      setCopiedPrompt(true);
+      toast.success("Copied AI agent prompt");
+      setTimeout(() => setCopiedPrompt(false), 1800);
+    } catch {
+      toast.error("Could not copy to clipboard");
+    }
+  };
 
   return (
     <Card className="gap-0 py-0">
@@ -134,6 +267,22 @@ function FindingCard({
         <p className="text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
           {finding.explanation}
         </p>
+        {finding.impact !== undefined && finding.impact.trim() !== "" ? (
+          <p className="rounded-md bg-muted/50 px-3 py-2 text-xs leading-relaxed">
+            <span className="font-medium text-foreground">Why it matters: </span>
+            <span className="text-muted-foreground">{finding.impact}</span>
+          </p>
+        ) : null}
+        {finding.diffSnippet !== undefined &&
+        finding.diffSnippet !== null &&
+        finding.diffSnippet.trim() !== "" ? (
+          <div className="flex flex-col gap-1.5">
+            <span className="eyebrow">Code excerpt</span>
+            <pre className="overflow-x-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
+              <code>{finding.diffSnippet}</code>
+            </pre>
+          </div>
+        ) : null}
         {finding.suggestion !== null && finding.suggestion.trim() !== "" ? (
           <div className="flex flex-col gap-1.5">
             <span className="eyebrow">Suggested fix</span>
@@ -142,6 +291,50 @@ function FindingCard({
             </pre>
           </div>
         ) : null}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {finding.agentPrompt ? (
+            <Button size="xs" variant="outline" onClick={() => void copyPrompt()}>
+              {copiedPrompt ? <Check className="size-3" /> : <Copy className="size-3" />}
+              {copiedPrompt ? "Copied prompt" : "Copy AI prompt"}
+            </Button>
+          ) : null}
+          {canUpdateStatus && finding.status === "open" ? (
+            <>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => onUpdateStatus(finding.fingerprint, "fixed")}
+              >
+                <CheckCircle2 className="size-3" />
+                Mark fixed
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => onUpdateStatus(finding.fingerprint, "dismissed")}
+              >
+                <Ban className="size-3" />
+                Dismiss
+              </Button>
+            </>
+          ) : null}
+          {canUpdateStatus && finding.status !== "open" ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => onUpdateStatus(finding.fingerprint, "open")}
+            >
+              <RotateCcw className="size-3" />
+              Reopen
+            </Button>
+          ) : null}
+          {isAdmin ? (
+            <Button size="xs" variant="ghost" onClick={() => onTeachMemory(finding)}>
+              <Brain className="size-3" />
+              Teach memory
+            </Button>
+          ) : null}
+        </div>
       </CardContent>
     </Card>
   );
@@ -149,12 +342,31 @@ function FindingCard({
 
 function ReviewDetailPage() {
   const { installationId, reviewId } = Route.useParams();
-  const { queries } = Route.useRouteContext();
+  const { queries, api, isAdmin } = Route.useRouteContext();
+  const queryClient = useQueryClient();
   const { data: review } = useSuspenseQuery(queries.reviewDetail(installationId, reviewId));
 
   const [severityFilter, setSeverityFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
+  const [teachingFinding, setTeachingFinding] = useState<ReviewFindingDetail | null>(null);
+
+  const updateStatus = useMutation({
+    mutationFn: ({
+      fingerprint,
+      status,
+    }: {
+      readonly fingerprint: string;
+      readonly status: "open" | "fixed" | "dismissed";
+    }) => api.updateReviewFindingStatus(installationId, reviewId, fingerprint, status),
+    onSuccess: async (_data, variables) => {
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.reviewDetail(installationId, reviewId),
+      });
+      toast.success(`Finding marked ${variables.status}`);
+    },
+    onError: (error) => toast.error(error.message),
+  });
 
   const filteredFindings = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -269,7 +481,14 @@ function ReviewDetailPage() {
         <KpiCard
           label="Duration"
           value={formatDuration(review.durationMillis / 1000)}
-          hint={review.model ?? "Model not recorded"}
+          hint={[
+            review.model ?? "Model not recorded",
+            review.usage !== undefined && review.usage.inputTokens + review.usage.outputTokens > 0
+              ? `${formatNumber(review.usage.inputTokens + review.usage.outputTokens)} tok · $${review.usage.estimatedCostUsd.toFixed(3)}`
+              : "",
+          ]
+            .filter((part) => part !== "")
+            .join(" · ")}
           icon={Clock}
         />
         <KpiCard
@@ -423,7 +642,17 @@ function ReviewDetailPage() {
           ) : (
             <div className="flex flex-col gap-3">
               {filteredFindings.map((finding) => (
-                <FindingCard key={finding.fingerprint} finding={finding} prUrl={review.prUrl} />
+                <FindingCard
+                  key={finding.fingerprint}
+                  finding={finding}
+                  prUrl={review.prUrl}
+                  canUpdateStatus={review.source === "pr" && review.prNumber !== null}
+                  isAdmin={isAdmin}
+                  onUpdateStatus={(fingerprint, status) =>
+                    updateStatus.mutate({ fingerprint, status })
+                  }
+                  onTeachMemory={setTeachingFinding}
+                />
               ))}
             </div>
           )}
@@ -530,6 +759,52 @@ function ReviewDetailPage() {
               </CardContent>
             </Card>
 
+            {review.memoriesApplied !== undefined && review.memoriesApplied.length > 0 ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Brain className="size-4" />
+                    Team memories injected ({review.memoriesApplied.length})
+                  </CardTitle>
+                  <CardDescription>
+                    Learned lessons and org norms active in this review&apos;s prompt.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <ul className="flex flex-col gap-1.5 text-sm">
+                    {review.memoriesApplied.map((line) => (
+                      <li key={line} className="rounded-md bg-muted/50 px-2.5 py-1.5">
+                        {line}
+                      </li>
+                    ))}
+                  </ul>
+                </CardContent>
+              </Card>
+            ) : null}
+
+            {review.contextSummary !== undefined ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Code graph &amp; token telemetry</CardTitle>
+                </CardHeader>
+                <CardContent className="flex flex-wrap gap-2 font-mono text-xs">
+                  <Badge variant="outline">
+                    {review.contextSummary.changedSymbols} changed symbols
+                  </Badge>
+                  <Badge variant="outline">
+                    {review.contextSummary.relatedItems} context slices
+                  </Badge>
+                  <Badge variant="outline">{review.contextSummary.dependents} dependents</Badge>
+                  <Badge variant="outline">{review.contextSummary.tests} related tests</Badge>
+                  {review.usage !== undefined && review.usage.cachedInputTokens > 0 ? (
+                    <Badge variant="secondary">
+                      {formatNumber(review.usage.cachedInputTokens)} cached input tok
+                    </Badge>
+                  ) : null}
+                </CardContent>
+              </Card>
+            ) : null}
+
             {review.resolvedTitles.length > 0 ? (
               <Card>
                 <CardHeader>
@@ -552,6 +827,14 @@ function ReviewDetailPage() {
           </div>
         </TabsContent>
       </Tabs>
+
+      {teachingFinding === null ? null : (
+        <TeachMemoryDialog
+          finding={teachingFinding}
+          repoId={review.repoId}
+          onClose={() => setTeachingFinding(null)}
+        />
+      )}
     </Page>
   );
 }

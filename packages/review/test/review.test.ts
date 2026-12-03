@@ -16,11 +16,15 @@ import { Cause, Effect, Layer, Option } from "effect";
 import {
   applyReviewLimits,
   batchFiles,
+  buildAgentPrompt,
+  buildCheckRunOutput,
   decideVerdict,
   dedupe,
   draftComments,
   exclusionReason,
+  type FindingRow,
   findingFingerprint,
+  legacyFindingFingerprint,
   nearestLine,
   postProcess,
   Reviewer,
@@ -58,6 +62,7 @@ const finding = (overrides: Partial<ReviewFinding>): ReviewFinding => ({
   confidence: 0.9,
   title: "Possible null dereference of user",
   explanation: "user may be undefined",
+  impact: "Throws a TypeError at runtime when user is missing.",
   suggestion: "const b = user?.name;",
   ...overrides,
 });
@@ -135,6 +140,46 @@ describe("postProcess", () => {
     expect(prepared?.placement).toBe("suppressed");
   });
 
+  test("semantic repeat suppression reuses the matched prior fingerprint", () => {
+    const priorFingerprint = "1111222233334444";
+    const [prepared] = postProcess({
+      findings: [
+        finding({
+          line: 12,
+          title: "Unchecked null access on user name",
+        }),
+      ],
+      files: [file],
+      settings: settings({ suppressRepeated: true }),
+      dismissed: new Set(),
+      previouslyRaised: new Set([priorFingerprint]),
+      priorFindings: [
+        {
+          fingerprint: priorFingerprint,
+          path: "src/user.ts",
+          line: 11,
+          category: "bug",
+          title: "Null dereference on user name",
+        },
+      ],
+    });
+    expect(prepared?.placement).toBe("suppressed");
+    expect(prepared?.fingerprint).toBe(priorFingerprint);
+  });
+
+  test("dismissal checks still honor persisted legacy fingerprints", () => {
+    const issue = finding({ title: "Possible null dereference of user" });
+    expect(legacyFindingFingerprint(issue)).not.toBe(findingFingerprint(issue));
+    const prepared = postProcess({
+      findings: [issue],
+      files: [file],
+      settings: settings(),
+      dismissed: new Set([legacyFindingFingerprint(issue)]),
+      previouslyRaised: new Set(),
+    });
+    expect(prepared).toEqual([]);
+  });
+
   test("maxComments keeps the highest-priority inline findings and overflows the rest", () => {
     const prepared = postProcess({
       findings: [
@@ -175,8 +220,37 @@ describe("postProcess", () => {
       maxFiles: 150,
       maxFileLines: 2_000,
       maxTotalLines: 15_000,
-      maxComments: 30,
+      maxComments: 10,
+      suppressRepeated: true,
     });
+  });
+
+  test("strips suggestion when anchorLine shifts off finding.line or multi-line span is invalid", () => {
+    const shifted = postProcess({
+      findings: [
+        finding({ line: 16, suggestion: "const safe = true;", title: "Shifted line issue" }),
+        finding({
+          line: 11,
+          endLine: 50,
+          suggestion: "const broken = true;",
+          title: "Out of hunk span",
+        }),
+      ],
+      files: [file],
+      settings: settings(),
+      dismissed: new Set(),
+      previouslyRaised: new Set(),
+    });
+    expect(shifted.find((item) => item.title === "Shifted line issue")?.anchorLine).toBe(14);
+    expect(shifted.find((item) => item.title === "Shifted line issue")?.suggestion).toBeNull();
+    expect(shifted.find((item) => item.title === "Out of hunk span")?.endLine).toBeNull();
+    expect(shifted.find((item) => item.title === "Out of hunk span")?.suggestion).toBeNull();
+  });
+
+  test("normalized fingerprinting matches minor wording variations", () => {
+    const first = finding({ title: "Possible null dereference of user" });
+    const reworded = finding({ title: "Potential null dereference user" });
+    expect(findingFingerprint(first)).toBe(findingFingerprint(reworded));
   });
 
   test("dedupe keeps the strongest duplicate", () => {
@@ -215,14 +289,21 @@ describe("verdict and rendering", () => {
     ).toBe("REQUEST_CHANGES");
   });
 
-  test("comments include suggestions and markers", () => {
-    const [comment] = draftComments(prepared, { codeSuggestions: true });
+  test("comments include priority header, impact, suggestions, AI prompt, and markers", () => {
+    const [comment] = draftComments(prepared, { codeSuggestions: true, reviewFixer: true });
     expect(comment?.line).toBe(11);
+    expect(comment?.body).toContain("🔴 **Blocker**");
+    expect(comment?.body).toContain("**Why it matters:**");
     expect(comment?.body).toContain("```suggestion");
+    expect(comment?.body).toContain("Prompt for AI agent");
+    expect(comment?.body).toContain('Reply `"fix this"`');
     expect(comment?.body).toContain("<!-- cucabot:finding:");
+    const first = prepared[0];
+    expect(first).toBeDefined();
+    expect(buildAgentPrompt(first!)).toContain("src/user.ts");
   });
 
-  test("review body shows the verdict and counts", () => {
+  test("review body shows verdict, findings-at-a-glance table with permalinks, and check run annotations", () => {
     const body = renderReviewBody({
       verdict: "needs_changes",
       findings: prepared,
@@ -232,15 +313,30 @@ describe("verdict and rendering", () => {
       guidelineFooter: ["REVIEW.md — Auto-detected"],
       extraSections: [],
       model: "m",
+      headSha: "abcdef1234567",
+      repoUrl: "https://github.com/acme/app",
       detailsUrl: "https://cucabot.example.com/1/reviews/rev-123",
     });
     expect(body).toContain("Needs Changes");
+    expect(body).toContain("Must fix before merge (1)");
+    expect(body).toContain("https://github.com/acme/app/blob/abcdef1234567/src/user.ts#L11");
     expect(body).toContain("changes since the last review");
     expect(body).toContain("Guidelines applied");
     expect(body).toContain("[View review details](https://cucabot.example.com/1/reviews/rev-123)");
+
+    const checkOut = buildCheckRunOutput({
+      verdict: "needs_changes",
+      findings: prepared,
+      secrets: [],
+      reviewedFiles: 1,
+      detailsUrl: "https://cucabot.example.com/1/reviews/rev-123",
+    });
+    expect(checkOut.title).toContain("1 blocker");
+    expect(checkOut.annotations).toHaveLength(1);
+    expect(checkOut.annotations[0]?.level).toBe("failure");
   });
 
-  test("summary footer references @ mention for help", () => {
+  test("summary renders risk/effort badge, test coverage delta, diagram, and @ mention help", () => {
     const body = renderSummary(
       {
         overview: "Adds user validation.",
@@ -248,13 +344,23 @@ describe("verdict and rendering", () => {
         envVars: [],
         changes: [],
         risks: [],
+        riskLevel: "medium",
         architecturalImpact: "None",
         testing: "",
+        diagram: "flowchart LR\n  A --> B",
       },
-      "basic",
+      "detailed",
       [file],
-      { headSha: "abcdef1234567", appSlug: "cucabot" },
+      {
+        headSha: "abcdef1234567",
+        repoUrl: "https://github.com/acme/app",
+        appSlug: "cucabot",
+        relatedTests: ["src/user.test.ts"],
+      },
     );
+    expect(body).toContain("🟡 Medium risk");
+    expect(body).toContain("Related tests not updated");
+    expect(body).toContain("```mermaid");
     expect(body).toContain("`@cucabot help`");
     expect(body).not.toContain("`#cucabot help`");
   });
@@ -326,9 +432,31 @@ describe("planning", () => {
     expect(limited.omitted).toHaveLength(0);
   });
 
-  test("batches by token budget", () => {
+  test("batches by token budget and clusters implementation with matching test", () => {
     expect(batchFiles([file, file, file], 10)).toHaveLength(3);
     expect(batchFiles([file, file, file], 100_000)).toHaveLength(1);
+    const clustered = batchFiles(
+      [
+        sized("packages/a/src/foo.ts", 2),
+        sized("packages/z/src/bar.ts", 2),
+        sized("packages/a/test/foo.test.ts", 2),
+      ],
+      100_000,
+    );
+    expect(clustered[0]?.map((item) => item.path)).toEqual([
+      "packages/a/src/foo.ts",
+      "packages/a/test/foo.test.ts",
+      "packages/z/src/bar.ts",
+    ]);
+  });
+
+  test("prioritizes high-risk source files ahead of docs when maxFiles caps", () => {
+    const limited = applyReviewLimits(
+      [sized("docs/guide.md", 10), sized("src/auth/token.ts", 10), sized("src/foo.test.ts", 10)],
+      settings({ maxFiles: 1 }),
+    );
+    expect(limited.files.map((item) => item.path)).toEqual(["src/auth/token.ts"]);
+    expect(limited.omitted.map((item) => item.path)).toEqual(["src/foo.test.ts", "docs/guide.md"]);
   });
 
   test("exclusion rules", () => {
@@ -404,12 +532,40 @@ const makeHarness = (
   pullSequence: ReadonlyArray<PullRequest>,
   {
     hasFiles = true,
+    pullFiles,
+    failFileContent = false,
+    initialReviewedSha = null,
+    comparisonFiles,
     rejectInlineReview = false,
+    rejectMultiLineReview = false,
     concurrentReviewedSha,
+    previousFindings = [],
+    llmResponder,
   }: {
     readonly hasFiles?: boolean;
+    readonly pullFiles?: ReadonlyArray<{
+      readonly filename: string;
+      readonly status: "added" | "modified" | "removed" | "renamed";
+      readonly additions: number;
+      readonly deletions: number;
+      readonly changes: number;
+      readonly patch?: string;
+    }>;
+    readonly failFileContent?: boolean;
+    readonly initialReviewedSha?: string | null;
+    readonly comparisonFiles?: ReadonlyArray<{
+      readonly filename: string;
+      readonly status: "added" | "modified" | "removed" | "renamed";
+      readonly additions: number;
+      readonly deletions: number;
+      readonly changes: number;
+      readonly patch?: string;
+    }>;
     readonly rejectInlineReview?: boolean;
+    readonly rejectMultiLineReview?: boolean;
     readonly concurrentReviewedSha?: string;
+    readonly previousFindings?: ReadonlyArray<FindingRow>;
+    readonly llmResponder?: (name: string, prompt: string) => unknown;
   } = {},
 ) => {
   let pullCalls = 0;
@@ -421,6 +577,9 @@ const makeHarness = (
   let recordRunCalls = 0;
   const createdChecks: Array<CheckRunInput> = [];
   const updatedChecks: Array<{ readonly id: number; readonly input: CheckRunInput }> = [];
+  const reviewPayloads: Array<Parameters<GitHubClient["createReview"]>[2]> = [];
+  const resolvedCommentIds: Array<number> = [];
+  const statusUpdates: Array<{ readonly ids: ReadonlyArray<string>; readonly status: string }> = [];
 
   const client: GitHubClient = {
     ...makeGitHubClient({
@@ -442,6 +601,9 @@ const makeHarness = (
     listPullFiles: () =>
       Effect.sync(() => {
         listPullFilesCalls += 1;
+        if (pullFiles !== undefined) {
+          return pullFiles;
+        }
         if (!hasFiles) {
           return [];
         }
@@ -457,7 +619,28 @@ const makeHarness = (
           },
         ];
       }),
-    getFileContent: () => Effect.succeed(Option.none()),
+    getFileContent: () =>
+      failFileContent
+        ? Effect.fail(
+            new GitHubError({
+              method: "GET",
+              path: "/repos/acme/app/contents/src/user.ts",
+              status: 503,
+              message: "Service unavailable",
+            }),
+          )
+        : Effect.succeed(
+            Option.some(
+              Array.from({ length: 20 }, (_, i) => `const line${i + 1} = ${i + 1};`).join("\n"),
+            ),
+          ),
+    compare: () =>
+      Effect.succeed({
+        status: "ahead",
+        ahead_by: 1,
+        behind_by: 0,
+        files: comparisonFiles ?? [],
+      }),
     createCheckRun: (_coords, input: CheckRunInput) =>
       Effect.sync(() => {
         createdChecks.push(input);
@@ -470,6 +653,7 @@ const makeHarness = (
     createReview: (_coords, _number, input) =>
       Effect.gen(function* () {
         createReviewCalls += 1;
+        reviewPayloads.push(input);
         if (rejectInlineReview && input.comments.length > 0) {
           return yield* new GitHubError({
             method: "POST",
@@ -478,14 +662,32 @@ const makeHarness = (
             message: "Inline location unavailable",
           });
         }
+        if (rejectMultiLineReview && input.comments.some((c) => c.startLine !== undefined)) {
+          return yield* new GitHubError({
+            method: "POST",
+            path: "/repos/acme/app/pulls/42/reviews",
+            status: 422,
+            message: "Multi-line range rejected",
+          });
+        }
         return 999;
+      }),
+    replyToReviewComment: () =>
+      Effect.succeed({ id: 1, html_url: "https://github.com/acme/app/pull/42#discussion_r1" }),
+    resolveReviewThreadByCommentId: (_coords, _number, commentId) =>
+      Effect.sync(() => {
+        resolvedCommentIds.push(commentId);
+        return true;
       }),
     listReviewCommentsForReview: () => Effect.succeed([]),
     listReactions: () => Effect.succeed([]),
   };
 
-  const llm = scriptedLlm(() => {
+  const llm = scriptedLlm((name, prompt) => {
     llmCalls += 1;
+    if (llmResponder !== undefined) {
+      return llmResponder(name, prompt);
+    }
     return { findings: [finding({})] };
   });
 
@@ -513,7 +715,8 @@ const makeHarness = (
     updatedAt: now,
   });
   const storeLayer = Layer.mock(ReviewStore, {
-    upsertPull: (_installationId, repoId, pull) => Effect.succeed(makeRow(repoId, pull, null)),
+    upsertPull: (_installationId, repoId, pull) =>
+      Effect.succeed(makeRow(repoId, pull, initialReviewedSha)),
     getPull: () => {
       const tracked = pullSequence[0];
       return Effect.succeed(
@@ -531,9 +734,12 @@ const makeHarness = (
       Effect.sync(() => {
         saveFindingsCalls += 1;
       }),
-    findingsFor: () => Effect.succeed([]),
+    findingsFor: () => Effect.succeed(previousFindings),
     setStatusByComments: () => Effect.void,
-    setStatus: () => Effect.void,
+    setStatus: (ids, status) =>
+      Effect.sync(() => {
+        statusUpdates.push({ ids, status });
+      }),
     dismissedFingerprints: () => Effect.succeed(new Set()),
     recordRun: () =>
       Effect.sync(() => {
@@ -589,6 +795,9 @@ const makeHarness = (
     }),
     createdChecks,
     updatedChecks,
+    reviewPayloads,
+    resolvedCommentIds,
+    statusUpdates,
   };
 };
 
@@ -608,7 +817,7 @@ describe("Reviewer superseded commits", () => {
     expect(harness.counts()).toEqual({
       pullCalls: 2,
       listPullFilesCalls: 1,
-      llmCalls: 3,
+      llmCalls: 2,
       createReviewCalls: 0,
       saveFindingsCalls: 0,
       markReviewedCalls: 0,
@@ -677,5 +886,201 @@ describe("Reviewer superseded commits", () => {
     const moved = makeHarness([old, old, makePull(newSha)], { concurrentReviewedSha: newSha });
     expect((await moved.run())._tag).toBe("Reviewed");
     expect(moved.counts().markReviewedCalls).toBe(1);
+  });
+
+  test("only auto-resolves prior open findings explicitly confirmed fixed by verification", async () => {
+    const timestamp = new Date("2026-12-01T00:00:00Z");
+    const priorUnfixed: FindingRow = {
+      id: "f-101",
+      repoId: 10,
+      prNumber: 42,
+      fingerprint: "aaaa1111aaaa1111",
+      path: "src/user.ts",
+      line: 11,
+      severity: "high",
+      category: "bug",
+      blocker: true,
+      confidence: 0.9,
+      title: "Still broken issue",
+      body: "Still exists in file",
+      status: "open",
+      commentId: 501,
+      reviewSha: oldSha,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const priorFixed: FindingRow = {
+      id: "f-102",
+      repoId: 10,
+      prNumber: 42,
+      fingerprint: "bbbb2222bbbb2222",
+      path: "src/user.ts",
+      line: 12,
+      severity: "medium",
+      category: "bug",
+      blocker: false,
+      confidence: 0.9,
+      title: "Fixed issue",
+      body: "Resolved in new head",
+      status: "open",
+      commentId: 502,
+      reviewSha: oldSha,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const pull = makePull(newSha);
+    const harness = makeHarness([pull, pull], {
+      previousFindings: [priorUnfixed, priorFixed],
+      llmResponder: (name) => {
+        if (name === "review_verify_fixed") {
+          return {
+            results: [
+              { fingerprint: priorUnfixed.fingerprint, fixed: false },
+              { fingerprint: priorFixed.fingerprint, fixed: true },
+            ],
+          };
+        }
+        return { findings: [] };
+      },
+    });
+    expect((await harness.run())._tag).toBe("Reviewed");
+    expect(harness.statusUpdates).toEqual([{ ids: ["f-102"], status: "fixed" }]);
+    expect(harness.resolvedCommentIds).toEqual([502]);
+  });
+
+  test("single-line 422 retry drops multi-line suggestions while keeping single-line suggestions", async () => {
+    const pull = makePull(oldSha);
+    const multiLine = finding({
+      line: 11,
+      endLine: 13,
+      title: "Multi-line bug",
+      suggestion: "const safe1 = 1;\nconst safe2 = 2;\nconst safe3 = 3;",
+    });
+    const singleLine = finding({
+      line: 14,
+      endLine: null,
+      category: "performance",
+      title: "Single-line perf issue",
+      suggestion: "const fixedSingle = 4;",
+    });
+    const harness = makeHarness([pull, pull, pull], {
+      rejectMultiLineReview: true,
+      llmResponder: () => ({ findings: [multiLine, singleLine] }),
+    });
+    expect((await harness.run())._tag).toBe("Reviewed");
+    expect(harness.reviewPayloads).toHaveLength(2);
+    const retryComments = harness.reviewPayloads[1]?.comments ?? [];
+    expect(retryComments).toHaveLength(2);
+    expect(retryComments.every((comment) => comment.startLine === undefined)).toBe(true);
+    const downgraded = retryComments.find((comment) => comment.body.includes("Multi-line bug"));
+    const kept = retryComments.find((comment) => comment.body.includes("Single-line perf issue"));
+    expect(downgraded?.body).not.toContain("```suggestion");
+    expect(kept?.body).toContain("```suggestion\nconst fixedSingle = 4;\n```");
+  });
+
+  test("deletion-only update verifies and resolves prior findings in removed files before marking reviewed", async () => {
+    const timestamp = new Date("2026-12-01T00:00:00Z");
+    const removedFinding: FindingRow = {
+      id: "f-201",
+      repoId: 10,
+      prNumber: 42,
+      fingerprint: "cccc3333cccc3333",
+      path: "src/obsolete.ts",
+      line: 5,
+      severity: "high",
+      category: "bug",
+      blocker: true,
+      confidence: 0.9,
+      title: "Bug in removed file",
+      body: "Broken helper",
+      status: "open",
+      commentId: 601,
+      reviewSha: oldSha,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const pull = makePull(newSha);
+    const harness = makeHarness([pull, pull, pull], {
+      pullFiles: [
+        {
+          filename: "src/obsolete.ts",
+          status: "removed",
+          additions: 0,
+          deletions: 10,
+          changes: 10,
+          patch: "@@ -1,3 +0,0 @@\n-export const broken = () => null;\n",
+        },
+      ],
+      previousFindings: [removedFinding],
+      llmResponder: (name) => {
+        if (name === "review_verify_fixed") {
+          return {
+            results: [{ fingerprint: removedFinding.fingerprint, fixed: true }],
+          };
+        }
+        return { findings: [] };
+      },
+    });
+    expect(await harness.run()).toEqual({
+      _tag: "Skipped",
+      reason: "no reviewable changes",
+    });
+    expect(harness.statusUpdates).toEqual([{ ids: ["f-201"], status: "fixed" }]);
+    expect(harness.resolvedCommentIds).toEqual([601]);
+    expect(harness.counts().markReviewedCalls).toBe(1);
+  });
+
+  test("failed file content lookup does not mark a finding as deleted or auto-resolve it", async () => {
+    const timestamp = new Date("2026-12-01T00:00:00Z");
+    const openFinding: FindingRow = {
+      id: "f-202",
+      repoId: 10,
+      prNumber: 42,
+      fingerprint: "dddd4444dddd4444",
+      path: "src/reverted.ts",
+      line: 5,
+      severity: "high",
+      category: "bug",
+      blocker: true,
+      confidence: 0.9,
+      title: "Unverified open bug",
+      body: "Still open",
+      status: "open",
+      commentId: 602,
+      reviewSha: oldSha,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const pull = makePull(newSha);
+    let verifyCalled = false;
+    const harness = makeHarness([pull, pull], {
+      initialReviewedSha: oldSha,
+      pullFiles: [],
+      comparisonFiles: [
+        {
+          filename: "src/reverted.ts",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          changes: 2,
+        },
+      ],
+      failFileContent: true,
+      previousFindings: [openFinding],
+      llmResponder: (name) => {
+        if (name === "review_verify_fixed") {
+          verifyCalled = true;
+          return { results: [{ fingerprint: openFinding.fingerprint, fixed: true }] };
+        }
+        return { findings: [] };
+      },
+    });
+    expect(await harness.run()).toEqual({
+      _tag: "Skipped",
+      reason: "no reviewable changes",
+    });
+    expect(verifyCalled).toBe(false);
+    expect(harness.statusUpdates).toEqual([]);
+    expect(harness.resolvedCommentIds).toEqual([]);
   });
 });

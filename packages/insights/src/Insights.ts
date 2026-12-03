@@ -81,6 +81,7 @@ export class Insights extends Context.Service<
             severity: findings.severity,
             category: findings.category,
             status: findings.status,
+            createdAt: findings.createdAt,
           })
           .from(findings)
           .innerJoin(repositories, eq(repositories.id, findings.repoId))
@@ -99,6 +100,8 @@ export class Insights extends Context.Service<
             status: agentRuns.status,
             model: agentRuns.model,
             durationMillis: agentRuns.durationMillis,
+            details: agentRuns.details,
+            createdAt: agentRuns.createdAt,
           })
           .from(agentRuns)
           .where(

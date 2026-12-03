@@ -1,9 +1,20 @@
 import { describe, expect, it } from "bun:test";
 import type { RepositoryView } from "@cucabot/contract";
 import { Option } from "effect";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseArgs, stringFlag } from "../src/args.ts";
 import { formatReviewOutput } from "../src/format.ts";
-import { diffFilePaths, parseGitHubRemote } from "../src/git.ts";
+import {
+  assertRepoRelativePaths,
+  collectDiff,
+  diffFilePaths,
+  parseGitHubRemote,
+  readFileSnapshots,
+  resolveCommitRef,
+} from "../src/git.ts";
+import { handleMcpRequest, MCP_TOOLS } from "../src/mcp.ts";
 import { matchRepository } from "../src/run.ts";
 
 describe("CLI arg parser", () => {
@@ -112,5 +123,98 @@ describe("Repository matching", () => {
     expect(Option.getOrUndefined(matchRepository(repos, "quinntas/flow"))?.id).toBe(202);
     expect(Option.getOrUndefined(matchRepository(repos, "FLOW"))?.id).toBe(202);
     expect(Option.isNone(matchRepository(repos, "missing"))).toBe(true);
+  });
+});
+
+const noopMcp = async () => ({ ok: true });
+
+const expectRejected = async (fn: () => Promise<unknown>, pattern: string) => {
+  try {
+    await fn();
+    throw new Error("Expected promise to reject");
+  } catch (error) {
+    expect(error instanceof Error ? error.message : String(error)).toContain(pattern);
+  }
+};
+
+describe("MCP stdio server protocol", () => {
+  it("handles initialize, tools/list, tools/call, unknown tools, and notifications", async () => {
+    const init = await handleMcpRequest({ id: 1, method: "initialize" }, noopMcp);
+    expect(init?.result).toMatchObject({
+      protocolVersion: "2024-11-05",
+      capabilities: { tools: {} },
+    });
+
+    const list = await handleMcpRequest({ id: 2, method: "tools/list" }, noopMcp);
+    expect(list?.result).toEqual({ tools: MCP_TOOLS });
+
+    const call = await handleMcpRequest(
+      {
+        id: 3,
+        method: "tools/call",
+        params: { name: "cucabot_review", arguments: { staged: true } },
+      },
+      async (name, args) => ({ tool: name, staged: args["staged"] }),
+    );
+    expect(call?.result).toEqual({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ tool: "cucabot_review", staged: true }, null, 2),
+        },
+      ],
+    });
+
+    const unknown = await handleMcpRequest(
+      { id: 4, method: "tools/call", params: { name: "nope", arguments: {} } },
+      noopMcp,
+    );
+    expect(unknown?.error?.code).toBe(-32602);
+
+    const notif = await handleMcpRequest({ method: "notifications/initialized" }, noopMcp);
+    expect(notif).toBeNull();
+  });
+
+  it("blocks absolute paths, parent traversal, and escaping symlinks in file snapshots", () => {
+    const base = mkdtempSync(join(tmpdir(), "cucabot-cli-test-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outsideFile = join(base, "secret.txt");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      writeFileSync(join(repoDir, "src", "ok.ts"), "export const ok = 1;\n");
+      writeFileSync(outsideFile, "TOP_SECRET");
+
+      expect(
+        readFileSnapshots(repoDir, ["src/ok.ts", "../secret.txt", outsideFile, "/etc/passwd"]),
+      ).toEqual([{ path: "src/ok.ts", content: "export const ok = 1;\n" }]);
+
+      expect(() => assertRepoRelativePaths(repoDir, ["../secret.txt"])).toThrow();
+      expect(() => assertRepoRelativePaths(repoDir, [outsideFile])).toThrow();
+      expect(() => assertRepoRelativePaths(repoDir, ["/etc/passwd"])).toThrow();
+      expect(() => assertRepoRelativePaths(repoDir, ["src/ok.ts"])).not.toThrow();
+
+      let linked = false;
+      const linkPath = join(repoDir, "src", "escape.ts");
+      try {
+        symlinkSync(outsideFile, linkPath);
+        linked = true;
+      } catch {
+        // Unprivileged Windows environments may disallow symlink creation.
+      }
+      if (linked) {
+        expect(readFileSnapshots(repoDir, ["src/escape.ts"])).toEqual([]);
+        expect(() => assertRepoRelativePaths(repoDir, ["src/escape.ts"])).toThrow();
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects option-like or unknown branch refs before calling git diff", async () => {
+    await expectRejected(() => resolveCommitRef("--output=pwned.txt"), "Invalid git ref");
+    await expectRejected(() => collectDiff({ branch: "--output=pwned.txt" }), "Invalid git ref");
+    await expectRejected(() => collectDiff({ branch: "--no-index" }), "Invalid git ref");
+    const headSha = await resolveCommitRef("HEAD");
+    expect(headSha).toMatch(/^[0-9a-f]{40,64}$/i);
   });
 });

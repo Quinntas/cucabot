@@ -35,7 +35,7 @@ export type Action = Data.TaggedEnum<{
   TrackPull: { readonly ref: RepoRef; readonly pull: PullRequest };
   SetFindingStatus: {
     readonly commentIds: ReadonlyArray<number>;
-    readonly status: "dismissed" | "open";
+    readonly status: "dismissed" | "resolved" | "open";
   };
   React: {
     readonly ref: RepoRef;
@@ -402,7 +402,7 @@ export const routeWebhook = (
         const ref = refOf(installation.id, repository);
         const rootId = commentIds[0];
         return [
-          Action.SetFindingStatus({ commentIds, status: "dismissed" }),
+          Action.SetFindingStatus({ commentIds, status: "resolved" }),
           ...(commentIds.length >= 2 && rootId !== undefined
             ? [
                 enqueue(

@@ -68,13 +68,25 @@ export type CommentKind = "issue" | "review";
 
 export type ReactionContent = "+1" | "-1" | "eyes" | "rocket" | "confused" | "heart";
 
+export interface CheckRunAnnotation {
+  readonly path: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly level: "notice" | "warning" | "failure";
+  readonly title: string;
+  readonly message: string;
+}
+
 export interface CheckRunInput {
   readonly name: string;
   readonly headSha: string;
   readonly status: "queued" | "in_progress" | "completed";
   readonly conclusion?: "success" | "failure" | "neutral" | "action_required" | "skipped";
+  readonly detailsUrl?: string;
   readonly title?: string;
   readonly summary?: string;
+  readonly text?: string;
+  readonly annotations?: ReadonlyArray<CheckRunAnnotation>;
 }
 
 const repoPath = ({ owner, repo }: RepoCoordinates) =>
@@ -92,9 +104,28 @@ const checkRunBody = (input: CheckRunInput) => ({
   head_sha: input.headSha,
   status: input.status,
   ...(input.conclusion === undefined ? {} : { conclusion: input.conclusion }),
+  ...(input.detailsUrl === undefined ? {} : { details_url: input.detailsUrl }),
   ...(input.title === undefined
     ? {}
-    : { output: { title: input.title, summary: input.summary ?? "" } }),
+    : {
+        output: {
+          title: input.title,
+          summary: input.summary ?? "",
+          ...(input.text === undefined ? {} : { text: input.text }),
+          ...(input.annotations === undefined || input.annotations.length === 0
+            ? {}
+            : {
+                annotations: input.annotations.slice(0, 50).map((annotation) => ({
+                  path: annotation.path,
+                  start_line: annotation.startLine,
+                  end_line: Math.max(annotation.startLine, annotation.endLine),
+                  annotation_level: annotation.level,
+                  title: annotation.title.slice(0, 255),
+                  message: annotation.message.slice(0, 64_000),
+                })),
+              }),
+        },
+      }),
 });
 
 /** Typed GitHub REST operations used by cucabot, built on a `Rest` transport. */
@@ -410,6 +441,96 @@ export const makeGitHubClient = (rest: Rest) => {
       body: input,
     });
 
+  /** Best-effort GraphQL helper to resolve the PR review thread containing a given review comment id. */
+  const resolveReviewThreadByCommentId = (
+    coordinates: RepoCoordinates,
+    number: number,
+    commentId: number,
+  ) =>
+    rest
+      .json(
+        Schema.Struct({
+          data: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({
+                repository: Schema.NullOr(
+                  Schema.Struct({
+                    pullRequest: Schema.NullOr(
+                      Schema.Struct({
+                        reviewThreads: Schema.Struct({
+                          nodes: Schema.Array(
+                            Schema.Struct({
+                              id: Schema.String,
+                              isResolved: Schema.Boolean,
+                              comments: Schema.Struct({
+                                nodes: Schema.Array(
+                                  Schema.Struct({
+                                    databaseId: Schema.NullOr(Schema.Number),
+                                  }),
+                                ),
+                              }),
+                            }),
+                          ),
+                        }),
+                      }),
+                    ),
+                  }),
+                ),
+              }),
+            ),
+          ),
+        }),
+        {
+          method: "POST",
+          path: "/graphql",
+          body: {
+            query: `query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  reviewThreads(first: 100) {
+                    nodes {
+                      id
+                      isResolved
+                      comments(first: 10) {
+                        nodes { databaseId }
+                      }
+                    }
+                  }
+                }
+              }
+            }`,
+            variables: { owner: coordinates.owner, repo: coordinates.repo, number },
+          },
+        },
+      )
+      .pipe(
+        Effect.flatMap((response) => {
+          const threads = response.data?.repository?.pullRequest?.reviewThreads.nodes ?? [];
+          const target = threads.find(
+            (thread) =>
+              !thread.isResolved &&
+              thread.comments.nodes.some((comment) => comment.databaseId === commentId),
+          );
+          if (target === undefined) {
+            return Effect.succeed(false);
+          }
+          return rest
+            .json(Schema.Record(Schema.String, Schema.Unknown), {
+              method: "POST",
+              path: "/graphql",
+              body: {
+                query: `mutation($threadId: ID!) {
+                  resolveReviewThread(input: { threadId: $threadId }) {
+                    thread { isResolved }
+                  }
+                }`,
+                variables: { threadId: target.id },
+              },
+            })
+            .pipe(Effect.as(true));
+        }),
+      );
+
   return {
     getInstallation,
     listInstallationRepositories,
@@ -429,6 +550,7 @@ export const makeGitHubClient = (rest: Rest) => {
     listReviewCommentsForReview,
     getReviewComment,
     replyToReviewComment,
+    resolveReviewThreadByCommentId,
     listIssueComments,
     getIssueComment,
     createIssueComment,

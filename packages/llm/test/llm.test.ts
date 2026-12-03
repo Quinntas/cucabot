@@ -1,7 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { ResolvedCredential } from "@cucabot/credentials";
 import { Effect, Option, Schema } from "effect";
-import { chooseModel, endpointFor, scriptedLlm, vertexUrl } from "../src/index.ts";
+import {
+  addUsage,
+  chooseModel,
+  diffUsage,
+  EMPTY_USAGE,
+  endpointFor,
+  estimateUsageCostUsd,
+  scriptedLlm,
+  vertexUrl,
+} from "../src/index.ts";
 
 const credential = (overrides: Partial<ResolvedCredential>): ResolvedCredential => ({
   id: "c1",
@@ -52,5 +61,48 @@ describe("scriptedLlm", () => {
       }),
     );
     expect(value.answer).toBe(42);
+  });
+});
+
+describe("usage tracking & cost estimation", () => {
+  test("estimates cached token savings and diffs usage snapshots", () => {
+    const uncached = estimateUsageCostUsd("claude-sonnet-4-5", {
+      inputTokens: 100_000,
+      outputTokens: 2_000,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+    });
+    const cached = estimateUsageCostUsd("claude-sonnet-4-5", {
+      inputTokens: 100_000,
+      outputTokens: 2_000,
+      cachedInputTokens: 80_000,
+      cacheWriteTokens: 0,
+    });
+    expect(cached).toBeLessThan(uncached);
+
+    const a = addUsage(EMPTY_USAGE, {
+      inputTokens: 1000,
+      outputTokens: 200,
+      cachedInputTokens: 500,
+      cacheWriteTokens: 0,
+      calls: 1,
+      estimatedCostUsd: 0.01,
+    });
+    const b = addUsage(a, {
+      inputTokens: 2000,
+      outputTokens: 300,
+      cachedInputTokens: 1000,
+      cacheWriteTokens: 0,
+      calls: 1,
+      estimatedCostUsd: 0.02,
+    });
+    expect(diffUsage(a, b)).toEqual({
+      inputTokens: 2000,
+      outputTokens: 300,
+      cachedInputTokens: 1000,
+      cacheWriteTokens: 0,
+      calls: 1,
+      estimatedCostUsd: 0.02,
+    });
   });
 });

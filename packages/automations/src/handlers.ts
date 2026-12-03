@@ -11,7 +11,7 @@ import {
   type PlanGateError,
   toPlanErrorPayload,
 } from "@cucabot/billing";
-import { CodeGraph } from "@cucabot/code-graph";
+import { CodeGraph, emptyContext, renderContext } from "@cucabot/code-graph";
 import {
   AppConfig,
   botLogin,
@@ -32,7 +32,7 @@ import { Guidelines } from "@cucabot/guidelines";
 import { Integrations } from "@cucabot/integrations";
 import { Insights, digestText } from "@cucabot/insights";
 import { type JobHandlers, type JobOf, JobQueue, NonRetryableError } from "@cucabot/jobs";
-import { Models, type ModelTier } from "@cucabot/llm";
+import { Models, type ModelTier, readLlmUsage } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import { generateSummary, renderSummary, Reviewer, ReviewStore } from "@cucabot/review";
 import { renderComplianceReport, runComplianceScan } from "@cucabot/security";
@@ -498,12 +498,18 @@ export const makeJobHandlers = Effect.gen(function* () {
             context.coordinates,
             job.number,
           );
-          const graphContext = yield* reviewer.contextFor(
-            job.repoId,
-            files,
-            (path) => context.client.getFileContent(context.coordinates, path, pull.head.sha),
-            config,
-          );
+          const readHeadFile = (path: string) =>
+            context.client.getFileContent(context.coordinates, path, pull.head.sha);
+          const structured =
+            reviewer.structuredContextFor !== undefined
+              ? yield* reviewer
+                  .structuredContextFor(job.repoId, files, readHeadFile, config)
+                  .pipe(Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)))
+              : emptyContext;
+          const graphContext =
+            reviewer.structuredContextFor !== undefined
+              ? renderContext(structured)
+              : yield* reviewer.contextFor(job.repoId, files, readHeadFile, config);
           const summary = yield* generateSummary(llm, {
             title: pull.title,
             description: pull.body ?? "",
@@ -512,7 +518,9 @@ export const makeJobHandlers = Effect.gen(function* () {
           });
           const body = renderSummary(summary, config.summary.level, files, {
             headSha: pull.head.sha,
+            repoUrl: `https://github.com/${context.coordinates.owner}/${context.coordinates.repo}`,
             appSlug: appConfig.github.appSlug,
+            relatedTests: structured.tests,
           });
           const key = { repoId: job.repoId, number: job.number };
           const row = yield* store.getPull(key);
@@ -553,7 +561,11 @@ export const makeJobHandlers = Effect.gen(function* () {
               job.repoId,
             );
           }
-          return { summary: "summary posted", model: llm.model } satisfies RunReport;
+          return {
+            summary: "summary posted",
+            model: llm.model,
+            details: { usage: readLlmUsage(llm) },
+          } satisfies RunReport;
         }),
       );
     });
@@ -709,6 +721,20 @@ export const makeJobHandlers = Effect.gen(function* () {
             ownBotLogin,
           ),
         );
+        const files = yield* reviewer
+          .changedFiles(context.client, context.coordinates, job.number)
+          .pipe(Effect.orElseSucceed(() => []));
+        const fixContext =
+          files.length === 0
+            ? ""
+            : yield* reviewer
+                .contextFor(
+                  job.repoId,
+                  files,
+                  (path) => context.client.getFileContent(context.coordinates, path, pull.head.sha),
+                  config,
+                )
+                .pipe(Effect.orElseSucceed(() => ""));
         const outcome = yield* applyReviewFix({
           client: context.client,
           coordinates: context.coordinates,
@@ -717,13 +743,16 @@ export const makeJobHandlers = Effect.gen(function* () {
           instruction: job.instruction,
           author: job.author,
           llm,
-          context: "",
+          context: fixContext,
+          checkSyntax: (path, content) =>
+            graph.checkSyntax?.(path, content) ?? Effect.succeed(true),
         });
         yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
         return {
           status: outcome._tag === "Committed" ? "succeeded" : "skipped",
           summary: outcome._tag === "Committed" ? `committed ${outcome.sha}` : outcome.reason,
           model: llm.model,
+          details: { usage: readLlmUsage(llm) },
         } satisfies RunReport;
       }),
     );
@@ -870,6 +899,9 @@ export const makeJobHandlers = Effect.gen(function* () {
             headBranch: job.headBranch,
             headSha: job.headSha,
             changedPaths: files.map((file) => file.path),
+            diff: truncateDiff(files.map(renderNumberedDiff).join("\n\n")),
+            checkSyntax: (path, content) =>
+              graph.checkSyntax?.(path, content) ?? Effect.succeed(true),
             llm,
           });
           return {
@@ -879,7 +911,12 @@ export const makeJobHandlers = Effect.gen(function* () {
                 ? `pushed ${outcome.sha}: ${outcome.rootCause}`
                 : outcome._tag,
             model: llm.model,
-            details: { headSha: job.headSha, runId: job.runId, outcome: outcome._tag },
+            details: {
+              headSha: job.headSha,
+              runId: job.runId,
+              outcome: outcome._tag,
+              usage: readLlmUsage(llm),
+            },
           } satisfies RunReport;
         }),
       );
@@ -935,29 +972,51 @@ export const makeJobHandlers = Effect.gen(function* () {
           } satisfies RunReport;
         }
 
-        const acted = (yield* store.findingsFor({ repoId: job.repoId, number: job.number })).filter(
-          (finding) => finding.status === "fixed",
+        const prFindings = yield* store.findingsFor({ repoId: job.repoId, number: job.number });
+        const acted = prFindings.filter(
+          (finding) => finding.status === "fixed" || finding.status === "resolved",
         );
-        if (acted.length === 0) {
-          return { status: "skipped", summary: "no acted-on feedback" } satisfies RunReport;
+        const dismissed = prFindings.filter((finding) => finding.status === "dismissed");
+        if (acted.length === 0 && dismissed.length === 0) {
+          return {
+            status: "skipped",
+            summary: "no acted-on or dismissed feedback",
+          } satisfies RunReport;
         }
         const llm = yield* llmFor(job.installationId, "fast", config, job.repoId);
-        const learned = yield* memories.learn({
-          installationId: job.installationId,
-          repoId: job.repoId,
-          source: `${job.owner}/${job.repo}#${job.number}`,
-          findings: acted.map((finding) => ({
-            path: finding.path,
-            category: finding.category,
-            severity: finding.severity,
-            title: finding.title,
-            body: finding.body,
-          })),
-          llm,
+        const source = `${job.owner}/${job.repo}#${job.number}`;
+        const toActed = (finding: (typeof prFindings)[number]) => ({
+          path: finding.path,
+          category: finding.category,
+          severity: finding.severity,
+          title: finding.title,
+          body: finding.body,
         });
+        const learnedPos =
+          acted.length === 0
+            ? 0
+            : yield* memories.learn({
+                installationId: job.installationId,
+                repoId: job.repoId,
+                source,
+                findings: acted.map(toActed),
+                llm,
+              });
+        const learnedNeg =
+          dismissed.length === 0 || memories.learnFromDismissed === undefined
+            ? 0
+            : yield* memories.learnFromDismissed({
+                installationId: job.installationId,
+                repoId: job.repoId,
+                source,
+                findings: dismissed.map(toActed),
+                llm,
+              });
+        const learned = learnedPos + learnedNeg;
         return {
           summary: `${learned} memories learned or reinforced`,
           model: llm.model,
+          details: { usage: readLlmUsage(llm) },
         } satisfies RunReport;
       }),
     );

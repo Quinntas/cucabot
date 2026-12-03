@@ -1,7 +1,7 @@
 import type { EdgeKind } from "@cucabot/db";
 import type { FileFacts } from "./extract.ts";
 import { isTestFile, type LanguageId } from "./languages.ts";
-import { resolveImport } from "./resolve.ts";
+import { type ResolveContext, resolveImport } from "./resolve.ts";
 
 export interface EdgeRecord {
   readonly kind: EdgeKind;
@@ -18,10 +18,11 @@ export const edgesFor = (
   language: LanguageId,
   facts: FileFacts,
   files: ReadonlySet<string>,
+  resolveContext?: ResolveContext,
 ): ReadonlyArray<EdgeRecord> => {
   const testFile = isTestFile(path);
   const imports = facts.imports.flatMap((reference): ReadonlyArray<EdgeRecord> => {
-    const toPath = resolveImport(language, path, reference.name, files) ?? null;
+    const toPath = resolveImport(language, path, reference.name, files, resolveContext) ?? null;
     const edge: EdgeRecord = {
       kind: "import",
       fromPath: path,

@@ -35,6 +35,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Plus,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -76,6 +77,128 @@ function useUpdateMemory() {
 const EditSchema = Schema.toStandardSchemaV1(
   Schema.Struct({ pattern: Schema.NonEmptyString, rationale: Schema.String }),
 );
+
+const CreateMemorySchema = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    category: Schema.Literals(["bug", "security", "error-handling", "performance", "convention"]),
+    pattern: Schema.NonEmptyString,
+    rationale: Schema.String,
+    pathGlob: Schema.String,
+  }),
+);
+
+function CreateMemoryDialog({
+  repoId,
+  repoName,
+  onClose,
+}: {
+  readonly repoId: number | null;
+  readonly repoName: string | undefined;
+  readonly onClose: () => void;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const queryClient = useQueryClient();
+
+  const defaultValues: {
+    readonly category: "bug" | "security" | "error-handling" | "performance" | "convention";
+    readonly pattern: string;
+    readonly rationale: string;
+    readonly pathGlob: string;
+  } = {
+    category: "convention",
+    pattern: "",
+    rationale: "",
+    pathGlob: "",
+  };
+
+  const form = useAppForm({
+    defaultValues,
+    validators: { onChange: CreateMemorySchema },
+    onSubmit: async ({ value }) => {
+      await api.createMemory(installationId, {
+        repoId,
+        category: value.category,
+        pattern: value.pattern,
+        rationale: value.rationale,
+        pathGlob: value.pathGlob.trim() === "" ? null : value.pathGlob.trim(),
+        pinned: true,
+        source: "dashboard",
+      });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.memoriesAll(installationId) });
+      toast.success("Memory created and pinned");
+      onClose();
+    },
+  });
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Add memory ({repoName ?? "Org norm"})</DialogTitle>
+          <DialogDescription>
+            Manually teach cucabot a rule or anti-noise preference. Created memories are pinned and
+            protected from decay.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <FieldGroup>
+            <form.AppField name="category">
+              {(field) => (
+                <field.SelectField
+                  label="Category"
+                  options={[
+                    { value: "convention", label: "Convention / Anti-noise" },
+                    { value: "bug", label: "Bug prevention" },
+                    { value: "security", label: "Security" },
+                    { value: "error-handling", label: "Error handling" },
+                    { value: "performance", label: "Performance" },
+                  ]}
+                />
+              )}
+            </form.AppField>
+            <form.AppField name="pattern">
+              {(field) => (
+                <field.TextareaField
+                  label="Pattern / instruction"
+                  rows={3}
+                  placeholder="Do not flag sync fs calls inside packages/cli scripts."
+                />
+              )}
+            </form.AppField>
+            <form.AppField name="rationale">
+              {(field) => (
+                <field.TextareaField
+                  label="Why it matters"
+                  rows={2}
+                  placeholder="CLI commands run short-lived local processes where sync I/O is intentional."
+                />
+              )}
+            </form.AppField>
+            <form.AppField name="pathGlob">
+              {(field) => (
+                <field.TextField label="Path scope (optional glob)" placeholder="packages/cli/**" />
+              )}
+            </form.AppField>
+          </FieldGroup>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <form.AppForm>
+              <form.SubmitButton label="Save memory" />
+            </form.AppForm>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 function EditMemoryDialog({
   memory,
@@ -228,9 +351,12 @@ const memoryColumns = (
               id: "repository",
               header: "Repository",
               cell: ({ row }) => (
-                <Badge variant="secondary" className="font-mono text-xs whitespace-nowrap">
+                <Badge
+                  variant={row.original.repoId === null ? "outline" : "secondary"}
+                  className="font-mono text-xs whitespace-nowrap"
+                >
                   {row.original.repoId === null
-                    ? "Unscoped"
+                    ? "Org norm"
                     : (repoMap.get(row.original.repoId)?.name ?? `Repo #${row.original.repoId}`)}
                 </Badge>
               ),
@@ -303,6 +429,7 @@ function MemoryPage() {
   const activeRepo = repo === undefined ? undefined : repoMap.get(repo);
   const repoName = activeRepo === undefined ? undefined : `${activeRepo.owner}/${activeRepo.name}`;
 
+  const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<MemoryView | null>(null);
   const [copyingOne, setCopyingOne] = useState<MemoryView | null>(null);
   const [copyingAll, setCopyingAll] = useState(false);
@@ -352,12 +479,18 @@ function MemoryPage() {
             : `Learned review memories for ${repoName}. Copy any memory or the entire set to another repository.`
         }
         actions={
-          copyableCount > 0 ? (
-            <AdminButton isAdmin={isAdmin} variant="outline" onClick={() => setCopyingAll(true)}>
-              <Copy />
-              Copy all to repo…
+          <div className="flex flex-wrap items-center gap-2">
+            {copyableCount > 0 ? (
+              <AdminButton isAdmin={isAdmin} variant="outline" onClick={() => setCopyingAll(true)}>
+                <Copy />
+                Copy all to repo…
+              </AdminButton>
+            ) : null}
+            <AdminButton isAdmin={isAdmin} onClick={() => setCreating(true)}>
+              <Plus />
+              Add memory
             </AdminButton>
-          ) : undefined
+          </div>
         }
       />
       <Tabs
@@ -392,16 +525,23 @@ function MemoryPage() {
           />
         </TabsContent>
       </Tabs>
+      {creating ? (
+        <CreateMemoryDialog
+          repoId={activeRepo?.id ?? null}
+          repoName={repoName}
+          onClose={() => setCreating(false)}
+        />
+      ) : null}
       {editing === null ? null : (
         <EditMemoryDialog memory={editing} onClose={() => setEditing(null)} />
       )}
       {copyingOne === null ? null : (
         <CopyScopeDialog
-          title="Copy memory to repository"
-          description="Choose which repository should receive a copy of this memory."
+          title="Copy memory to scope"
+          description="Choose a repository (or All repositories for an org norm) to receive a copy of this memory."
           repositories={repositories}
           excludeRepoId={copyingOne.repoId}
-          allowOrgTarget={false}
+          allowOrgTarget
           pending={copyOne.isPending}
           onConfirm={async (targetRepoId) => {
             await copyOne.mutateAsync({ id: copyingOne.id, targetRepoId });

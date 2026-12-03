@@ -32,7 +32,7 @@ export const ReviewSettings = Schema.Struct({
   requestChanges: Schema.Boolean.pipe(withDefault(false)),
   codeSuggestions: Schema.Boolean.pipe(withDefault(true)),
   outsideDiffComments: Schema.Boolean.pipe(withDefault(false)),
-  suppressRepeated: Schema.Boolean.pipe(withDefault(false)),
+  suppressRepeated: Schema.Boolean.pipe(withDefault(true)),
   replyToThreads: Schema.Boolean.pipe(withDefault(false)),
   sensitivity: Sensitivity.pipe(withDefault<typeof Sensitivity>("medium")),
   skipFiles: Strings.pipe(withDefault<typeof Strings>([])),
@@ -45,7 +45,7 @@ export const ReviewSettings = Schema.Struct({
   /** Total changed lines reviewed per pass; files past the budget are skipped. `0` = no limit. */
   maxTotalLines: Limit.pipe(withDefault(15_000)),
   /** Most inline comments posted; the rest are listed in the review body. `0` = no limit. */
-  maxComments: Limit.pipe(withDefault(30)),
+  maxComments: Limit.pipe(withDefault(10)),
 });
 export type ReviewSettings = typeof ReviewSettings.Type;
 

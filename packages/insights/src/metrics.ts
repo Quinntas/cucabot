@@ -1,3 +1,5 @@
+import { Predicate } from "effect";
+
 export interface PullFacts {
   readonly number: number;
   readonly repoId: number;
@@ -12,6 +14,7 @@ export interface FindingFacts {
   readonly severity: string;
   readonly category: string;
   readonly status: "open" | "fixed" | "dismissed" | "resolved";
+  readonly createdAt?: Date;
 }
 
 export interface RunFacts {
@@ -19,6 +22,8 @@ export interface RunFacts {
   readonly status: "succeeded" | "failed" | "skipped";
   readonly model: string | null;
   readonly durationMillis: number;
+  readonly details?: Readonly<Record<string, unknown>>;
+  readonly createdAt?: Date;
 }
 
 export interface Distribution {
@@ -90,15 +95,144 @@ export interface FindingStats {
 }
 
 export const findingStats = (findings: ReadonlyArray<FindingFacts>): FindingStats => {
-  const fixed = findings.filter((finding) => finding.status === "fixed").length;
+  const actedOn = findings.filter(
+    (finding) => finding.status === "fixed" || finding.status === "resolved",
+  ).length;
   const dismissed = findings.filter((finding) => finding.status === "dismissed").length;
   return {
     total: findings.length,
     bySeverity: countBy(findings, (finding) => finding.severity),
     byCategory: countBy(findings, (finding) => finding.category),
     acceptanceRate:
-      fixed + dismissed === 0 ? null : Math.round((fixed / (fixed + dismissed)) * 100) / 100,
+      actedOn + dismissed === 0 ? null : Math.round((actedOn / (actedOn + dismissed)) * 100) / 100,
   };
+};
+
+export interface CategoryAcceptance {
+  readonly category: string;
+  readonly total: number;
+  readonly actedOn: number;
+  readonly dismissed: number;
+  readonly acceptanceRate: number | null;
+}
+
+/** Pure: per-category signal-to-noise breakdown (sorted by total findings descending). */
+export const categoryAcceptance = (
+  findings: ReadonlyArray<FindingFacts>,
+): ReadonlyArray<CategoryAcceptance> =>
+  [...Map.groupBy(findings, (finding) => finding.category).entries()]
+    .map(([category, group]) => {
+      const actedOn = group.filter(
+        (finding) => finding.status === "fixed" || finding.status === "resolved",
+      ).length;
+      const dismissed = group.filter((finding) => finding.status === "dismissed").length;
+      return {
+        category,
+        total: group.length,
+        actedOn,
+        dismissed,
+        acceptanceRate:
+          actedOn + dismissed === 0
+            ? null
+            : Math.round((actedOn / (actedOn + dismissed)) * 100) / 100,
+      };
+    })
+    .toSorted((left, right) => right.total - left.total);
+
+export interface UsageTotals {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly estimatedCostUsd: number;
+}
+
+const numberField = (record: Readonly<Record<string, unknown>>, key: string): number => {
+  const value = record[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+};
+
+/** Pure: aggregates LLM token & cost usage recorded on `agentRuns.details.usage`. */
+export const usageTotals = (runs: ReadonlyArray<RunFacts>): UsageTotals => {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedInputTokens = 0;
+  let estimatedCostUsd = 0;
+  for (const run of runs) {
+    const raw = run.details?.["usage"];
+    if (!Predicate.isObject(raw) || Array.isArray(raw)) {
+      continue;
+    }
+    inputTokens += numberField(raw, "inputTokens");
+    outputTokens += numberField(raw, "outputTokens");
+    cachedInputTokens += numberField(raw, "cachedInputTokens");
+    estimatedCostUsd += numberField(raw, "estimatedCostUsd");
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    estimatedCostUsd: Math.round(estimatedCostUsd * 10_000) / 10_000,
+  };
+};
+
+export interface TrendBucket {
+  readonly bucket: string;
+  readonly reviews: number;
+  readonly findings: number;
+  readonly actedOn: number;
+  readonly dismissed: number;
+}
+
+const bucketKey = (date: Date, weekly: boolean): string => {
+  const copy = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  if (weekly) {
+    const day = copy.getUTCDay();
+    const diff = day === 0 ? -6 : 1 - day;
+    copy.setUTCDate(copy.getUTCDate() + diff);
+  }
+  return copy.toISOString().slice(0, 10);
+};
+
+/** Pure: time-series buckets (daily for <= 14d, weekly for longer windows). */
+export const trendBuckets = (
+  sinceDays: number,
+  findings: ReadonlyArray<FindingFacts>,
+  runs: ReadonlyArray<RunFacts>,
+): ReadonlyArray<TrendBucket> => {
+  const weekly = sinceDays > 14;
+  const buckets = new Map<
+    string,
+    { reviews: number; findings: number; actedOn: number; dismissed: number }
+  >();
+  const ensure = (key: string) => {
+    const existing = buckets.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const created = { reviews: 0, findings: 0, actedOn: 0, dismissed: 0 };
+    buckets.set(key, created);
+    return created;
+  };
+  for (const run of runs) {
+    if (run.kind === "review" && run.status === "succeeded" && run.createdAt !== undefined) {
+      ensure(bucketKey(run.createdAt, weekly)).reviews += 1;
+    }
+  }
+  for (const finding of findings) {
+    if (finding.createdAt === undefined) {
+      continue;
+    }
+    const entry = ensure(bucketKey(finding.createdAt, weekly));
+    entry.findings += 1;
+    if (finding.status === "fixed" || finding.status === "resolved") {
+      entry.actedOn += 1;
+    } else if (finding.status === "dismissed") {
+      entry.dismissed += 1;
+    }
+  }
+  return [...buckets.entries()]
+    .toSorted(([left], [right]) => left.localeCompare(right))
+    .map(([bucket, stats]) => ({ bucket, ...stats }));
 };
 
 export interface ContributorStats {
@@ -148,6 +282,9 @@ export interface Overview {
   readonly contributors: ReadonlyArray<ContributorStats>;
   readonly agents: ReadonlyArray<AgentStats>;
   readonly models: Readonly<Record<string, number>>;
+  readonly usage: UsageTotals;
+  readonly trends: ReadonlyArray<TrendBucket>;
+  readonly categoryAcceptance: ReadonlyArray<CategoryAcceptance>;
 }
 
 export const overview = (
@@ -170,6 +307,9 @@ export const overview = (
     runs.filter((run) => run.model !== null),
     (run) => run.model ?? "",
   ),
+  usage: usageTotals(runs),
+  trends: trendBuckets(sinceDays, findings, runs),
+  categoryAcceptance: categoryAcceptance(findings),
 });
 
 const hours = (value: number | null) => (value === null ? "n/a" : `${value}h`);

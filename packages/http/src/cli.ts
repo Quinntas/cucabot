@@ -13,11 +13,17 @@ import {
   CreateCliTokenInput,
 } from "@cucabot/contract";
 import { InvalidInputError, NotFoundError, truncate } from "@cucabot/core";
-import { parseUnifiedDiff, renderNumberedDiff } from "@cucabot/github";
+import { GitHubApp, parseUnifiedDiff, renderNumberedDiff } from "@cucabot/github";
 import { JobQueue } from "@cucabot/jobs";
 import { Models } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
-import { generateSummary, renderSummary, Reviewer, ReviewStore } from "@cucabot/review";
+import {
+  buildAgentPrompt,
+  generateSummary,
+  renderSummary,
+  Reviewer,
+  ReviewStore,
+} from "@cucabot/review";
 import { renderComplianceReport, runComplianceScan, scanSecrets } from "@cucabot/security";
 import { Tenancy } from "@cucabot/tenancy";
 import { Clock, Effect, Layer, Option, Schema } from "effect";
@@ -48,10 +54,27 @@ export const CliRoutes = Layer.effectDiscard(
     const reviewer = yield* Reviewer;
     const store = yield* ReviewStore;
     const graph = yield* CodeGraph;
+    const github = yield* GitHubApp;
     const memories = yield* Memories;
     const queue = yield* JobQueue;
 
     const user = currentUser(auth);
+
+    const fallbackReaderFor = (installationId: number, repoId: number | undefined) =>
+      Effect.gen(function* () {
+        if (repoId === undefined) {
+          return undefined;
+        }
+        const repoOption = yield* tenancy.getRepository(repoId);
+        if (Option.isNone(repoOption) || repoOption.value.installationId !== installationId) {
+          return undefined;
+        }
+        const repo = repoOption.value;
+        const client = github.forInstallation(installationId);
+        const coordinates = { owner: repo.owner, repo: repo.name };
+        const ref = repo.indexedSha ?? repo.defaultBranch;
+        return (path: string) => client.getFileContent(coordinates, path, ref);
+      });
 
     const resolveConfig = (installationId: number, repoId: number | undefined) =>
       Effect.gen(function* () {
@@ -186,11 +209,19 @@ export const CliRoutes = Layer.effectDiscard(
             config.models.review,
             input.repoId,
           );
+          const fallbackReadFile = yield* fallbackReaderFor(input.installationId, input.repoId);
+          const instructionFiles = (input.instructionFiles ?? []).map((file) => ({
+            path: file.path,
+            content: file.content,
+            source: "auto-detected" as const,
+          }));
           const outcome = yield* reviewer.reviewLocalDiff({
             installationId: input.installationId,
             ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
             files: parsedFiles,
             fileContents: toFileMap(input.files),
+            ...(instructionFiles.length === 0 ? {} : { instructionFiles }),
+            ...(fallbackReadFile === undefined ? {} : { fallbackReadFile }),
             title: input.title ?? "Local changes",
             description: input.description ?? "",
             config,
@@ -221,6 +252,8 @@ export const CliRoutes = Layer.effectDiscard(
               fixed: 0,
               resolvedTitles: [],
               guidelinesApplied: outcome.guidelinesApplied,
+              memoriesApplied: outcome.memoriesApplied,
+              usage: outcome.usage,
               secrets: outcome.secrets,
               findings: outcome.findings.map((finding) => ({
                 fingerprint: finding.fingerprint,
@@ -233,7 +266,10 @@ export const CliRoutes = Layer.effectDiscard(
                 confidence: finding.confidence,
                 title: finding.title,
                 explanation: finding.explanation,
+                impact: finding.impact,
                 suggestion: finding.suggestion,
+                diffSnippet: finding.diffSnippet ?? null,
+                agentPrompt: buildAgentPrompt(finding),
                 placement: finding.placement,
                 commentId: null,
               })),
@@ -256,6 +292,7 @@ export const CliRoutes = Layer.effectDiscard(
               confidence: finding.confidence,
               title: finding.title,
               explanation: finding.explanation,
+              ...(finding.impact === "" ? {} : { impact: finding.impact }),
               suggestion: finding.suggestion,
             })),
             secrets: outcome.secrets,

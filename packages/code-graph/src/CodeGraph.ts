@@ -14,9 +14,10 @@ import { Checkout, type CheckoutTarget, type GitError, type GitHubError } from "
 import { and, eq, ilike, inArray, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Option } from "effect";
 import { edgesFor, type EdgeRecord } from "./edges.ts";
-import type { ExtractedSymbol } from "./extract.ts";
+import type { ExtractedSymbol, FileFacts } from "./extract.ts";
 import { languageFor } from "./languages.ts";
 import { Parser } from "./Parser.ts";
+import { buildResolveContext, type ResolveContext } from "./resolve.ts";
 
 export interface IndexInput {
   readonly target: CheckoutTarget;
@@ -113,6 +114,24 @@ interface FileRecord {
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 const CHUNK = 500;
+
+const isResolveConfigPath = (path: string): boolean => {
+  if (path.split("/").some((segment) => segment === "node_modules" || segment === "dist")) {
+    return false;
+  }
+  const fileName = path.split("/").at(-1) ?? "";
+  return fileName === "package.json" || /^tsconfig(?:\.[^/]+)?\.json$/i.test(fileName);
+};
+
+/** Pure: true when existing file import edges must be refreshed across the repository. */
+export const needsFullReparse = (
+  incremental: boolean,
+  changedPaths?: ReadonlyArray<string>,
+  removedPaths?: ReadonlyArray<string>,
+): boolean =>
+  !incremental ||
+  (changedPaths ?? []).some(isResolveConfigPath) ||
+  (removedPaths ?? []).some(isResolveConfigPath);
 
 const chunks = <A>(items: ReadonlyArray<A>, size: number): ReadonlyArray<ReadonlyArray<A>> =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
@@ -241,6 +260,10 @@ export class CodeGraph extends Context.Service<
       options?: { readonly query?: string; readonly limit?: number },
     ): Effect.Effect<GraphSnapshot, DbError>;
     isIndexed(repoId: number): Effect.Effect<boolean, DbError>;
+    /** Parses an in-memory PR head file on-the-fly using the embedded tree-sitter parser. */
+    parseSource?(path: string, source: string): Effect.Effect<Option.Option<FileFacts>>;
+    /** Returns true if the source parses without syntax errors (or language is unsupported). */
+    checkSyntax?(path: string, source: string): Effect.Effect<boolean>;
   }
 >()("@cucabot/code-graph/CodeGraph") {
   static readonly layer = Layer.effect(
@@ -268,12 +291,35 @@ export class CodeGraph extends Context.Service<
           .where(eq(codeFiles.repoId, repoId))
           .pipe(Effect.map((rows) => new Map(rows.map((row) => [row.path, row.hash]))));
 
+      const loadResolveContext = (
+        target: CheckoutTarget,
+        allFiles: ReadonlyArray<string>,
+        fileSet: ReadonlySet<string>,
+      ) =>
+        Effect.forEach(
+          allFiles.filter(isResolveConfigPath).slice(0, 200),
+          (path) =>
+            checkout.readFile(target, path).pipe(
+              Effect.map((content) => Option.some([path, content] as const)),
+              Effect.catchTag("GitError", () => Effect.succeed(Option.none())),
+            ),
+          { concurrency: 8 },
+        ).pipe(
+          Effect.map((entries) =>
+            buildResolveContext(
+              new Map(entries.flatMap((entry) => Option.toArray(entry))),
+              fileSet,
+            ),
+          ),
+        );
+
       const parseFile = (
         target: CheckoutTarget,
         path: string,
         files: ReadonlySet<string>,
         maxFileBytes: number,
         knownHash: string | undefined,
+        resolveContext: ResolveContext,
       ) =>
         Effect.gen(function* () {
           const language = languageFor(path);
@@ -292,7 +338,7 @@ export class CodeGraph extends Context.Service<
             contentHash,
             size: source.length,
             symbols: facts.symbols,
-            edges: edgesFor(path, language.id, facts, files),
+            edges: edgesFor(path, language.id, facts, files, resolveContext),
           });
         }).pipe(
           Effect.catchTags({
@@ -310,11 +356,17 @@ export class CodeGraph extends Context.Service<
             yield* checkout.checkoutSha(input.target, input.sha);
             const allFiles = yield* checkout.listFiles(input.target);
             const fileSet = new Set(allFiles);
+            const resolveContext = yield* loadResolveContext(input.target, allFiles, fileSet);
             const hashes = yield* fileHashes(input.repoId).pipe(Effect.mapError(dbError));
             const incremental = input.changedPaths !== undefined && hashes.size > 0;
-            const candidates = incremental
-              ? (input.changedPaths ?? []).filter((path) => fileSet.has(path))
-              : allFiles;
+            const fullReparse = needsFullReparse(
+              incremental,
+              input.changedPaths,
+              input.removedPaths,
+            );
+            const candidates = fullReparse
+              ? allFiles
+              : (input.changedPaths ?? []).filter((path) => fileSet.has(path));
             const removed = incremental
               ? (input.removedPaths ?? [])
               : [...hashes.keys()].filter((path) => !fileSet.has(path));
@@ -322,7 +374,14 @@ export class CodeGraph extends Context.Service<
             const parsed = yield* Effect.forEach(
               candidates,
               (path) =>
-                parseFile(input.target, path, fileSet, input.maxFileBytes, hashes.get(path)),
+                parseFile(
+                  input.target,
+                  path,
+                  fileSet,
+                  input.maxFileBytes,
+                  fullReparse ? undefined : hashes.get(path),
+                  resolveContext,
+                ),
               { concurrency: 8 },
             );
             const records = parsed.flatMap((record) => Option.toArray(record));
@@ -769,6 +828,27 @@ export class CodeGraph extends Context.Service<
             Effect.mapError(dbError),
           );
 
+      const parseSource = (path: string, source: string) => {
+        const language = languageFor(path);
+        if (language === undefined) {
+          return Effect.succeed(Option.none<FileFacts>());
+        }
+        return parser.parse(path, language.id, source).pipe(
+          Effect.map(Option.some),
+          Effect.catchTag("ParseError", () => Effect.succeed(Option.none<FileFacts>())),
+        );
+      };
+
+      const checkSyntax = (path: string, source: string) => {
+        const language = languageFor(path);
+        if (language === undefined || parser.isSyntaxValid === undefined) {
+          return Effect.succeed(true);
+        }
+        return parser
+          .isSyntaxValid(path, language.id, source)
+          .pipe(Effect.catchTag("ParseError", () => Effect.succeed(true)));
+      };
+
       return CodeGraph.of({
         index,
         symbolsInRanges,
@@ -780,6 +860,8 @@ export class CodeGraph extends Context.Service<
         searchSymbols,
         inspect,
         isIndexed,
+        parseSource,
+        checkSyntax,
       });
     }),
   );

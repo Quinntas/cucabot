@@ -5,6 +5,7 @@ import type {
   RepositoryView,
   SharedRuleMode,
   SharedRuleView,
+  TestGuidelineResponse,
 } from "@cucabot/contract";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
@@ -48,6 +49,7 @@ import {
   BookOpen,
   BookText,
   Copy,
+  FlaskConical,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -57,6 +59,7 @@ import {
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
+import { SeverityLabel } from "#components/badges";
 import { CopyScopeDialog } from "#components/copy-scope-dialog";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { useAppForm } from "#components/form";
@@ -418,10 +421,172 @@ function SharedRulesSourceCard({
   );
 }
 
+const PlaygroundSchema = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    title: Schema.NonEmptyString,
+    content: Schema.NonEmptyString,
+    diff: Schema.NonEmptyString,
+    sensitivity: Schema.Literals(["low", "medium", "high"]),
+  }),
+);
+
+function TestGuidelineDialog({
+  initial,
+  repoId,
+  onClose,
+}: {
+  readonly initial: GuidelineView | null;
+  readonly repoId: number | undefined;
+  readonly onClose: () => void;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const [result, setResult] = useState<TestGuidelineResponse | null>(null);
+
+  const defaultValues: {
+    readonly title: string;
+    readonly content: string;
+    readonly diff: string;
+    readonly sensitivity: "low" | "medium" | "high";
+  } = {
+    title: initial?.title ?? "",
+    content: initial?.content ?? "",
+    diff: "",
+    sensitivity: "medium",
+  };
+
+  const form = useAppForm({
+    defaultValues,
+    validators: { onChange: PlaygroundSchema },
+    onSubmit: async ({ value }) => {
+      const response = await api.testGuideline(installationId, {
+        ...(repoId === undefined ? {} : { repoId }),
+        title: value.title,
+        content: value.content,
+        diff: value.diff,
+        sensitivity: value.sensitivity,
+      });
+      setResult(response);
+      toast.success(
+        `Dry-run complete: ${response.findings.length} finding${response.findings.length === 1 ? "" : "s"}`,
+      );
+    },
+  });
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Test guideline playground</DialogTitle>
+          <DialogDescription>
+            Dry-run a guideline against any unified git diff before enabling it across pull
+            requests. Nothing is posted to GitHub.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <FieldGroup>
+            <form.AppField name="title">
+              {(field) => (
+                <field.TextField label="Guideline title" placeholder="No raw SQL interpolation" />
+              )}
+            </form.AppField>
+            <form.AppField name="content">
+              {(field) => (
+                <field.TextareaField
+                  label="Instructions"
+                  rows={3}
+                  placeholder="Flag template-literal SQL queries that interpolate user input."
+                />
+              )}
+            </form.AppField>
+            <form.AppField name="sensitivity">
+              {(field) => (
+                <field.SelectField
+                  label="Sensitivity"
+                  options={[
+                    { value: "low", label: "Low" },
+                    { value: "medium", label: "Medium" },
+                    { value: "high", label: "High" },
+                  ]}
+                />
+              )}
+            </form.AppField>
+            <form.AppField name="diff">
+              {(field) => (
+                <field.TextareaField
+                  label="Sample unified git diff"
+                  rows={7}
+                  placeholder={
+                    "diff --git a/src/query.ts b/src/query.ts\n@@ -1,2 +1,3 @@\n+db.execute(`SELECT * FROM users WHERE id = ${id}`);"
+                  }
+                />
+              )}
+            </form.AppField>
+          </FieldGroup>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Close
+            </Button>
+            <form.AppForm>
+              <form.SubmitButton label="Run dry-run" pendingLabel="Running review…" />
+            </form.AppForm>
+          </DialogFooter>
+        </form>
+
+        {result !== null ? (
+          <div className="mt-4 flex flex-col gap-3 border-t pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div className="flex items-center gap-2">
+                <Badge variant={result.verdict === "ready_to_merge" ? "outline" : "destructive"}>
+                  {result.verdict === "ready_to_merge" ? "Code Looks Good" : "Needs Changes"}
+                </Badge>
+                <span className="text-muted-foreground">
+                  {result.findings.length} finding{result.findings.length === 1 ? "" : "s"} across{" "}
+                  {result.reviewedFiles} file{result.reviewedFiles === 1 ? "" : "s"}
+                </span>
+              </div>
+              <span className="font-mono text-xs text-muted-foreground">{result.model}</span>
+            </div>
+            {result.findings.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No issues flagged for this diff with the current guideline.
+              </p>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {result.findings.map((item) => (
+                  <div
+                    key={item.fingerprint}
+                    className="flex flex-col gap-1 rounded-lg border bg-muted/40 p-3 text-sm"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <SeverityLabel severity={item.severity} />
+                      <Badge variant="outline" className="font-mono text-xs">
+                        {item.path}:{item.line ?? 0}
+                      </Badge>
+                      <span className="font-medium">{item.title}</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{item.explanation}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 const buildGuidelineColumns = (
   isAdmin: boolean,
   repoMap: ReadonlyMap<number, RepositoryView>,
   onEdit: (guideline: GuidelineView) => void,
+  onTest: (guideline: GuidelineView) => void,
   onCopy: (guideline: GuidelineView) => void,
   onDelete: (id: string) => void,
 ) =>
@@ -485,6 +650,10 @@ const buildGuidelineColumns = (
                 <Pencil />
                 Edit
               </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onTest(row.original)}>
+                <FlaskConical />
+                Test in playground…
+              </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => onCopy(row.original)}>
                 <Copy />
                 Copy to another repo…
@@ -519,6 +688,8 @@ function GuidelinesPage() {
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<GuidelineView | null>(null);
+  const [testingOpen, setTestingOpen] = useState(false);
+  const [testingGuideline, setTestingGuideline] = useState<GuidelineView | null>(null);
   const [copyingOne, setCopyingOne] = useState<GuidelineView | null>(null);
   const [copyingAll, setCopyingAll] = useState(false);
 
@@ -565,6 +736,10 @@ function GuidelinesPage() {
           setEditing(item);
           setDialogOpen(true);
         },
+        (item) => {
+          setTestingGuideline(item);
+          setTestingOpen(true);
+        },
         setCopyingOne,
         (id) => remove.mutate(id),
       ),
@@ -599,6 +774,17 @@ function GuidelinesPage() {
                 Copy all to repo…
               </AdminButton>
             ) : null}
+            <AdminButton
+              isAdmin={isAdmin}
+              variant="outline"
+              onClick={() => {
+                setTestingGuideline(null);
+                setTestingOpen(true);
+              }}
+            >
+              <FlaskConical />
+              Test guideline
+            </AdminButton>
             <AdminButton
               isAdmin={isAdmin}
               onClick={() => {
@@ -654,6 +840,17 @@ function GuidelinesPage() {
           onClose={() => {
             setDialogOpen(false);
             setEditing(null);
+          }}
+        />
+      ) : null}
+
+      {testingOpen ? (
+        <TestGuidelineDialog
+          initial={testingGuideline}
+          repoId={activeRepo?.id}
+          onClose={() => {
+            setTestingOpen(false);
+            setTestingGuideline(null);
           }}
         />
       ) : null}

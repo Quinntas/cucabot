@@ -37,6 +37,12 @@ export class Parser extends Context.Service<
   Parser,
   {
     parse(path: string, language: LanguageId, source: string): Effect.Effect<FileFacts, ParseError>;
+    /** Returns true when the source parses cleanly without tree-sitter syntax errors. */
+    isSyntaxValid?(
+      path: string,
+      language: LanguageId,
+      source: string,
+    ): Effect.Effect<boolean, ParseError>;
   }
 >()("@cucabot/code-graph/Parser") {
   static readonly layer = Layer.effect(
@@ -82,7 +88,31 @@ export class Parser extends Context.Service<
           catch: (cause) => new ParseError({ path, message: String(cause) }),
         });
 
-      return Parser.of({ parse });
+      const isSyntaxValid = (path: string, languageId: LanguageId, source: string) =>
+        Effect.try({
+          try: () => {
+            const entry = byId.get(languageId);
+            if (entry === undefined) {
+              return true;
+            }
+            const parser = new TreeSitter();
+            parser.setLanguage(entry.language);
+            const tree = parser.parse(source);
+            if (tree === null) {
+              parser.delete();
+              return false;
+            }
+            try {
+              return !tree.rootNode.hasError;
+            } finally {
+              tree.delete();
+              parser.delete();
+            }
+          },
+          catch: (cause) => new ParseError({ path, message: String(cause) }),
+        });
+
+      return Parser.of({ parse, isSyntaxValid });
     }),
   );
 }

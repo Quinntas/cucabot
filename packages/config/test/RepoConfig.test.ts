@@ -38,7 +38,8 @@ describe("RepoConfig", () => {
 
   test("review limits default sensibly, can be overridden and reject negatives", async () => {
     expect(defaultRepoConfig.reviews.maxFiles).toBe(150);
-    expect(defaultRepoConfig.reviews.maxComments).toBe(30);
+    expect(defaultRepoConfig.reviews.maxComments).toBe(10);
+    expect(defaultRepoConfig.reviews.suppressRepeated).toBe(true);
     const config = await Effect.runPromise(
       resolveRepoConfig([{ reviews: { maxFiles: 300 } }, { reviews: { maxComments: 0 } }]),
     );

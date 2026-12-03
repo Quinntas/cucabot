@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
   agentStats,
+  categoryAcceptance,
   cycleTime,
   digestText,
   distribution,
   findingStats,
   overview,
   type PullFacts,
+  trendBuckets,
+  usageTotals,
 } from "../src/index.ts";
 
 const HOUR = 60 * 60 * 1000;
@@ -43,15 +46,69 @@ describe("metrics", () => {
     expect(result.reviewToMerge.medianHours).toBe(8);
   });
 
-  test("finding acceptance rate", () => {
+  test("finding acceptance rate counts both fixed and resolved as acted on", () => {
     const stats = findingStats([
       { severity: "high", category: "bug", status: "fixed" },
       { severity: "low", category: "style", status: "dismissed" },
-      { severity: "high", category: "bug", status: "fixed" },
+      { severity: "high", category: "bug", status: "resolved" },
       { severity: "medium", category: "bug", status: "open" },
     ]);
     expect(stats.acceptanceRate).toBe(0.67);
     expect(stats.bySeverity).toEqual({ high: 2, low: 1, medium: 1 });
+  });
+
+  test("usageTotals, categoryAcceptance, and trendBuckets aggregate telemetry", () => {
+    const runs = [
+      {
+        kind: "review",
+        status: "succeeded" as const,
+        model: "claude-sonnet-4-5",
+        durationMillis: 4000,
+        createdAt: at(0),
+        details: {
+          usage: {
+            inputTokens: 10_000,
+            outputTokens: 500,
+            cachedInputTokens: 6_000,
+            estimatedCostUsd: 0.02,
+          },
+        },
+      },
+      {
+        kind: "review",
+        status: "succeeded" as const,
+        model: "claude-sonnet-4-5",
+        durationMillis: 2000,
+        createdAt: at(48),
+        details: {
+          usage: {
+            inputTokens: 5_000,
+            outputTokens: 250,
+            cachedInputTokens: 2_000,
+            estimatedCostUsd: 0.01,
+          },
+        },
+      },
+    ];
+    expect(usageTotals(runs)).toEqual({
+      inputTokens: 15_000,
+      outputTokens: 750,
+      cachedInputTokens: 8_000,
+      estimatedCostUsd: 0.03,
+    });
+    const findingsList = [
+      { severity: "high", category: "security", status: "fixed" as const, createdAt: at(1) },
+      { severity: "low", category: "style", status: "dismissed" as const, createdAt: at(2) },
+      { severity: "medium", category: "security", status: "resolved" as const, createdAt: at(49) },
+    ];
+    expect(categoryAcceptance(findingsList)).toEqual([
+      { category: "security", total: 2, actedOn: 2, dismissed: 0, acceptanceRate: 1 },
+      { category: "style", total: 1, actedOn: 0, dismissed: 1, acceptanceRate: 0 },
+    ]);
+    const trends = trendBuckets(7, findingsList, runs);
+    expect(trends).toHaveLength(2);
+    expect(trends[0]).toMatchObject({ reviews: 1, findings: 2, actedOn: 1, dismissed: 1 });
+    expect(trends[1]).toMatchObject({ reviews: 1, findings: 1, actedOn: 1, dismissed: 0 });
   });
 
   test("agent stats and digest", () => {

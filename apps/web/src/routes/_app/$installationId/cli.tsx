@@ -3,6 +3,13 @@ import { BRAND, CLI_ENV_API_KEY, CLI_ENV_API_URL, type CliTokenView } from "@cuc
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
 import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@cucabot/ui/components/card";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -224,6 +231,33 @@ function CliPage() {
           />
         }
       />
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">MCP server for AI coding agents</CardTitle>
+          <CardDescription>
+            Expose cucabot&apos;s code review, code graph, security scan, and codebase Q&amp;A
+            directly as tools in Claude Code, Cursor, Codex, or Windsurf.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <CopySnippet
+            label="MCP stdio config (~/.cursor/mcp.json or Claude Code)"
+            command={JSON.stringify(
+              {
+                mcpServers: {
+                  [BRAND.cliCommand]: {
+                    command: BRAND.cliCommand,
+                    args: ["mcp"],
+                  },
+                },
+              },
+              null,
+              2,
+            )}
+          />
+        </CardContent>
+      </Card>
 
       {creating ? (
         <CreateTokenDialog

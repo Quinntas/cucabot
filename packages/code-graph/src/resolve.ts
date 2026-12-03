@@ -1,7 +1,37 @@
 import { dirname } from "@cucabot/core";
+import { Predicate } from "effect";
 import type { LanguageId } from "./languages.ts";
 
 const JS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+export interface PathAlias {
+  /** Directory containing the tsconfig/package.json that defined this alias ("" for repo root). */
+  readonly scopeDir: string;
+  /** Literal prefix before `*` (or full pattern when `hasWildcard` is false). */
+  readonly prefix: string;
+  /** Literal suffix after `*` (empty when no wildcard). */
+  readonly suffix: string;
+  readonly hasWildcard: boolean;
+  /** Resolved base directory for targets (repo-relative). */
+  readonly baseDir: string;
+  readonly targets: ReadonlyArray<string>;
+}
+
+export interface WorkspacePackageEntry {
+  readonly name: string;
+  readonly dir: string;
+  readonly entry: string | undefined;
+}
+
+export interface ResolveContext {
+  readonly aliases: ReadonlyArray<PathAlias>;
+  readonly packages: ReadonlyMap<string, WorkspacePackageEntry>;
+}
+
+export const EMPTY_RESOLVE_CONTEXT: ResolveContext = {
+  aliases: [],
+  packages: new Map(),
+};
 
 const normalize = (path: string): string =>
   path
@@ -20,17 +50,266 @@ const join = (...parts: ReadonlyArray<string>): string =>
 const firstExisting = (files: ReadonlySet<string>, candidates: ReadonlyArray<string>) =>
   candidates.find((candidate) => files.has(candidate));
 
-const resolveJs = (from: string, specifier: string, files: ReadonlySet<string>) => {
-  if (!specifier.startsWith(".")) {
-    return undefined;
-  }
-  const base = join(dirname(from), specifier);
+const resolveTargetPath = (base: string, files: ReadonlySet<string>): string | undefined => {
   const withoutJsExtension = base.replace(/\.[cm]?jsx?$/, "");
   return firstExisting(files, [
     base,
     ...JS_EXTENSIONS.map((extension) => `${withoutJsExtension}${extension}`),
     ...JS_EXTENSIONS.map((extension) => `${base}/index${extension}`),
   ]);
+};
+
+const stripJsonComments = (text: string): string =>
+  text
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:\\])\/\/.*$/gm, "$1")
+    .replace(/,\s*([}\]])/g, "$1");
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  Predicate.isObject(value) && !Array.isArray(value);
+
+const parseJsonLoose = (text: string): Readonly<Record<string, unknown>> | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(stripJsonComments(text));
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const toAlias = (
+  scopeDir: string,
+  baseDir: string,
+  pattern: string,
+  targets: ReadonlyArray<string>,
+): PathAlias => {
+  const star = pattern.indexOf("*");
+  return star === -1
+    ? { scopeDir, prefix: pattern, suffix: "", hasWildcard: false, baseDir, targets }
+    : {
+        scopeDir,
+        prefix: pattern.slice(0, star),
+        suffix: pattern.slice(star + 1),
+        hasWildcard: true,
+        baseDir,
+        targets,
+      };
+};
+
+/** Pure: extracts `compilerOptions.paths` aliases from a tsconfig file. */
+export const parseTsConfigPaths = (
+  tsconfigPath: string,
+  content: string,
+): ReadonlyArray<PathAlias> => {
+  const parsed = parseJsonLoose(content);
+  const opts = parsed?.["compilerOptions"];
+  if (!isRecord(opts)) {
+    return [];
+  }
+  const paths = opts["paths"];
+  if (!isRecord(paths)) {
+    return [];
+  }
+  const scopeDir = dirname(tsconfigPath);
+  const baseUrl = typeof opts["baseUrl"] === "string" ? opts["baseUrl"] : ".";
+  const baseDir = join(scopeDir, baseUrl);
+  const aliases: Array<PathAlias> = [];
+  for (const [pattern, rawTargets] of Object.entries(paths)) {
+    if (!Array.isArray(rawTargets)) {
+      continue;
+    }
+    const targets = rawTargets.filter((item): item is string => typeof item === "string");
+    if (targets.length > 0) {
+      aliases.push(toAlias(scopeDir, baseDir, pattern, targets));
+    }
+  }
+  return aliases;
+};
+
+const extractExportTarget = (value: unknown): string | undefined => {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (isRecord(value)) {
+    for (const key of ["types", "import", "bun", "default", "require"]) {
+      const candidate = extractExportTarget(value[key]);
+      if (candidate !== undefined) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+};
+
+/** Pure: extracts workspace package entrypoint and `#imports` aliases from a `package.json`. */
+export const parsePackageManifest = (
+  packageJsonPath: string,
+  content: string,
+  files: ReadonlySet<string>,
+): {
+  readonly pkg: WorkspacePackageEntry | undefined;
+  readonly aliases: ReadonlyArray<PathAlias>;
+} => {
+  const parsed = parseJsonLoose(content);
+  if (parsed === undefined) {
+    return { pkg: undefined, aliases: [] };
+  }
+  const dir = dirname(packageJsonPath);
+  const aliases: Array<PathAlias> = [];
+
+  const rawImports = parsed["imports"];
+  if (isRecord(rawImports)) {
+    for (const [pattern, targetValue] of Object.entries(rawImports)) {
+      const target = extractExportTarget(targetValue);
+      if (target !== undefined) {
+        aliases.push(toAlias(dir, dir, pattern, [target]));
+      }
+    }
+  }
+
+  const name = typeof parsed["name"] === "string" ? parsed["name"] : undefined;
+  if (name === undefined || dir === "") {
+    return { pkg: undefined, aliases };
+  }
+  const rawExports = parsed["exports"];
+  const rootExport =
+    typeof rawExports === "string"
+      ? rawExports
+      : isRecord(rawExports)
+        ? extractExportTarget(rawExports["."])
+        : undefined;
+  const rawMain =
+    rootExport ??
+    (typeof parsed["module"] === "string"
+      ? parsed["module"]
+      : typeof parsed["main"] === "string"
+        ? parsed["main"]
+        : undefined);
+  const entryCandidates = [
+    ...(rawMain === undefined ? [] : [join(dir, rawMain)]),
+    join(dir, "src/index.ts"),
+    join(dir, "src/index.tsx"),
+    join(dir, "src/index.js"),
+    join(dir, "index.ts"),
+    join(dir, "index.js"),
+  ];
+  const entry = entryCandidates
+    .map((candidate) => resolveTargetPath(candidate, files))
+    .find((resolved) => resolved !== undefined);
+
+  return { pkg: { name, dir, entry }, aliases };
+};
+
+/** Pure: builds a `ResolveContext` from repo config files (`tsconfig*.json`, `package.json`). */
+export const buildResolveContext = (
+  configs: ReadonlyMap<string, string>,
+  files: ReadonlySet<string>,
+): ResolveContext => {
+  const aliases: Array<PathAlias> = [];
+  const packages = new Map<string, WorkspacePackageEntry>();
+  for (const [path, content] of configs.entries()) {
+    const fileName = path.split("/").at(-1) ?? "";
+    if (/^tsconfig(?:\.[^/]+)?\.json$/i.test(fileName)) {
+      aliases.push(...parseTsConfigPaths(path, content));
+    } else if (fileName === "package.json") {
+      const { pkg, aliases: pkgAliases } = parsePackageManifest(path, content, files);
+      aliases.push(...pkgAliases);
+      if (pkg !== undefined) {
+        packages.set(pkg.name, pkg);
+      }
+    }
+  }
+  // Prefer deeper scope directories first so package-local tsconfig/imports override root.
+  aliases.sort((left, right) => right.scopeDir.length - left.scopeDir.length);
+  return { aliases, packages };
+};
+
+const inScope = (from: string, scopeDir: string): boolean =>
+  scopeDir === "" || from === scopeDir || from.startsWith(`${scopeDir}/`);
+
+const resolveAlias = (
+  from: string,
+  specifier: string,
+  files: ReadonlySet<string>,
+  context: ResolveContext,
+): string | undefined => {
+  for (const alias of context.aliases) {
+    if (!inScope(from, alias.scopeDir)) {
+      continue;
+    }
+    if (!alias.hasWildcard) {
+      if (specifier !== alias.prefix) {
+        continue;
+      }
+      for (const target of alias.targets) {
+        const resolved = resolveTargetPath(join(alias.baseDir, target), files);
+        if (resolved !== undefined) {
+          return resolved;
+        }
+      }
+      continue;
+    }
+    if (
+      !specifier.startsWith(alias.prefix) ||
+      (alias.suffix !== "" && !specifier.endsWith(alias.suffix))
+    ) {
+      continue;
+    }
+    const matched = specifier.slice(
+      alias.prefix.length,
+      alias.suffix === "" ? undefined : specifier.length - alias.suffix.length,
+    );
+    for (const target of alias.targets) {
+      const expanded = target.replace("*", matched);
+      const resolved = resolveTargetPath(join(alias.baseDir, expanded), files);
+      if (resolved !== undefined) {
+        return resolved;
+      }
+    }
+  }
+  return undefined;
+};
+
+const resolveWorkspacePackage = (
+  specifier: string,
+  files: ReadonlySet<string>,
+  context: ResolveContext,
+): string | undefined => {
+  const exact = context.packages.get(specifier);
+  if (exact?.entry !== undefined) {
+    return exact.entry;
+  }
+  for (const [name, pkg] of context.packages.entries()) {
+    if (!specifier.startsWith(`${name}/`)) {
+      continue;
+    }
+    const subpath = specifier.slice(name.length + 1);
+    const resolved =
+      resolveTargetPath(join(pkg.dir, "src", subpath), files) ??
+      resolveTargetPath(join(pkg.dir, subpath), files);
+    if (resolved !== undefined) {
+      return resolved;
+    }
+  }
+  return undefined;
+};
+
+const resolveJs = (
+  from: string,
+  specifier: string,
+  files: ReadonlySet<string>,
+  context?: ResolveContext,
+) => {
+  if (specifier.startsWith(".")) {
+    return resolveTargetPath(join(dirname(from), specifier), files);
+  }
+  if (context === undefined) {
+    return undefined;
+  }
+  return (
+    resolveAlias(from, specifier, files, context) ??
+    resolveWorkspacePackage(specifier, files, context)
+  );
 };
 
 const resolvePython = (from: string, specifier: string, files: ReadonlySet<string>) => {
@@ -101,12 +380,13 @@ export const resolveImport = (
   from: string,
   specifier: string,
   files: ReadonlySet<string>,
+  context?: ResolveContext,
 ): string | undefined => {
   switch (language) {
     case "typescript":
     case "tsx":
     case "javascript":
-      return resolveJs(from, specifier, files);
+      return resolveJs(from, specifier, files, context);
     case "python":
       return resolvePython(from, specifier, files);
     case "go":

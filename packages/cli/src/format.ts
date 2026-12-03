@@ -36,6 +36,9 @@ export const formatReviewOutput = (result: CliReviewResponse): string => {
           ? `${finding.path}:${finding.line}-${finding.endLine}`
           : `${finding.path}:${finding.line}`;
       lines.push("", `${badge}${blocker} ${loc} — ${finding.title}`, `  ${finding.explanation}`);
+      if (finding.impact !== undefined && finding.impact.trim() !== "") {
+        lines.push(`  Why it matters: ${finding.impact.trim()}`);
+      }
       if (finding.suggestion !== null && finding.suggestion.trim() !== "") {
         lines.push("  Suggested fix:");
         for (const row of finding.suggestion.split("\n")) {

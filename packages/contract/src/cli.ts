@@ -75,6 +75,7 @@ export const CliReviewInput = Schema.Struct({
   repoId: Schema.optionalKey(Schema.Number),
   diff: Schema.NonEmptyString,
   files: Schema.optionalKey(Schema.Array(CliFileSnapshot)),
+  instructionFiles: Schema.optionalKey(Schema.Array(CliFileSnapshot)),
   title: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
   sensitivity: Schema.optionalKey(Sensitivity),
@@ -91,6 +92,7 @@ export const CliFindingView = Schema.Struct({
   confidence: Schema.Number,
   title: Schema.String,
   explanation: Schema.String,
+  impact: Schema.optionalKey(Schema.String),
   suggestion: Nullable(Schema.String),
 });
 export type CliFindingView = typeof CliFindingView.Type;

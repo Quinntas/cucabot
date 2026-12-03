@@ -1,12 +1,23 @@
-import { buildReviewContext, CodeGraph, emptyContext, renderContext } from "@cucabot/code-graph";
+import {
+  buildReviewContext,
+  CodeGraph,
+  emptyContext,
+  extractEnclosingItems,
+  filterContextForFiles,
+  renderContext,
+  type ReviewContext,
+  sliceLines,
+} from "@cucabot/code-graph";
 import type { RepoConfig, ReviewSettings } from "@cucabot/config";
 import { BRAND } from "@cucabot/contract";
 import type { DbError } from "@cucabot/db";
 import {
   type ChangedFile,
+  changedLineRanges,
   type GitHubClient,
   type GitHubError,
   type PullRequest,
+  renderNumberedDiff,
   type RepoCoordinates,
   toChangedFile,
 } from "@cucabot/github";
@@ -14,27 +25,52 @@ import {
   emptyBundle,
   Guidelines,
   guidelineFooter,
+  type InstructionFile,
   renderGuidelines,
+  selectInstructionFiles,
   selectPatternRules,
   selectRepoGuidelines,
   selectSharedRules,
 } from "@cucabot/guidelines";
-import type { Llm, LlmError } from "@cucabot/llm";
+import { diffUsage, type Llm, type LlmError, type LlmUsage, readLlmUsage } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import { scanSecrets } from "@cucabot/security";
 import { Cause, Clock, Context, Effect, Exit, Layer, Option, Predicate, Result } from "effect";
 import { randomUUID } from "node:crypto";
-import { type PreparedFinding, type ReviewFinding, ReviewPassResult } from "./finding.ts";
+import {
+  findingFingerprint,
+  FixedVerificationResult,
+  matchesPriorFinding,
+  type PreparedFinding,
+  type PriorFindingSummary,
+  type ReviewFinding,
+  ReviewPassResult,
+} from "./finding.ts";
 import {
   addedText,
   applyReviewLimits,
   batchFiles,
   type OmittedFile,
+  removedFiles,
   reviewableFiles,
 } from "./plan.ts";
-import { postProcess } from "./postprocess.ts";
-import { reviewPasses, reviewPrompt, systemPrompt } from "./prompts.ts";
-import { draftComments, renderReviewBody } from "./render.ts";
+import { dedupe, passesThreshold, postProcess } from "./postprocess.ts";
+import {
+  FIXED_VERIFICATION_SYSTEM,
+  type FixedVerificationCandidate,
+  fixedVerificationPrompt,
+  reviewPasses,
+  reviewPrompt,
+  systemPrompt,
+  VERIFICATION_SYSTEM,
+  verificationPrompt,
+} from "./prompts.ts";
+import {
+  buildAgentPrompt,
+  buildCheckRunOutput,
+  draftComments,
+  renderReviewBody,
+} from "./render.ts";
 import { type FindingRow, type PullRequestRow, ReviewStore } from "./ReviewStore.ts";
 import { decideVerdict, reviewEvent, type Verdict } from "./verdict.ts";
 
@@ -63,6 +99,12 @@ export interface LocalReviewRequest {
   readonly repoId?: number;
   readonly files: ReadonlyArray<ChangedFile>;
   readonly fileContents: ReadonlyMap<string, string>;
+  /** Optional local instruction files (e.g. `REVIEW.md`) collected by the CLI. */
+  readonly instructionFiles?: ReadonlyArray<InstructionFile>;
+  /** Optional fallback reader (e.g. GitHub API) for non-changed definition/caller files. */
+  readonly fallbackReadFile?: (path: string) => Effect.Effect<Option.Option<string>, GitHubError>;
+  /** Extra ad-hoc guidelines (used by the Guideline Playground dry-run). */
+  readonly extraGuidelines?: ReadonlyArray<{ readonly title: string; readonly content: string }>;
   readonly title: string;
   readonly description: string;
   readonly config: RepoConfig;
@@ -80,6 +122,8 @@ export interface LocalReviewOutcome {
     readonly preview: string;
   }>;
   readonly guidelinesApplied: ReadonlyArray<string>;
+  readonly memoriesApplied: ReadonlyArray<string>;
+  readonly usage: LlmUsage;
   readonly model: string;
   readonly durationMillis: number;
   /** Files left out by the review limits. */
@@ -106,6 +150,7 @@ export type ReviewOutcome =
 const BATCH_TOKENS = 24_000;
 const PASS_CONCURRENCY = 3;
 const MAX_REACTION_CHECKS = 30;
+const VERIFY_EXCERPT_RADIUS = 25;
 const FINDING_MARKER = new RegExp(`<!-- ${BRAND.commentMarker}:finding:([a-f0-9]+) -->`);
 
 /** Pure: reasons an automatic review should not run. */
@@ -133,18 +178,24 @@ export const exclusionReason = (
 };
 
 interface Scope {
+  readonly allFiles: ReadonlyArray<ChangedFile>;
   readonly files: ReadonlyArray<ChangedFile>;
   readonly incremental: boolean;
   /** Paths changed since the previous review (incremental reviews only). */
   readonly touchedSinceLastReview: ReadonlySet<string>;
+  /** Paths explicitly removed since the previous review (incremental reviews only). */
+  readonly removedSinceLastReview: ReadonlySet<string>;
+  /** Diff patches per path from the incremental comparison, when available. */
+  readonly incrementalPatches: ReadonlyMap<string, string>;
 }
 
 interface SharedPrompt {
   readonly title: string;
   readonly description: string;
-  readonly context: string;
+  readonly reviewContext: ReviewContext;
   readonly guidelines: string;
   readonly memories: string;
+  readonly removedFiles: ReadonlyArray<string>;
 }
 
 /** Changed files of a pull request, parsed into hunks. */
@@ -166,7 +217,14 @@ const scopeFor = (
 ): Effect.Effect<Result.Result<Scope, string>, GitHubError> =>
   Effect.gen(function* () {
     const all = yield* pullChangedFiles(request.client, request.coordinates, request.number);
-    const full: Scope = { files: all, incremental: false, touchedSinceLastReview: new Set() };
+    const full: Scope = {
+      allFiles: all,
+      files: all,
+      incremental: false,
+      touchedSinceLastReview: new Set(),
+      removedSinceLastReview: new Set(),
+      incrementalPatches: new Map(),
+    };
     const last = row.lastReviewedSha;
     if (request.mode === "full" || last === null) {
       return Result.succeed(full);
@@ -184,14 +242,25 @@ const scopeFor = (
       return Result.succeed(full);
     }
     const touched = new Set(comparison.files.map((file) => file.filename));
+    const removedSinceLastReview = new Set(
+      comparison.files.filter((file) => file.status === "removed").map((file) => file.filename),
+    );
+    const incrementalPatches = new Map(
+      comparison.files.flatMap((file) =>
+        file.patch === undefined ? [] : [[file.filename, file.patch] as const],
+      ),
+    );
     return Result.succeed({
+      allFiles: all,
       files: all.filter((file) => touched.has(file.path)),
       incremental: true,
       touchedSinceLastReview: touched,
+      removedSinceLastReview,
+      incrementalPatches,
     });
   });
 
-/** Runs every review pass over every batch; tolerates partial failures. */
+/** Runs every review pass over every batch (prefix-cache friendly); tolerates partial failures. */
 const runPasses = (
   llm: Llm,
   sensitivity: ReviewSettings["sensitivity"],
@@ -199,18 +268,34 @@ const runPasses = (
   shared: SharedPrompt,
 ) =>
   Effect.gen(function* () {
-    const tasks = batchFiles(files, BATCH_TOKENS).flatMap((batch) =>
-      reviewPasses(sensitivity).map((pass) =>
+    const batches = batchFiles(files, BATCH_TOKENS);
+    const passes = reviewPasses(sensitivity, files);
+    const tasks = batches.flatMap((batch) => {
+      const batchPaths = new Set(batch.map((file) => file.path));
+      const scopedContext =
+        batches.length === 1
+          ? renderContext(shared.reviewContext)
+          : renderContext(filterContextForFiles(shared.reviewContext, batchPaths));
+      return passes.map((pass) =>
         llm
           .generateObject({
             name: `review_${pass.id}`,
             schema: ReviewPassResult,
             system: systemPrompt(pass),
-            prompt: reviewPrompt({ ...shared, files: batch }),
+            prompt: reviewPrompt({
+              title: shared.title,
+              description: shared.description,
+              files: batch,
+              context: scopedContext,
+              guidelines: shared.guidelines,
+              memories: shared.memories,
+              removedFiles: shared.removedFiles,
+              pass,
+            }),
           })
           .pipe(Effect.map((result) => result.findings)),
-      ),
-    );
+      );
+    });
     const results = yield* Effect.forEach(tasks, (task) => Effect.result(task), {
       concurrency: PASS_CONCURRENCY,
     });
@@ -229,6 +314,183 @@ const runPasses = (
     return successes.flat() satisfies ReadonlyArray<ReviewFinding>;
   });
 
+/**
+ * Skeptical verification pass: checks candidate findings against actual source
+ * file excerpts around each cited line to eliminate false positives, tighten
+ * prose, and calibrate severity/blocker flags. Falls back cleanly on failure.
+ */
+const verifyCandidates = <E>(input: {
+  readonly llm: Llm;
+  readonly title: string;
+  readonly candidates: ReadonlyArray<ReviewFinding>;
+  readonly files: ReadonlyArray<ChangedFile>;
+  readonly sensitivity: ReviewSettings["sensitivity"];
+  readonly guidelines: string;
+  readonly memories: string;
+  readonly readFile: (path: string) => Effect.Effect<Option.Option<string>, E>;
+}) =>
+  Effect.gen(function* () {
+    const filePaths = new Set(input.files.map((file) => file.path));
+    const prelim = dedupe(
+      input.candidates
+        .filter((finding) => filePaths.has(finding.path))
+        .filter((finding) => passesThreshold(finding, input.sensitivity)),
+    );
+    if (prelim.length === 0) {
+      return prelim;
+    }
+    const excerptFiles = [...new Set(prelim.map((finding) => finding.path))];
+    const contents = yield* Effect.forEach(
+      excerptFiles,
+      (path) =>
+        input.readFile(path).pipe(
+          Effect.map((content) => [path, Option.getOrUndefined(content)] as const),
+          Effect.orElseSucceed(() => [path, undefined] as const),
+        ),
+      { concurrency: 4 },
+    );
+    const sourceByPath = new Map(contents);
+    const enriched = prelim.map((finding) => {
+      const source = sourceByPath.get(finding.path);
+      const excerpt =
+        source === undefined
+          ? ""
+          : sliceLines(
+              source,
+              Math.max(1, finding.line - VERIFY_EXCERPT_RADIUS),
+              (finding.endLine ?? finding.line) + VERIFY_EXCERPT_RADIUS,
+            );
+      return { finding, excerpt };
+    });
+
+    const verified = yield* input.llm
+      .generateObject({
+        name: "review_verify",
+        schema: ReviewPassResult,
+        system: VERIFICATION_SYSTEM,
+        prompt: verificationPrompt({
+          title: input.title,
+          candidates: enriched,
+          guidelines: input.guidelines,
+          memories: input.memories,
+        }),
+      })
+      .pipe(
+        Effect.map((result) => result.findings),
+        Effect.catchTag("LlmError", (error) =>
+          Effect.logWarning(`Verification pass failed, keeping candidates: ${error.message}`).pipe(
+            Effect.as(prelim),
+          ),
+        ),
+      );
+    return verified;
+  });
+
+const FIXED_EXCERPT_RADIUS = 35;
+
+/**
+ * Explicitly verifies whether previously open findings were actually fixed at the
+ * new head commit. Fails safe to `[]` so unrelated edits or transient errors never
+ * close still-valid GitHub review threads.
+ */
+const verifyResolvedFindings = <E>(input: {
+  readonly llm: Llm;
+  readonly title: string;
+  readonly candidates: ReadonlyArray<FindingRow>;
+  readonly allFiles: ReadonlyArray<ChangedFile>;
+  readonly removedSinceLastReview: ReadonlySet<string>;
+  readonly incrementalPatches: ReadonlyMap<string, string>;
+  readonly readFile: (path: string) => Effect.Effect<Option.Option<string>, E>;
+}): Effect.Effect<ReadonlyArray<FindingRow>> =>
+  Effect.gen(function* () {
+    if (input.candidates.length === 0) {
+      return [];
+    }
+    type FileLookup =
+      | { readonly _tag: "found"; readonly source: string }
+      | { readonly _tag: "missing" }
+      | { readonly _tag: "failed" };
+    const fileByPath = new Map(input.allFiles.map((file) => [file.path, file] as const));
+    const uniquePaths = [...new Set(input.candidates.map((item) => item.path))];
+    const contents = yield* Effect.forEach(
+      uniquePaths,
+      (path) =>
+        input.readFile(path).pipe(
+          Effect.map((content): readonly [string, FileLookup] => [
+            path,
+            Option.match(content, {
+              onNone: () => ({ _tag: "missing" }),
+              onSome: (source) => ({ _tag: "found", source }),
+            }),
+          ]),
+          Effect.orElseSucceed((): readonly [string, FileLookup] => [path, { _tag: "failed" }]),
+        ),
+      { concurrency: 4 },
+    );
+    const lookupByPath = new Map(contents);
+
+    const verifiable: Array<FixedVerificationCandidate> = [];
+    for (const item of input.candidates) {
+      const file = fileByPath.get(item.path);
+      const lookup = lookupByPath.get(item.path) ?? { _tag: "failed" };
+      const removed = file?.status === "removed" || input.removedSinceLastReview.has(item.path);
+      const source = lookup._tag === "found" ? lookup.source : undefined;
+      const excerpt =
+        source === undefined
+          ? ""
+          : item.line === null
+            ? sliceLines(source, 1, FIXED_EXCERPT_RADIUS * 2)
+            : sliceLines(
+                source,
+                Math.max(1, item.line - FIXED_EXCERPT_RADIUS),
+                item.line + FIXED_EXCERPT_RADIUS,
+              );
+      const diff =
+        input.incrementalPatches.get(item.path) ??
+        (file === undefined ? "" : renderNumberedDiff(file));
+      if (!removed && (lookup._tag === "failed" || (excerpt === "" && diff === ""))) {
+        continue;
+      }
+      verifiable.push({
+        fingerprint: item.fingerprint,
+        path: item.path,
+        line: item.line,
+        category: item.category,
+        title: item.title,
+        body: item.body,
+        removed,
+        excerpt,
+        diff: diff.slice(0, 4_000),
+      });
+    }
+    if (verifiable.length === 0) {
+      return [];
+    }
+
+    const result = yield* input.llm
+      .generateObject({
+        name: "review_verify_fixed",
+        schema: FixedVerificationResult,
+        system: FIXED_VERIFICATION_SYSTEM,
+        prompt: fixedVerificationPrompt({
+          title: input.title,
+          candidates: verifiable,
+        }),
+      })
+      .pipe(
+        Effect.map(
+          (res) =>
+            new Set(res.results.filter((entry) => entry.fixed).map((entry) => entry.fingerprint)),
+        ),
+        Effect.catchTag("LlmError", (error) =>
+          Effect.logWarning(
+            `Fixed-finding verification failed, keeping threads open: ${error.message}`,
+          ).pipe(Effect.as(new Set<string>())),
+        ),
+      );
+    return input.candidates.filter((item) => result.has(item.fingerprint));
+  });
+
 const supersededReview = (reviewedSha: string, latestSha: string) =>
   ({
     _tag: "Superseded",
@@ -237,7 +499,7 @@ const supersededReview = (reviewedSha: string, latestSha: string) =>
     latestSha,
   }) satisfies ReviewOutcome;
 
-/** Posts the review (falling back to a body-only review on 422) and maps comment ids. */
+/** Posts the review (retrying single-line anchors then body-only on 422) and maps comment ids. */
 const postReview = (
   request: ReviewRequest,
   pull: PullRequest,
@@ -246,31 +508,61 @@ const postReview = (
   verdict: Verdict,
 ) =>
   Effect.gen(function* () {
-    const comments = draftComments(prepared, {
+    const renderOptions = {
       codeSuggestions: request.config.reviews.codeSuggestions,
-    });
+      reviewFixer: request.config.agents.reviewFixer,
+    };
+    const comments = draftComments(prepared, renderOptions);
+    const singleLineComments = draftComments(
+      prepared.map((finding) =>
+        finding.endLine !== null &&
+        finding.anchorLine !== undefined &&
+        finding.endLine > finding.anchorLine
+          ? { ...finding, endLine: null, suggestion: null }
+          : finding,
+      ),
+      renderOptions,
+    );
     const event = reviewEvent(verdict, request.config.reviews);
-    const create = (withComments: boolean) =>
+    const create = (
+      mode: "full" | "single-line" | "body-only",
+    ): Effect.Effect<
+      number,
+      GitHubError | Extract<ReviewOutcome, { readonly _tag: "Superseded" }>
+    > =>
       Effect.gen(function* () {
         const latest = yield* request.client.getPull(request.coordinates, request.number);
         if (latest.head.sha !== pull.head.sha) {
           return yield* Effect.fail(supersededReview(pull.head.sha, latest.head.sha));
         }
+        const selectedComments =
+          mode === "body-only" ? [] : mode === "single-line" ? singleLineComments : comments;
         return yield* request.client.createReview(request.coordinates, request.number, {
           commitId: pull.head.sha,
-          body: withComments
-            ? body
-            : `${body}\n\n${comments
-                .map((comment) => `---\n\`${comment.path}:${comment.line}\`\n\n${comment.body}`)
-                .join("\n\n")}`,
+          body:
+            mode === "body-only"
+              ? `${body}\n\n${comments
+                  .map((comment) => `---\n\`${comment.path}:${comment.line}\`\n\n${comment.body}`)
+                  .join("\n\n")}`
+              : body,
           event,
-          comments: withComments ? comments : [],
+          comments: selectedComments,
         });
       });
-    const reviewId = yield* create(true).pipe(
+
+    const hasMultiLine = comments.some((comment) => comment.startLine !== undefined);
+    const reviewId = yield* create("full").pipe(
       Effect.catchIf(
         (error) => error._tag === "GitHubError" && error.status === 422 && comments.length > 0,
-        () => create(false),
+        () =>
+          hasMultiLine
+            ? create("single-line").pipe(
+                Effect.catchIf(
+                  (error) => error._tag === "GitHubError" && error.status === 422,
+                  () => create("body-only"),
+                ),
+              )
+            : create("body-only"),
       ),
     );
     const posted = yield* request.client
@@ -288,6 +580,42 @@ const postReview = (
     }));
   });
 
+/** Best-effort auto-resolution of GitHub review threads for findings confirmed fixed in this review. */
+const resolveFixedThreads = (
+  request: ReviewRequest,
+  fixed: ReadonlyArray<FindingRow>,
+  headSha: string,
+) => {
+  const shortSha = headSha.slice(0, 7);
+  return Effect.forEach(
+    fixed.filter(
+      (finding): finding is FindingRow & { readonly commentId: number } =>
+        finding.commentId !== null,
+    ),
+    (finding) =>
+      request.client
+        .replyToReviewComment(
+          request.coordinates,
+          request.number,
+          finding.commentId,
+          `✅ Fixed in \`${shortSha}\`.`,
+        )
+        .pipe(
+          Effect.ignore,
+          Effect.andThen(
+            request.client
+              .resolveReviewThreadByCommentId(
+                request.coordinates,
+                request.number,
+                finding.commentId,
+              )
+              .pipe(Effect.ignore),
+          ),
+        ),
+    { concurrency: 4, discard: true },
+  );
+};
+
 const startCheck = (request: ReviewRequest, pull: PullRequest, fileCount: number) =>
   request.client
     .createCheckRun(request.coordinates, {
@@ -303,16 +631,35 @@ const publishCheck = (
   request: ReviewRequest,
   pull: PullRequest,
   verdict: Verdict,
-  findings: number,
+  prepared: ReadonlyArray<PreparedFinding>,
+  secrets: ReadonlyArray<{
+    readonly path: string;
+    readonly line: number;
+    readonly ruleId: string;
+    readonly title: string;
+    readonly preview: string;
+  }>,
+  reviewedFiles: number,
   checkRunId: Option.Option<number>,
+  detailsUrl?: string,
 ) => {
+  const output = buildCheckRunOutput({
+    verdict,
+    findings: prepared,
+    secrets,
+    reviewedFiles,
+    ...(detailsUrl === undefined ? {} : { detailsUrl }),
+  });
   const input = {
     name: BRAND.displayName,
     headSha: pull.head.sha,
     status: "completed" as const,
     conclusion: verdict === "ready_to_merge" ? ("success" as const) : ("neutral" as const),
-    title: verdict === "ready_to_merge" ? "Ready to merge" : "Needs changes",
-    summary: `${findings} finding(s)`,
+    ...(detailsUrl === undefined ? {} : { detailsUrl }),
+    title: output.title,
+    summary: output.summary,
+    ...(output.text === "" ? {} : { text: output.text }),
+    ...(output.annotations.length === 0 ? {} : { annotations: output.annotations }),
   };
   return (
     Option.isSome(checkRunId)
@@ -396,6 +743,33 @@ const thumbsDownComments = (request: ReviewRequest, previous: ReadonlyArray<Find
     { concurrency: 4 },
   ).pipe(Effect.map((ids) => ids.flat()));
 
+/** Builds lightweight file-header context even when the repository code graph is not indexed. */
+const unindexedContextFor = <E>(
+  files: ReadonlyArray<ChangedFile>,
+  readFile: (path: string) => Effect.Effect<Option.Option<string>, E>,
+): Effect.Effect<ReviewContext, E> =>
+  Effect.forEach(
+    files.filter((file) => file.hunks.length > 0).slice(0, 15),
+    (file) =>
+      readFile(file.path).pipe(
+        Effect.map((content) =>
+          Option.match(content, {
+            onNone: () => [],
+            onSome: (source) =>
+              extractEnclosingItems(file.path, source, changedLineRanges(file), []),
+          }),
+        ),
+      ),
+    { concurrency: 4 },
+  ).pipe(
+    Effect.map((nested): ReviewContext => ({
+      changedSymbols: [],
+      items: nested.flat(),
+      dependents: [],
+      tests: [],
+    })),
+  );
+
 export class Reviewer extends Context.Service<
   Reviewer,
   {
@@ -417,6 +791,13 @@ export class Reviewer extends Context.Service<
       readFile: (path: string) => Effect.Effect<Option.Option<string>, GitHubError>,
       config: RepoConfig,
     ): Effect.Effect<string, DbError | GitHubError>;
+    /** Structured graph context (including related tests & dependents) for summaries & reviews. */
+    structuredContextFor?(
+      repoId: number,
+      files: ReadonlyArray<ChangedFile>,
+      readFile: (path: string) => Effect.Effect<Option.Option<string>, GitHubError>,
+      config: RepoConfig,
+    ): Effect.Effect<ReviewContext, DbError | GitHubError>;
   }
 >()("@cucabot/review/Reviewer") {
   static readonly layer = Layer.effect(
@@ -427,28 +808,35 @@ export class Reviewer extends Context.Service<
       const memories = yield* Memories;
       const store = yield* ReviewStore;
 
-      const contextFor = (
+      const structuredContextFor = (
         repoId: number,
         files: ReadonlyArray<ChangedFile>,
         readFile: (path: string) => Effect.Effect<Option.Option<string>, GitHubError>,
         config: RepoConfig,
-      ) =>
+      ): Effect.Effect<ReviewContext, DbError | GitHubError> =>
         Effect.gen(function* () {
           if (!config.codeGraph.enabled || !(yield* graph.isIndexed(repoId))) {
-            return "";
+            return yield* unindexedContextFor(files, readFile);
           }
-          const context = yield* buildReviewContext({
+          return yield* buildReviewContext({
             repoId,
             files,
             readFile,
             depth: config.codeGraph.depth,
             budgetTokens: config.codeGraph.contextTokens,
           }).pipe(Effect.provideService(CodeGraph, graph));
-          return renderContext(context);
         });
+
+      const contextFor = (
+        repoId: number,
+        files: ReadonlyArray<ChangedFile>,
+        readFile: (path: string) => Effect.Effect<Option.Option<string>, GitHubError>,
+        config: RepoConfig,
+      ) => structuredContextFor(repoId, files, readFile, config).pipe(Effect.map(renderContext));
 
       const review = Effect.fn("Reviewer.review")(function* (request: ReviewRequest) {
         const startedAt = yield* Clock.currentTimeMillis;
+        const usageBefore = readLlmUsage(request.llm);
         const key = { repoId: request.repoId, number: request.number };
         const pull = yield* request.client.getPull(request.coordinates, request.number);
         if (request.expectedHeadSha !== undefined && pull.head.sha !== request.expectedHeadSha) {
@@ -486,10 +874,61 @@ export class Reviewer extends Context.Service<
           reviewableFiles(scope.success.files, request.config.reviews),
           request.config.reviews,
         );
+        const deletedPaths = removedFiles(scope.success.allFiles, request.config.reviews);
+        const fileCache = new Map<string, Option.Option<string>>();
+        const readFile = (path: string): Effect.Effect<Option.Option<string>, GitHubError> => {
+          const cached = fileCache.get(path);
+          if (cached !== undefined) {
+            return Effect.succeed(cached);
+          }
+          return request.client
+            .getFileContent(request.coordinates, path, pull.head.sha)
+            .pipe(Effect.tap((content) => Effect.sync(() => fileCache.set(path, content))));
+        };
         if (files.length === 0) {
           const latest = yield* request.client.getPull(request.coordinates, request.number);
           if (latest.head.sha !== pull.head.sha) {
             return supersededReview(pull.head.sha, latest.head.sha);
+          }
+          const emptyFixedScope = scope.success.incremental
+            ? scope.success.touchedSinceLastReview
+            : new Set(deletedPaths);
+          if (emptyFixedScope.size > 0) {
+            const previous = yield* store.findingsFor(key);
+            const thumbedDown = yield* thumbsDownComments(request, previous);
+            yield* store.setStatusByComments(thumbedDown, "dismissed");
+            const thumbedDownSet = new Set(thumbedDown);
+            const fixedCandidates = previous.filter(
+              (item) =>
+                item.status === "open" &&
+                (item.commentId === null || !thumbedDownSet.has(item.commentId)) &&
+                emptyFixedScope.has(item.path),
+            );
+            if (fixedCandidates.length > 0) {
+              const fixed = yield* verifyResolvedFindings({
+                llm: request.llm,
+                title: pull.title,
+                candidates: fixedCandidates,
+                allFiles: scope.success.allFiles,
+                removedSinceLastReview: scope.success.removedSinceLastReview,
+                incrementalPatches: scope.success.incrementalPatches,
+                readFile,
+              });
+              if (fixed.length > 0) {
+                const afterVerify = yield* request.client.getPull(
+                  request.coordinates,
+                  request.number,
+                );
+                if (afterVerify.head.sha !== pull.head.sha) {
+                  return supersededReview(pull.head.sha, afterVerify.head.sha);
+                }
+                yield* store.setStatus(
+                  fixed.map((item) => item.id),
+                  "fixed",
+                );
+                yield* resolveFixedThreads(request, fixed, pull.head.sha);
+              }
+            }
           }
           yield* markReviewed;
           return {
@@ -506,10 +945,9 @@ export class Reviewer extends Context.Service<
 
         const changedPaths = files.map((file) => file.path);
         const diffText = addedText(files);
-        const readFile = (path: string) =>
-          request.client.getFileContent(request.coordinates, path, pull.head.sha);
+
         return yield* Effect.gen(function* () {
-          const [bundle, learned, context] = yield* Effect.all(
+          const [bundle, learned, reviewContext, previous] = yield* Effect.all(
             [
               guidelines
                 .load({
@@ -530,49 +968,95 @@ export class Reviewer extends Context.Service<
                   ),
                 ),
               memories.relevant(request.installationId, request.repoId, changedPaths, diffText, 10),
-              contextFor(request.repoId, files, readFile, request.config).pipe(
-                Effect.catchTag("GitHubError", () => Effect.succeed(renderContext(emptyContext))),
+              structuredContextFor(request.repoId, files, readFile, request.config).pipe(
+                Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)),
               ),
+              store.findingsFor(key),
             ],
             { concurrency: "unbounded" },
           );
 
+          const memoriesText = renderMemories(learned);
           const raw = yield* runPasses(request.llm, request.config.reviews.sensitivity, files, {
             title: pull.title,
             description: pull.body ?? "",
-            context,
+            reviewContext,
             guidelines: bundle.text,
-            memories: renderMemories(learned),
+            memories: memoriesText,
+            removedFiles: deletedPaths,
           });
 
-          const previous = yield* store.findingsFor(key);
+          const verified = yield* verifyCandidates({
+            llm: request.llm,
+            title: pull.title,
+            candidates: raw,
+            files,
+            sensitivity: request.config.reviews.sensitivity,
+            guidelines: bundle.text,
+            memories: memoriesText,
+            readFile,
+          });
+
           // 👎 reactions do not emit webhooks, so they are collected before each review.
-          yield* store.setStatusByComments(
-            yield* thumbsDownComments(request, previous),
-            "dismissed",
-          );
+          const thumbedDown = yield* thumbsDownComments(request, previous);
+          yield* store.setStatusByComments(thumbedDown, "dismissed");
           const dismissed = yield* store.dismissedFingerprints(request.repoId);
+          const priorSummaries: ReadonlyArray<PriorFindingSummary> = previous.map((item) => ({
+            fingerprint: item.fingerprint,
+            path: item.path,
+            line: item.line,
+            category: item.category,
+            title: item.title,
+          }));
           const prepared = postProcess({
-            findings: raw,
+            findings: verified,
             files,
             settings: request.config.reviews,
             dismissed,
-            previouslyRaised: new Set(previous.map((finding) => finding.fingerprint)),
+            previouslyRaised: new Set(previous.map((item) => item.fingerprint)),
+            priorFindings: priorSummaries,
           });
           const secrets = request.config.agents.securityScan ? scanSecrets(files) : [];
           const verdict = secrets.length > 0 ? "needs_changes" : decideVerdict(prepared);
-          const raisedNow = new Set(prepared.map((finding) => finding.fingerprint));
-          const fixed = previous.filter(
-            (finding) =>
-              finding.status === "open" &&
-              scope.success.touchedSinceLastReview.has(finding.path) &&
-              !raisedNow.has(finding.fingerprint),
+          const reviewedPathSet = new Set([...changedPaths, ...deletedPaths]);
+          const fixedCheckScope = scope.success.incremental
+            ? scope.success.touchedSinceLastReview
+            : reviewedPathSet;
+          const thumbedDownSet = new Set(thumbedDown);
+          const fixedCandidates = previous.filter(
+            (item) =>
+              item.status === "open" &&
+              (item.commentId === null || !thumbedDownSet.has(item.commentId)) &&
+              fixedCheckScope.has(item.path) &&
+              !prepared.some((current) =>
+                matchesPriorFinding(
+                  current,
+                  {
+                    fingerprint: item.fingerprint,
+                    path: item.path,
+                    line: item.line,
+                    category: item.category,
+                    title: item.title,
+                  },
+                  current.fingerprint,
+                ),
+              ),
           );
+          const fixed = yield* verifyResolvedFindings({
+            llm: request.llm,
+            title: pull.title,
+            candidates: fixedCandidates,
+            allFiles: scope.success.allFiles,
+            removedSinceLastReview: scope.success.removedSinceLastReview,
+            incrementalPatches: scope.success.incrementalPatches,
+            readFile,
+          });
           const reviewId = randomUUID();
           const detailsUrl =
             request.publicUrl === undefined
               ? undefined
               : `${request.publicUrl.replace(/\/+$/, "")}/${request.installationId}/reviews/${reviewId}`;
+          const repoUrl = `https://github.com/${request.coordinates.owner}/${request.coordinates.repo}`;
           const completedAt = yield* Clock.currentTimeMillis;
           const body = renderReviewBody({
             verdict,
@@ -584,8 +1068,9 @@ export class Reviewer extends Context.Service<
             extraSections: request.extraSections ?? [],
             model: request.llm.model,
             headSha: pull.head.sha,
+            repoUrl,
             durationMillis: completedAt - startedAt,
-            resolvedTitles: fixed.map((finding) => finding.title),
+            resolvedTitles: fixed.map((item) => item.title),
             omittedFiles: omitted,
             ...(detailsUrl === undefined ? {} : { detailsUrl }),
           });
@@ -609,15 +1094,28 @@ export class Reviewer extends Context.Service<
           const fresh = saved.filter(({ finding }) => finding.placement !== "suppressed");
           yield* store.saveFindings(key, pull.head.sha, fresh);
 
-          yield* store.setStatus(
-            fixed.map((finding) => finding.id),
-            "fixed",
-          );
+          if (fixed.length > 0) {
+            yield* store.setStatus(
+              fixed.map((item) => item.id),
+              "fixed",
+            );
+            yield* resolveFixedThreads(request, fixed, pull.head.sha);
+          }
           yield* markReviewed;
-          yield* publishCheck(request, pull, verdict, prepared.length, checkRunId);
+          yield* publishCheck(
+            request,
+            pull,
+            verdict,
+            prepared,
+            secrets,
+            files.length,
+            checkRunId,
+            detailsUrl,
+          );
           checkCompleted = true;
 
           const finishedAt = yield* Clock.currentTimeMillis;
+          const usage = diffUsage(usageBefore, readLlmUsage(request.llm));
           const commentByFingerprint = new Map(
             saved
               .filter((entry) => entry.commentId !== null)
@@ -648,28 +1146,42 @@ export class Reviewer extends Context.Service<
               additions: files.reduce((sum, file) => sum + file.additions, 0),
               deletions: files.reduce((sum, file) => sum + file.deletions, 0),
               fixed: fixed.length,
-              resolvedTitles: fixed.map((finding) => finding.title),
+              resolvedTitles: fixed.map((item) => item.title),
               guidelinesApplied: bundle.footer,
+              memoriesApplied: learned.map(
+                (memory) =>
+                  `[${memory.category}${memory.repoId === null ? ", org norm" : ""}] ${memory.pattern}`,
+              ),
+              contextSummary: {
+                changedSymbols: reviewContext.changedSymbols.length,
+                relatedItems: reviewContext.items.length,
+                dependents: reviewContext.dependents.length,
+                tests: reviewContext.tests.length,
+              },
+              usage,
               secrets: secrets.map((secret) => ({
                 path: secret.path,
                 line: secret.line,
                 title: secret.title,
                 preview: secret.preview,
               })),
-              findings: prepared.map((finding) => ({
-                fingerprint: finding.fingerprint,
-                path: finding.path,
-                line: finding.line,
-                endLine: finding.endLine,
-                severity: finding.severity,
-                category: finding.category,
-                blocker: finding.blocker,
-                confidence: finding.confidence,
-                title: finding.title,
-                explanation: finding.explanation,
-                suggestion: finding.suggestion,
-                placement: finding.placement,
-                commentId: commentByFingerprint.get(finding.fingerprint) ?? null,
+              findings: prepared.map((item) => ({
+                fingerprint: item.fingerprint,
+                path: item.path,
+                line: item.line,
+                endLine: item.endLine,
+                severity: item.severity,
+                category: item.category,
+                blocker: item.blocker,
+                confidence: item.confidence,
+                title: item.title,
+                explanation: item.explanation,
+                impact: item.impact,
+                suggestion: item.suggestion,
+                diffSnippet: item.diffSnippet ?? null,
+                agentPrompt: buildAgentPrompt(item),
+                placement: item.placement,
+                commentId: commentByFingerprint.get(item.fingerprint) ?? null,
               })),
             },
             durationMillis: finishedAt - startedAt,
@@ -695,6 +1207,7 @@ export class Reviewer extends Context.Service<
         request: LocalReviewRequest,
       ) {
         const startedAt = yield* Clock.currentTimeMillis;
+        const usageBefore = readLlmUsage(request.llm);
         const { files, omitted } = applyReviewLimits(
           reviewableFiles(request.files, request.config.reviews),
           request.config.reviews,
@@ -707,25 +1220,37 @@ export class Reviewer extends Context.Service<
             findings: [],
             secrets: [],
             guidelinesApplied: [],
+            memoriesApplied: [],
+            usage: diffUsage(usageBefore, readLlmUsage(request.llm)),
             model: request.llm.model,
             durationMillis: finishedAt - startedAt,
             omittedFiles: omitted,
           } satisfies LocalReviewOutcome;
         }
         const changedPaths = files.map((file) => file.path);
+        const deletedPaths = removedFiles(request.files, request.config.reviews);
         const diffText = addedText(files);
-        const readFile = (path: string) =>
-          Effect.succeed(Option.fromNullishOr(request.fileContents.get(path)));
-        const [shared, custom, learned, context, dismissed] = yield* Effect.all([
+        const readFile = (path: string): Effect.Effect<Option.Option<string>, GitHubError> => {
+          const local = request.fileContents.get(path);
+          if (local !== undefined) {
+            return Effect.succeed(Option.some(local));
+          }
+          return request.fallbackReadFile !== undefined
+            ? request.fallbackReadFile(path)
+            : Effect.succeed(Option.none());
+        };
+        const [shared, custom, learned, reviewContext, dismissed] = yield* Effect.all([
           guidelines.listSharedRules(request.installationId),
           guidelines.listRepoGuidelines(request.installationId, request.repoId),
           request.repoId === undefined
             ? Effect.succeed([])
             : memories.relevant(request.installationId, request.repoId, changedPaths, diffText, 10),
           request.repoId === undefined
-            ? Effect.succeed("")
-            : contextFor(request.repoId, files, readFile, request.config).pipe(
-                Effect.catchTag("GitHubError", () => Effect.succeed("")),
+            ? unindexedContextFor(files, readFile).pipe(
+                Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)),
+              )
+            : structuredContextFor(request.repoId, files, readFile, request.config).pipe(
+                Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)),
               ),
           request.repoId === undefined
             ? Effect.succeed(new Set<string>())
@@ -734,17 +1259,37 @@ export class Reviewer extends Context.Service<
         const applied = [
           ...selectSharedRules(shared, changedPaths, diffText),
           ...selectRepoGuidelines(changedPaths, custom),
+          ...selectInstructionFiles(changedPaths, request.instructionFiles ?? []),
           ...selectPatternRules(changedPaths, request.config.guidelines.patterns),
+          ...(request.extraGuidelines ?? []).map((extra) => ({
+            label: "Test guideline",
+            title: extra.title,
+            content: extra.content,
+            priority: 200,
+          })),
         ];
+        const guidelinesText = renderGuidelines(applied);
+        const memoriesText = renderMemories(learned);
         const raw = yield* runPasses(request.llm, request.config.reviews.sensitivity, files, {
           title: request.title,
           description: request.description,
-          context,
-          guidelines: renderGuidelines(applied),
-          memories: renderMemories(learned),
+          reviewContext,
+          guidelines: guidelinesText,
+          memories: memoriesText,
+          removedFiles: deletedPaths,
+        });
+        const verified = yield* verifyCandidates({
+          llm: request.llm,
+          title: request.title,
+          candidates: raw,
+          files,
+          sensitivity: request.config.reviews.sensitivity,
+          guidelines: guidelinesText,
+          memories: memoriesText,
+          readFile,
         });
         const prepared = postProcess({
-          findings: raw,
+          findings: verified,
           files,
           settings: request.config.reviews,
           dismissed,
@@ -756,7 +1301,7 @@ export class Reviewer extends Context.Service<
         return {
           verdict,
           reviewedFiles: files.length,
-          findings: prepared.filter((finding) => finding.placement !== "suppressed"),
+          findings: prepared.filter((item) => item.placement !== "suppressed"),
           secrets: secrets.map((secret) => ({
             path: secret.path,
             line: secret.line,
@@ -764,6 +1309,11 @@ export class Reviewer extends Context.Service<
             preview: secret.preview,
           })),
           guidelinesApplied: guidelineFooter(applied),
+          memoriesApplied: learned.map(
+            (memory) =>
+              `[${memory.category}${memory.repoId === null ? ", org norm" : ""}] ${memory.pattern}`,
+          ),
+          usage: diffUsage(usageBefore, readLlmUsage(request.llm)),
           model: request.llm.model,
           durationMillis: finishedAt - startedAt,
           omittedFiles: omitted,
@@ -775,7 +1325,10 @@ export class Reviewer extends Context.Service<
         reviewLocalDiff,
         changedFiles: pullChangedFiles,
         contextFor,
+        structuredContextFor,
       });
     }),
   );
 }
+
+export { findingFingerprint };
