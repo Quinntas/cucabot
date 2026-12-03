@@ -5,6 +5,7 @@ import {
   applyFileEdits,
   extractFailure,
   implicatedPaths,
+  isAllowedAdditionalFixPath,
   parseBump,
   renderReleaseNotes,
 } from "../src/index.ts";
@@ -39,6 +40,14 @@ describe("edits", () => {
     const failed = applyFileEdits(originals, [{ path: "c.ts", edits: [] }]);
     expect(Result.isFailure(failed)).toBe(true);
   });
+});
+
+test("additional review fixes require an explicitly provided, editable file", () => {
+  const allowed = new Set(["src/helper.ts", "src/../helper.ts", ".github/workflows/build.yml"]);
+  expect(isAllowedAdditionalFixPath("src/helper.ts", allowed)).toBe(true);
+  expect(isAllowedAdditionalFixPath("src/other.ts", allowed)).toBe(false);
+  expect(isAllowedAdditionalFixPath("src/../helper.ts", allowed)).toBe(false);
+  expect(isAllowedAdditionalFixPath(".github/workflows/build.yml", allowed)).toBe(false);
 });
 
 describe("ci logs", () => {

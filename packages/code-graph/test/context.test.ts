@@ -155,6 +155,24 @@ describe("import resolution with tsconfig paths and workspace packages", () => {
     expect(
       resolveImport("tsx", "apps/web/src/routes/home.tsx", "#components/page", files, ctx),
     ).toBe("apps/web/src/components/page.tsx");
+
+    const commentedTsconfig = [
+      "{",
+      "  /* compiler options */",
+      '  "compilerOptions": {',
+      '    "baseUrl": ".",',
+      '    "paths": { "@/*": ["src/*"] }, // path alias with /* inside string',
+      "  },",
+      '  "include": ["src/**/*.ts"], /* trailing glob contains */',
+      "}",
+    ].join("\n");
+    const commentedCtx = buildResolveContext(
+      new Map([["tsconfig.json", commentedTsconfig]]),
+      files,
+    );
+    expect(resolveImport("typescript", "src/app.ts", "@/utils/format", files, commentedCtx)).toBe(
+      "src/utils/format.ts",
+    );
   });
 
   test("needsFullReparse invalidates existing edges on full reindex or config changes", () => {

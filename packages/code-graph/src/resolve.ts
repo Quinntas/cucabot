@@ -61,9 +61,12 @@ const resolveTargetPath = (base: string, files: ReadonlySet<string>): string | u
 
 const stripJsonComments = (text: string): string =>
   text
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:\\])\/\/.*$/gm, "$1")
-    .replace(/,\s*([}\]])/g, "$1");
+    .replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (match) =>
+      match.startsWith('"') ? match : "",
+    )
+    .replace(/"(?:\\.|[^"\\])*"|,\s*([}\]])/g, (match, closing: string | undefined) =>
+      match.startsWith('"') ? match : (closing ?? ""),
+    );
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   Predicate.isObject(value) && !Array.isArray(value);

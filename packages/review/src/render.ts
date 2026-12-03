@@ -79,7 +79,14 @@ export const renderComment = (finding: PreparedFinding, options: RenderOptions):
     options.codeSuggestions && finding.placement === "inline" && finding.suggestion !== null
       ? `\n\n\`\`\`suggestion\n${finding.suggestion}\n\`\`\``
       : "";
-  const agentPrompt = `\n\n<details>\n<summary>🤖 Prompt for AI agent</summary>\n\n\`\`\`text\n${buildAgentPrompt(finding)}\n\`\`\`\n</details>`;
+  const promptText = buildAgentPrompt(finding);
+  const promptFence = "`".repeat(
+    Array.from(promptText.matchAll(/`{3,}/g)).reduce(
+      (max, match) => Math.max(max, match[0].length + 1),
+      3,
+    ),
+  );
+  const agentPrompt = `\n\n<details>\n<summary>🤖 Prompt for AI agent</summary>\n\n${promptFence}text\n${promptText}\n${promptFence}\n</details>`;
   const hints = [
     ...(options.reviewFixer === false ? [] : ['Reply `"fix this"` to commit a fix']),
     "👎 to dismiss",
@@ -233,7 +240,7 @@ export const buildCheckRunOutput = (input: {
   const findingAnnotations: ReadonlyArray<CheckRunAnnotation> = visible.map((finding) => ({
     path: finding.path,
     startLine: Math.max(1, finding.line),
-    endLine: Math.max(1, finding.endLine ?? finding.line),
+    endLine: Math.max(1, finding.line, finding.endLine ?? finding.line),
     level: isBlocking(finding)
       ? "failure"
       : finding.severity === "high" || finding.severity === "medium"
@@ -259,7 +266,8 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
   const visible = input.findings.filter((finding) => finding.placement !== "suppressed");
   const blockers = visible.filter(isBlocking);
   const nonBlockersInline = visible.filter(
-    (finding) => !isBlocking(finding) && finding.placement === "inline",
+    (finding) =>
+      !isBlocking(finding) && (finding.placement === "inline" || finding.anchorLine !== undefined),
   );
   const outside = input.findings.filter(
     (finding) => finding.placement === "outside-diff" && finding.anchorLine === undefined,

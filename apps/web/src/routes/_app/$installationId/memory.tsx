@@ -116,18 +116,22 @@ function CreateMemoryDialog({
     defaultValues,
     validators: { onChange: CreateMemorySchema },
     onSubmit: async ({ value }) => {
-      await api.createMemory(installationId, {
-        repoId,
-        category: value.category,
-        pattern: value.pattern,
-        rationale: value.rationale,
-        pathGlob: value.pathGlob.trim() === "" ? null : value.pathGlob.trim(),
-        pinned: true,
-        source: "dashboard",
-      });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.memoriesAll(installationId) });
-      toast.success("Memory created and pinned");
-      onClose();
+      try {
+        await api.createMemory(installationId, {
+          repoId,
+          category: value.category,
+          pattern: value.pattern,
+          rationale: value.rationale,
+          pathGlob: value.pathGlob.trim() === "" ? null : value.pathGlob.trim(),
+          pinned: true,
+          source: "dashboard",
+        });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.memoriesAll(installationId) });
+        toast.success("Memory created and pinned");
+        onClose();
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to create memory");
+      }
     },
   });
 

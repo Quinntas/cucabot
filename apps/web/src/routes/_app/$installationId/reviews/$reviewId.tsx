@@ -121,18 +121,22 @@ function TeachMemoryDialog({
     },
     validators: { onChange: TeachMemorySchema },
     onSubmit: async ({ value }) => {
-      await api.createMemory(installationId, {
-        repoId,
-        category: "convention",
-        pattern: value.pattern,
-        rationale: value.rationale,
-        pathGlob: value.pathGlob.trim() === "" ? null : value.pathGlob.trim(),
-        pinned: true,
-        source: `review finding (${finding.path})`,
-      });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.memoriesAll(installationId) });
-      toast.success("Saved to team memory");
-      onClose();
+      try {
+        await api.createMemory(installationId, {
+          repoId,
+          category: "convention",
+          pattern: value.pattern,
+          rationale: value.rationale,
+          pathGlob: value.pathGlob.trim() === "" ? null : value.pathGlob.trim(),
+          pinned: true,
+          source: `review finding (${finding.path})`,
+        });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.memoriesAll(installationId) });
+        toast.success("Saved to team memory");
+        onClose();
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to save memory");
+      }
     },
   });
 

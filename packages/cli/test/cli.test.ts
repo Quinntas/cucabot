@@ -10,6 +10,7 @@ import {
   assertRepoRelativePaths,
   collectDiff,
   diffFilePaths,
+  filterUnignoredPaths,
   parseGitHubRemote,
   readFileSnapshots,
   resolveCommitRef,
@@ -49,6 +50,19 @@ describe("Git remote & diff helpers", () => {
         repo: "cucabot",
       },
     );
+  });
+
+  it("excludes ignored paths from graph snapshots", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cucabot-ignored-"));
+    try {
+      expect(Bun.spawnSync(["git", "init", "-q"], { cwd: root }).exitCode).toBe(0);
+      writeFileSync(join(root, ".gitignore"), ".env.local\n");
+      writeFileSync(join(root, ".env.local"), "TEST_VALUE=placeholder\n");
+      writeFileSync(join(root, "app.ts"), "export {};\n");
+      expect(await filterUnignoredPaths(root, [".env.local", "app.ts"])).toEqual(["app.ts"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("extracts changed file paths from unified diffs", () => {
@@ -191,6 +205,7 @@ describe("MCP stdio server protocol", () => {
       expect(() => assertRepoRelativePaths(repoDir, ["../secret.txt"])).toThrow();
       expect(() => assertRepoRelativePaths(repoDir, [outsideFile])).toThrow();
       expect(() => assertRepoRelativePaths(repoDir, ["/etc/passwd"])).toThrow();
+      expect(() => assertRepoRelativePaths(repoDir, [".git/config"])).toThrow();
       expect(() => assertRepoRelativePaths(repoDir, ["src/ok.ts"])).not.toThrow();
 
       let linked = false;

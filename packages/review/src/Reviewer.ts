@@ -314,6 +314,14 @@ const runPasses = (
     return successes.flat() satisfies ReadonlyArray<ReviewFinding>;
   });
 
+const VERIFY_BATCH_SIZE = 12;
+const MAX_VERIFY_SPAN = 60;
+
+const chunkItems = <T>(items: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArray<T>> =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
+    items.slice(index * size, (index + 1) * size),
+  );
+
 /**
  * Skeptical verification pass: checks candidate findings against actual source
  * file excerpts around each cited line to eliminate false positives, tighten
@@ -352,38 +360,48 @@ const verifyCandidates = <E>(input: {
     const sourceByPath = new Map(contents);
     const enriched = prelim.map((finding) => {
       const source = sourceByPath.get(finding.path);
+      const boundedEnd = Math.min(
+        finding.line + MAX_VERIFY_SPAN,
+        Math.max(finding.line, finding.endLine ?? finding.line),
+      );
       const excerpt =
         source === undefined
           ? ""
           : sliceLines(
               source,
               Math.max(1, finding.line - VERIFY_EXCERPT_RADIUS),
-              (finding.endLine ?? finding.line) + VERIFY_EXCERPT_RADIUS,
+              boundedEnd + VERIFY_EXCERPT_RADIUS,
             );
       return { finding, excerpt };
     });
 
-    const verified = yield* input.llm
-      .generateObject({
-        name: "review_verify",
-        schema: ReviewPassResult,
-        system: VERIFICATION_SYSTEM,
-        prompt: verificationPrompt({
-          title: input.title,
-          candidates: enriched,
-          guidelines: input.guidelines,
-          memories: input.memories,
-        }),
-      })
-      .pipe(
-        Effect.map((result) => result.findings),
-        Effect.catchTag("LlmError", (error) =>
-          Effect.logWarning(`Verification pass failed, keeping candidates: ${error.message}`).pipe(
-            Effect.as(prelim),
+    const batches = chunkItems(enriched, VERIFY_BATCH_SIZE);
+    const verifiedBatches = yield* Effect.forEach(
+      batches,
+      (batch) =>
+        input.llm
+          .generateObject({
+            name: "review_verify",
+            schema: ReviewPassResult,
+            system: VERIFICATION_SYSTEM,
+            prompt: verificationPrompt({
+              title: input.title,
+              candidates: batch,
+              guidelines: input.guidelines,
+              memories: input.memories,
+            }),
+          })
+          .pipe(
+            Effect.map((result) => result.findings),
+            Effect.catchTag("LlmError", (error) =>
+              Effect.logWarning(
+                `Verification pass failed, keeping candidates: ${error.message}`,
+              ).pipe(Effect.as(batch.map((entry) => entry.finding))),
+            ),
           ),
-        ),
-      );
-    return verified;
+      { concurrency: PASS_CONCURRENCY },
+    );
+    return verifiedBatches.flat();
   });
 
 const FIXED_EXCERPT_RADIUS = 35;
@@ -467,28 +485,34 @@ const verifyResolvedFindings = <E>(input: {
       return [];
     }
 
-    const result = yield* input.llm
-      .generateObject({
-        name: "review_verify_fixed",
-        schema: FixedVerificationResult,
-        system: FIXED_VERIFICATION_SYSTEM,
-        prompt: fixedVerificationPrompt({
-          title: input.title,
-          candidates: verifiable,
-        }),
-      })
-      .pipe(
-        Effect.map(
-          (res) =>
-            new Set(res.results.filter((entry) => entry.fixed).map((entry) => entry.fingerprint)),
-        ),
-        Effect.catchTag("LlmError", (error) =>
-          Effect.logWarning(
-            `Fixed-finding verification failed, keeping threads open: ${error.message}`,
-          ).pipe(Effect.as(new Set<string>())),
-        ),
-      );
-    return input.candidates.filter((item) => result.has(item.fingerprint));
+    const batches = chunkItems(verifiable, VERIFY_BATCH_SIZE);
+    const confirmedBatches = yield* Effect.forEach(
+      batches,
+      (batch) =>
+        input.llm
+          .generateObject({
+            name: "review_verify_fixed",
+            schema: FixedVerificationResult,
+            system: FIXED_VERIFICATION_SYSTEM,
+            prompt: fixedVerificationPrompt({
+              title: input.title,
+              candidates: batch,
+            }),
+          })
+          .pipe(
+            Effect.map((res) =>
+              res.results.filter((entry) => entry.fixed).map((entry) => entry.fingerprint),
+            ),
+            Effect.catchTag("LlmError", (error) =>
+              Effect.logWarning(
+                `Fixed-finding verification failed, keeping threads open: ${error.message}`,
+              ).pipe(Effect.as<ReadonlyArray<string>>([])),
+            ),
+          ),
+      { concurrency: PASS_CONCURRENCY },
+    );
+    const confirmed = new Set(confirmedBatches.flat());
+    return input.candidates.filter((item) => confirmed.has(item.fingerprint));
   });
 
 const supersededReview = (reviewedSha: string, latestSha: string) =>
@@ -587,11 +611,14 @@ const resolveFixedThreads = (
   headSha: string,
 ) => {
   const shortSha = headSha.slice(0, 7);
+  const withComments = fixed.filter(
+    (finding): finding is FindingRow & { readonly commentId: number } => finding.commentId !== null,
+  );
+  if (withComments.length === 0) {
+    return Effect.void;
+  }
   return Effect.forEach(
-    fixed.filter(
-      (finding): finding is FindingRow & { readonly commentId: number } =>
-        finding.commentId !== null,
-    ),
+    withComments,
     (finding) =>
       request.client
         .replyToReviewComment(
@@ -600,19 +627,18 @@ const resolveFixedThreads = (
           finding.commentId,
           `✅ Fixed in \`${shortSha}\`.`,
         )
-        .pipe(
-          Effect.ignore,
-          Effect.andThen(
-            request.client
-              .resolveReviewThreadByCommentId(
-                request.coordinates,
-                request.number,
-                finding.commentId,
-              )
-              .pipe(Effect.ignore),
-          ),
-        ),
+        .pipe(Effect.ignore),
     { concurrency: 4, discard: true },
+  ).pipe(
+    Effect.andThen(
+      request.client
+        .resolveReviewThreadsByCommentIds(
+          request.coordinates,
+          request.number,
+          withComments.map((finding) => finding.commentId),
+        )
+        .pipe(Effect.ignore),
+    ),
   );
 };
 
@@ -922,11 +948,8 @@ export class Reviewer extends Context.Service<
                 if (afterVerify.head.sha !== pull.head.sha) {
                   return supersededReview(pull.head.sha, afterVerify.head.sha);
                 }
-                yield* store.setStatus(
-                  fixed.map((item) => item.id),
-                  "fixed",
-                );
-                yield* resolveFixedThreads(request, fixed, pull.head.sha);
+                const updated = yield* store.markFixed(fixed.map((item) => item.id));
+                yield* resolveFixedThreads(request, updated, pull.head.sha);
               }
             }
           }
@@ -947,7 +970,7 @@ export class Reviewer extends Context.Service<
         const diffText = addedText(files);
 
         return yield* Effect.gen(function* () {
-          const [bundle, learned, reviewContext, previous] = yield* Effect.all(
+          const [bundle, learned, reviewContext] = yield* Effect.all(
             [
               guidelines
                 .load({
@@ -971,7 +994,6 @@ export class Reviewer extends Context.Service<
               structuredContextFor(request.repoId, files, readFile, request.config).pipe(
                 Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)),
               ),
-              store.findingsFor(key),
             ],
             { concurrency: "unbounded" },
           );
@@ -997,6 +1019,8 @@ export class Reviewer extends Context.Service<
             readFile,
           });
 
+          // Fetch prior findings fresh after LLM passes so concurrent dismissals are not overwritten.
+          const previous = yield* store.findingsFor(key);
           // 👎 reactions do not emit webhooks, so they are collected before each review.
           const thumbedDown = yield* thumbsDownComments(request, previous);
           yield* store.setStatusByComments(thumbedDown, "dismissed");
@@ -1094,13 +1118,8 @@ export class Reviewer extends Context.Service<
           const fresh = saved.filter(({ finding }) => finding.placement !== "suppressed");
           yield* store.saveFindings(key, pull.head.sha, fresh);
 
-          if (fixed.length > 0) {
-            yield* store.setStatus(
-              fixed.map((item) => item.id),
-              "fixed",
-            );
-            yield* resolveFixedThreads(request, fixed, pull.head.sha);
-          }
+          const updated = yield* store.markFixed(fixed.map((item) => item.id));
+          yield* resolveFixedThreads(request, updated, pull.head.sha);
           yield* markReviewed;
           yield* publishCheck(
             request,
@@ -1145,8 +1164,8 @@ export class Reviewer extends Context.Service<
               omittedFiles: omitted,
               additions: files.reduce((sum, file) => sum + file.additions, 0),
               deletions: files.reduce((sum, file) => sum + file.deletions, 0),
-              fixed: fixed.length,
-              resolvedTitles: fixed.map((item) => item.title),
+              fixed: updated.length,
+              resolvedTitles: updated.map((item) => item.title),
               guidelinesApplied: bundle.footer,
               memoriesApplied: learned.map(
                 (memory) =>
@@ -1230,15 +1249,25 @@ export class Reviewer extends Context.Service<
         const changedPaths = files.map((file) => file.path);
         const deletedPaths = removedFiles(request.files, request.config.reviews);
         const diffText = addedText(files);
-        const readFile = (path: string): Effect.Effect<Option.Option<string>, GitHubError> => {
-          const local = request.fileContents.get(path);
-          if (local !== undefined) {
-            return Effect.succeed(Option.some(local));
-          }
-          return request.fallbackReadFile !== undefined
-            ? request.fallbackReadFile(path)
-            : Effect.succeed(Option.none());
-        };
+        const fallbackCache = new Map<string, Option.Option<string>>();
+        const readFile = (path: string): Effect.Effect<Option.Option<string>, GitHubError> =>
+          Effect.suspend(() => {
+            const local = request.fileContents.get(path);
+            if (local !== undefined) {
+              return Effect.succeed(Option.some(local));
+            }
+            const cached = fallbackCache.get(path);
+            if (cached !== undefined) {
+              return Effect.succeed(cached);
+            }
+            return request.fallbackReadFile !== undefined
+              ? request
+                  .fallbackReadFile(path)
+                  .pipe(
+                    Effect.tap((content) => Effect.sync(() => fallbackCache.set(path, content))),
+                  )
+              : Effect.succeed(Option.none());
+          });
         const [shared, custom, learned, reviewContext, dismissed] = yield* Effect.all([
           guidelines.listSharedRules(request.installationId),
           guidelines.listRepoGuidelines(request.installationId, request.repoId),

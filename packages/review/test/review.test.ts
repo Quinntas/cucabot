@@ -296,6 +296,7 @@ describe("verdict and rendering", () => {
     expect(comment?.body).toContain("**Why it matters:**");
     expect(comment?.body).toContain("```suggestion");
     expect(comment?.body).toContain("Prompt for AI agent");
+    expect(comment?.body).toContain("````text\n");
     expect(comment?.body).toContain('Reply `"fix this"`');
     expect(comment?.body).toContain("<!-- cucabot:finding:");
     const first = prepared[0];
@@ -334,6 +335,33 @@ describe("verdict and rendering", () => {
     expect(checkOut.title).toContain("1 blocker");
     expect(checkOut.annotations).toHaveLength(1);
     expect(checkOut.annotations[0]?.level).toBe("failure");
+
+    const anchoredOutside = postProcess({
+      findings: [finding({ line: 200, endLine: 0, blocker: false, title: "Anchored outside" })],
+      files: [file],
+      settings: settings({ outsideDiffComments: true }),
+      dismissed: new Set(),
+      previouslyRaised: new Set(),
+    });
+    const anchoredBody = renderReviewBody({
+      verdict: "ready_to_merge",
+      findings: anchoredOutside,
+      secrets: [],
+      reviewedFiles: 1,
+      incremental: false,
+      guidelineFooter: [],
+      extraSections: [],
+      model: "m",
+    });
+    expect(anchoredBody).toContain("Anchored outside");
+    const clampedCheck = buildCheckRunOutput({
+      verdict: "ready_to_merge",
+      findings: anchoredOutside,
+      secrets: [],
+      reviewedFiles: 1,
+    });
+    expect(clampedCheck.annotations[0]?.startLine).toBe(200);
+    expect(clampedCheck.annotations[0]?.endLine).toBe(200);
   });
 
   test("summary renders risk/effort badge, test coverage delta, diagram, and @ mention help", () => {
@@ -679,6 +707,11 @@ const makeHarness = (
         resolvedCommentIds.push(commentId);
         return true;
       }),
+    resolveReviewThreadsByCommentIds: (_coords, _number, commentIds) =>
+      Effect.sync(() => {
+        resolvedCommentIds.push(...commentIds);
+        return [...commentIds];
+      }),
     listReviewCommentsForReview: () => Effect.succeed([]),
     listReactions: () => Effect.succeed([]),
   };
@@ -736,9 +769,12 @@ const makeHarness = (
       }),
     findingsFor: () => Effect.succeed(previousFindings),
     setStatusByComments: () => Effect.void,
-    setStatus: (ids, status) =>
+    markFixed: (ids) =>
       Effect.sync(() => {
-        statusUpdates.push({ ids, status });
+        if (ids.length > 0) {
+          statusUpdates.push({ ids, status: "fixed" });
+        }
+        return previousFindings.filter((row) => ids.includes(row.id));
       }),
     dismissedFingerprints: () => Effect.succeed(new Set()),
     recordRun: () =>

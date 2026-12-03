@@ -8,7 +8,7 @@ import {
   pullRequests,
   repositories,
 } from "@cucabot/db";
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { Clock, Context, Effect, Layer } from "effect";
 import { type Overview, overview } from "./metrics.ts";
 
@@ -100,7 +100,7 @@ export class Insights extends Context.Service<
             status: agentRuns.status,
             model: agentRuns.model,
             durationMillis: agentRuns.durationMillis,
-            details: agentRuns.details,
+            usage: sql<unknown>`${agentRuns.details} -> 'usage'`,
             createdAt: agentRuns.createdAt,
           })
           .from(agentRuns)

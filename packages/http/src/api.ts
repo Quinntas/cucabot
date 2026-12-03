@@ -874,7 +874,7 @@ export const ApiRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams, "admin");
           const input = yield* body(TestGuidelineInput);
-          yield* entitlements.checkQuota(params.id, "agentRuns");
+          yield* entitlements.checkQuota(params.id, "reviews");
           const parsedFiles = parseUnifiedDiff(input.diff);
           if (parsedFiles.length === 0) {
             return yield* new InvalidInputError({
@@ -890,13 +890,15 @@ export const ApiRoutes = Layer.effectDiscard(
           }
           const settings = yield* tenancy.effectiveSettings(params.id, repoId);
           const baseConfig = yield* resolveRepoConfig([settings.defaults ?? {}]);
-          const config =
+          const config = yield* entitlements.clampReviewConfig(
+            params.id,
             input.sensitivity === undefined
               ? baseConfig
               : {
                   ...baseConfig,
                   reviews: { ...baseConfig.reviews, sensitivity: input.sensitivity },
-                };
+                },
+          );
           const llm = yield* models.forInstallation(
             params.id,
             "review",
@@ -913,6 +915,22 @@ export const ApiRoutes = Layer.effectDiscard(
             description: "",
             config,
             llm,
+          });
+          yield* store.recordRun({
+            installationId: params.id,
+            ...(repoId === undefined ? {} : { repoId }),
+            kind: "review",
+            status: "succeeded",
+            model: outcome.model,
+            summary: `guideline dry-run (${outcome.verdict}): ${outcome.findings.length} finding(s)`,
+            details: {
+              source: "cli",
+              title: `Guideline dry-run: ${input.title}`,
+              verdict: outcome.verdict,
+              reviewedFiles: outcome.reviewedFiles,
+              usage: outcome.usage,
+            },
+            durationMillis: outcome.durationMillis,
           });
           return {
             verdict: outcome.verdict,

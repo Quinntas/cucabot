@@ -78,7 +78,7 @@ export class ReviewStore extends Context.Service<
       commentIds: ReadonlyArray<number>,
       status: "dismissed" | "resolved" | "open",
     ): Effect.Effect<void, DbError>;
-    setStatus(ids: ReadonlyArray<string>, status: FindingStatus): Effect.Effect<void, DbError>;
+    markFixed(ids: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<FindingRow>, DbError>;
     /** Updates a finding's status by PR key + fingerprint; returns true when at least one row matched. */
     setStatusByFingerprint?(
       key: PullKey,
@@ -247,14 +247,15 @@ export class ReviewStore extends Context.Service<
               )
               .pipe(Effect.asVoid, Effect.mapError(dbError));
 
-      const setStatus = (ids: ReadonlyArray<string>, status: FindingStatus) =>
+      const markFixed = (ids: ReadonlyArray<string>) =>
         ids.length === 0
-          ? Effect.void
+          ? Effect.succeed([])
           : db
               .update(findings)
-              .set({ status })
-              .where(inArray(findings.id, [...ids]))
-              .pipe(Effect.asVoid, Effect.mapError(dbError));
+              .set({ status: "fixed" })
+              .where(and(inArray(findings.id, [...ids]), eq(findings.status, "open")))
+              .returning()
+              .pipe(Effect.mapError(dbError));
 
       const setStatusByFingerprint = (key: PullKey, fp: string, status: FindingStatus) =>
         db
@@ -351,7 +352,7 @@ export class ReviewStore extends Context.Service<
         findingsFor,
         findingByComment,
         setStatusByComments,
-        setStatus,
+        markFixed,
         setStatusByFingerprint,
         dismissedFingerprints,
         recordRun,

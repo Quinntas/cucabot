@@ -459,17 +459,21 @@ function TestGuidelineDialog({
     defaultValues,
     validators: { onChange: PlaygroundSchema },
     onSubmit: async ({ value }) => {
-      const response = await api.testGuideline(installationId, {
-        ...(repoId === undefined ? {} : { repoId }),
-        title: value.title,
-        content: value.content,
-        diff: value.diff,
-        sensitivity: value.sensitivity,
-      });
-      setResult(response);
-      toast.success(
-        `Dry-run complete: ${response.findings.length} finding${response.findings.length === 1 ? "" : "s"}`,
-      );
+      try {
+        const response = await api.testGuideline(installationId, {
+          ...(repoId === undefined ? {} : { repoId }),
+          title: value.title,
+          content: value.content,
+          diff: value.diff,
+          sensitivity: value.sensitivity,
+        });
+        setResult(response);
+        toast.success(
+          `Dry-run complete: ${response.findings.length} finding${response.findings.length === 1 ? "" : "s"}`,
+        );
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to run guideline dry-run");
+      }
     },
   });
 

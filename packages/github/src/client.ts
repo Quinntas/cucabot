@@ -215,8 +215,15 @@ export const makeGitHubClient = (rest: Rest) => {
       path: `${repoPath(coordinates)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
     });
 
-  const getFileContent = (coordinates: RepoCoordinates, path: string, ref: string) =>
-    rest
+  const getFileContent = (coordinates: RepoCoordinates, path: string, ref: string) => {
+    if (
+      path.includes("\\") ||
+      path.includes("\0") ||
+      path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
+    ) {
+      return Effect.succeed(Option.none<string>());
+    }
+    return rest
       .json(FileContent, {
         path: `${repoPath(coordinates)}/contents/${encodePath(path)}`,
         query: { ref },
@@ -232,6 +239,7 @@ export const makeGitHubClient = (rest: Rest) => {
           () => Effect.succeed(Option.none<string>()),
         ),
       );
+  };
 
   const getTree = (coordinates: RepoCoordinates, sha: string) =>
     rest.json(Tree, {
@@ -442,12 +450,31 @@ export const makeGitHubClient = (rest: Rest) => {
     });
 
   /** Best-effort GraphQL helper to resolve the PR review thread containing a given review comment id. */
-  const resolveReviewThreadByCommentId = (
+  const ResolveThreadMutationResponse = Schema.Struct({
+    data: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Struct({
+          resolveReviewThread: Schema.NullOr(
+            Schema.Struct({
+              thread: Schema.NullOr(Schema.Struct({ isResolved: Schema.Boolean })),
+            }),
+          ),
+        }),
+      ),
+    ),
+    errors: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  });
+
+  const resolveReviewThreadsByCommentIds = (
     coordinates: RepoCoordinates,
     number: number,
-    commentId: number,
-  ) =>
-    rest
+    commentIds: ReadonlyArray<number>,
+  ): Effect.Effect<ReadonlyArray<number>, GitHubError> => {
+    const targetIds = new Set(commentIds);
+    if (targetIds.size === 0) {
+      return Effect.succeed([]);
+    }
+    return rest
       .json(
         Schema.Struct({
           data: Schema.optionalKey(
@@ -479,6 +506,7 @@ export const makeGitHubClient = (rest: Rest) => {
               }),
             ),
           ),
+          errors: Schema.optionalKey(Schema.Array(Schema.Unknown)),
         }),
         {
           method: "POST",
@@ -505,31 +533,59 @@ export const makeGitHubClient = (rest: Rest) => {
       )
       .pipe(
         Effect.flatMap((response) => {
-          const threads = response.data?.repository?.pullRequest?.reviewThreads.nodes ?? [];
-          const target = threads.find(
-            (thread) =>
-              !thread.isResolved &&
-              thread.comments.nodes.some((comment) => comment.databaseId === commentId),
-          );
-          if (target === undefined) {
-            return Effect.succeed(false);
+          if (response.errors !== undefined && response.errors.length > 0) {
+            return Effect.succeed<ReadonlyArray<number>>([]);
           }
-          return rest
-            .json(Schema.Record(Schema.String, Schema.Unknown), {
-              method: "POST",
-              path: "/graphql",
-              body: {
-                query: `mutation($threadId: ID!) {
-                  resolveReviewThread(input: { threadId: $threadId }) {
-                    thread { isResolved }
-                  }
-                }`,
-                variables: { threadId: target.id },
-              },
-            })
-            .pipe(Effect.as(true));
+          const threads = response.data?.repository?.pullRequest?.reviewThreads.nodes ?? [];
+          const matches = threads.flatMap((thread) => {
+            if (thread.isResolved) {
+              return [];
+            }
+            const matched = thread.comments.nodes.find(
+              (comment) => comment.databaseId !== null && targetIds.has(comment.databaseId),
+            );
+            return matched?.databaseId !== null && matched?.databaseId !== undefined
+              ? [{ threadId: thread.id, commentId: matched.databaseId }]
+              : [];
+          });
+          return Effect.forEach(
+            matches,
+            ({ threadId, commentId }) =>
+              rest
+                .json(ResolveThreadMutationResponse, {
+                  method: "POST",
+                  path: "/graphql",
+                  body: {
+                    query: `mutation($threadId: ID!) {
+                      resolveReviewThread(input: { threadId: $threadId }) {
+                        thread { isResolved }
+                      }
+                    }`,
+                    variables: { threadId },
+                  },
+                })
+                .pipe(
+                  Effect.map((result) =>
+                    (result.errors === undefined || result.errors.length === 0) &&
+                    result.data?.resolveReviewThread?.thread?.isResolved === true
+                      ? [commentId]
+                      : [],
+                  ),
+                ),
+            { concurrency: 4 },
+          ).pipe(Effect.map((nested) => nested.flat()));
         }),
       );
+  };
+
+  const resolveReviewThreadByCommentId = (
+    coordinates: RepoCoordinates,
+    number: number,
+    commentId: number,
+  ): Effect.Effect<boolean, GitHubError> =>
+    resolveReviewThreadsByCommentIds(coordinates, number, [commentId]).pipe(
+      Effect.map((resolved) => resolved.includes(commentId)),
+    );
 
   return {
     getInstallation,
@@ -551,6 +607,7 @@ export const makeGitHubClient = (rest: Rest) => {
     getReviewComment,
     replyToReviewComment,
     resolveReviewThreadByCommentId,
+    resolveReviewThreadsByCommentIds,
     listIssueComments,
     getIssueComment,
     createIssueComment,

@@ -22,6 +22,11 @@ export const ReviewFix = Schema.Struct({
   }),
 });
 
+export interface ReviewFixContext {
+  readonly context: string;
+  readonly allowedAdditionalPaths: ReadonlySet<string>;
+}
+
 export interface ReviewFixInput {
   readonly client: GitHubClient;
   readonly coordinates: RepoCoordinates;
@@ -31,9 +36,39 @@ export interface ReviewFixInput {
   readonly author: string;
   readonly llm: Llm;
   readonly context: string;
+  /** Optional explicit allowlist of context file paths that `additionalFiles` may edit. */
+  readonly allowedAdditionalPaths?: ReadonlySet<string>;
+  /** Optional target-scoped context loader invoked after resolving the commented file. */
+  readonly loadContext?: (targetPath: string, headSha: string) => Effect.Effect<ReviewFixContext>;
   /** Optional syntax validator (returns false when an edited file has syntax errors). */
   readonly checkSyntax?: (path: string, content: string) => Effect.Effect<boolean>;
 }
+
+const SENSITIVE_EXTRA_PATH =
+  /(?:^|\/)(?:\.git|\.github|\.cucabot\.ya?ml|\.env(?:\.[^/]+)?|package\.json|bun\.lock|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/i;
+
+/** Pure: true when an LLM-proposed additional file path is safe and explicitly allowlisted. */
+export const isAllowedAdditionalFixPath = (
+  path: string,
+  allowedPaths: ReadonlySet<string>,
+): boolean => {
+  if (!allowedPaths.has(path) || path === "" || path.startsWith("/") || path.includes("\\")) {
+    return false;
+  }
+  const segments = path.split("/");
+  if (
+    segments.some(
+      (segment) =>
+        segment === "" || segment === "." || segment === ".." || segment.toLowerCase() === ".git",
+    )
+  ) {
+    return false;
+  }
+  if (segments[0]?.toLowerCase() === ".github" || SENSITIVE_EXTRA_PATH.test(path)) {
+    return false;
+  }
+  return true;
+};
 
 export type ReviewFixOutcome =
   | { readonly _tag: "Committed"; readonly sha: string }
@@ -70,6 +105,14 @@ export const applyReviewFix = Effect.fn("applyReviewFix")(function* (input: Revi
     return yield* decline(`\`${target.path}\` no longer exists on the branch.`);
   }
 
+  const scopedContext =
+    input.loadContext !== undefined
+      ? yield* input.loadContext(target.path, pull.head.sha)
+      : {
+          context: input.context,
+          allowedAdditionalPaths: input.allowedAdditionalPaths ?? new Set<string>(),
+        };
+
   const fix = yield* input.llm.generateObject({
     name: "review_fix",
     schema: ReviewFix,
@@ -81,16 +124,34 @@ export const applyReviewFix = Effect.fn("applyReviewFix")(function* (input: Revi
         ? ""
         : `# Extra instruction from @${input.author}\n${input.instruction}`,
       `# Diff hunk\n\`\`\`diff\n${target.diff_hunk}\n\`\`\``,
-      input.context === "" ? "" : `# Related code\n${input.context}`,
+      scopedContext.context === "" ? "" : `# Related code\n${scopedContext.context}`,
       `# Current file\n${renderFiles(new Map([[target.path, original.value]]))}`,
     ]
       .filter((part) => part !== "")
       .join("\n\n"),
   });
 
+  const editsByPath = new Map<string, Array<(typeof fix.edits)[number]>>();
+  const addEdits = (path: string, edits: ReadonlyArray<(typeof fix.edits)[number]>) => {
+    if (edits.length === 0) {
+      return;
+    }
+    const existing = editsByPath.get(path);
+    if (existing !== undefined) {
+      existing.push(...edits);
+    } else {
+      editsByPath.set(path, [...edits]);
+    }
+  };
+  addEdits(target.path, fix.edits);
+  for (const file of fix.additionalFiles) {
+    addEdits(file.path, file.edits);
+  }
+
   const changes: Array<{ readonly path: string; readonly content: string }> = [];
-  if (fix.edits.length > 0) {
-    const updated = applyEdits(original.value, fix.edits);
+  const targetEdits = editsByPath.get(target.path) ?? [];
+  if (targetEdits.length > 0) {
+    const updated = applyEdits(original.value, targetEdits);
     if (Result.isFailure(updated)) {
       return yield* decline(`the generated edit did not apply cleanly (${updated.failure}).`);
     }
@@ -99,10 +160,25 @@ export const applyReviewFix = Effect.fn("applyReviewFix")(function* (input: Revi
     }
   }
 
-  const extraFiles = fix.additionalFiles.filter((file) => file.path !== target.path);
+  const extraFiles = [...editsByPath.entries()]
+    .filter(([path]) => path !== target.path)
+    .map(([path, edits]) => ({ path, edits }));
+  if (extraFiles.length > 4) {
+    return yield* decline(
+      `the fix touched too many additional files (${extraFiles.length}; limit is 4).`,
+    );
+  }
+  const disallowed = extraFiles.find(
+    (file) => !isAllowedAdditionalFixPath(file.path, scopedContext.allowedAdditionalPaths),
+  );
+  if (disallowed !== undefined) {
+    return yield* decline(
+      `the fix attempted to modify \`${disallowed.path}\`, which is not an allowed context file.`,
+    );
+  }
   if (extraFiles.length > 0) {
     const extraOriginals = new Map<string, string>();
-    for (const file of extraFiles.slice(0, 4)) {
+    for (const file of extraFiles) {
       const content = yield* input.client.getFileContent(
         input.coordinates,
         file.path,

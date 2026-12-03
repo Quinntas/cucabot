@@ -310,8 +310,12 @@ export const buildReviewContext = <E>(
 
     // Prefer parsing the PR head file directly so symbols & calls match PR line numbers,
     // falling back to the indexed default-branch code graph when unavailable.
+    const MAX_HEAD_PARSE_FILES = 25;
+    const headFiles = files
+      .filter((file) => (rangesByPath.get(file.path) ?? []).length > 0)
+      .slice(0, MAX_HEAD_PARSE_FILES);
     const parsedHead = yield* Effect.forEach(
-      files,
+      headFiles,
       (file) =>
         Effect.gen(function* () {
           const ranges = rangesByPath.get(file.path) ?? [];

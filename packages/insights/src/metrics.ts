@@ -23,6 +23,7 @@ export interface RunFacts {
   readonly model: string | null;
   readonly durationMillis: number;
   readonly details?: Readonly<Record<string, unknown>>;
+  readonly usage?: unknown;
   readonly createdAt?: Date;
 }
 
@@ -158,7 +159,7 @@ export const usageTotals = (runs: ReadonlyArray<RunFacts>): UsageTotals => {
   let cachedInputTokens = 0;
   let estimatedCostUsd = 0;
   for (const run of runs) {
-    const raw = run.details?.["usage"];
+    const raw = run.usage ?? run.details?.["usage"];
     if (!Predicate.isObject(raw) || Array.isArray(raw)) {
       continue;
     }

@@ -1,7 +1,7 @@
 import type { CliFileSnapshot } from "@cucabot/contract";
 import { Option } from "effect";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 export interface GitRemoteRepo {
   readonly owner: string;
@@ -134,7 +134,7 @@ const MAX_FILE_BYTES = 100_000;
 const MAX_SNAPSHOT_FILES = 30;
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
 
-/** Pure: true when `rel` is a non-empty repository-relative path without parent traversal. */
+/** Pure: true when `rel` is a non-empty repository-relative path without parent traversal or `.git`. */
 export const isSafeRepoRelativePath = (rel: string): boolean => {
   if (rel === "" || rel.includes("\0") || isAbsolute(rel) || WINDOWS_DRIVE_PREFIX.test(rel)) {
     return false;
@@ -143,7 +143,36 @@ export const isSafeRepoRelativePath = (rel: string): boolean => {
     return false;
   }
   const segments = rel.split(/[\\/]+/);
-  return !segments.includes("..");
+  return !segments.some((segment) => segment === ".." || segment.toLowerCase() === ".git");
+};
+
+/** Excludes paths ignored by git (e.g. `.env` secrets) before reading local snapshots. */
+export const filterUnignoredPaths = async (
+  root: string,
+  paths: ReadonlyArray<string>,
+): Promise<ReadonlyArray<string>> => {
+  const realRoot = realpathSync(root);
+  const candidates = paths.filter((path) => {
+    const target = resolveInsideRepo(root, path);
+    // Only send direct paths. An alias can point to ignored files or Git metadata.
+    return target !== undefined && relative(realRoot, target).split(sep).join("/") === path;
+  });
+  if (candidates.length === 0) {
+    return [];
+  }
+  const proc = Bun.spawn(["git", "check-ignore", "--stdin", "-z"], {
+    cwd: root,
+    stdin: new TextEncoder().encode(`${candidates.join("\0")}\0`),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  // git check-ignore exits 0 when one or more paths are ignored, 1 when none are ignored.
+  if (code !== 0 && code !== 1) {
+    return [];
+  }
+  const ignored = new Set(stdout.split("\0").filter((entry) => entry !== ""));
+  return candidates.filter((path) => !ignored.has(path));
 };
 
 /**

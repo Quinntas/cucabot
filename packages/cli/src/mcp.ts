@@ -9,6 +9,7 @@ import {
   currentBranch,
   detectOriginRepo,
   diffFilePaths,
+  filterUnignoredPaths,
   gitRoot,
   readFileSnapshots,
   readLocalInstructionFiles,
@@ -231,9 +232,12 @@ const createLiveExecutor = (serverOverride?: string): McpToolExecutor => {
       );
     }
     const api = createApi(auth.value.serverUrl, undefined, auth.value.token);
-    if (repoOverride !== undefined && repoOverride.includes("/")) {
-      const [owner = "", repo = ""] = repoOverride.split("/");
-      const resolved = await api.cliResolveRepo({ owner, repo });
+    if (repoOverride !== undefined) {
+      const parts = repoOverride.split("/").map((part) => part.trim());
+      if (parts.length !== 2 || !parts[0] || !parts[1]) {
+        throw new Error(`Invalid \`repo\` override "${repoOverride}". Expected "owner/name".`);
+      }
+      const resolved = await api.cliResolveRepo({ owner: parts[0], repo: parts[1] });
       return { api, installationId: resolved.installationId, repoId: resolved.repoId };
     }
     const detected = await detectOriginRepo();
@@ -306,7 +310,8 @@ const createLiveExecutor = (serverOverride?: string): McpToolExecutor => {
         if (paths.length === 0) {
           throw new Error("Provide `paths` or have local changes to inspect.");
         }
-        const files = root === undefined ? [] : readFileSnapshots(root, paths);
+        const snapshotPaths = root === undefined ? [] : await filterUnignoredPaths(root, paths);
+        const files = root === undefined ? [] : readFileSnapshots(root, snapshotPaths);
         return api.cliGraphImpact({
           installationId,
           repoId,
@@ -382,6 +387,7 @@ const createLiveExecutor = (serverOverride?: string): McpToolExecutor => {
 export const runMcpServer = async (serverOverride?: string): Promise<number> => {
   const executor = createLiveExecutor(serverOverride);
   const rl = createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY });
+  const inFlight = new Set<Promise<void>>();
   for await (const line of rl) {
     const trimmed = line.trim();
     if (trimmed === "") {
@@ -397,10 +403,31 @@ export const runMcpServer = async (serverOverride?: string): Promise<number> => 
       process.stdout.write(`${JSON.stringify(errorResp)}\n`);
       continue;
     }
-    const response = await handleMcpRequest(parsed, executor);
-    if (response !== null) {
-      process.stdout.write(`${JSON.stringify(response)}\n`);
-    }
+    const task: Promise<void> = handleMcpRequest(parsed, executor)
+      .then((response) => {
+        if (response !== null) {
+          process.stdout.write(`${JSON.stringify(response)}\n`);
+        }
+        return undefined;
+      })
+      .catch((error: unknown) => {
+        if (parsed.id !== undefined) {
+          const errorResp: JsonRpcResponse = {
+            jsonrpc: "2.0",
+            id: parsed.id,
+            error: {
+              code: -32603,
+              message: error instanceof Error ? error.message : String(error),
+            },
+          };
+          process.stdout.write(`${JSON.stringify(errorResp)}\n`);
+        }
+      })
+      .finally(() => {
+        inFlight.delete(task);
+      });
+    inFlight.add(task);
   }
+  await Promise.all(inFlight);
   return 0;
 };

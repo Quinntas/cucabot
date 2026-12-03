@@ -721,20 +721,6 @@ export const makeJobHandlers = Effect.gen(function* () {
             ownBotLogin,
           ),
         );
-        const files = yield* reviewer
-          .changedFiles(context.client, context.coordinates, job.number)
-          .pipe(Effect.orElseSucceed(() => []));
-        const fixContext =
-          files.length === 0
-            ? ""
-            : yield* reviewer
-                .contextFor(
-                  job.repoId,
-                  files,
-                  (path) => context.client.getFileContent(context.coordinates, path, pull.head.sha),
-                  config,
-                )
-                .pipe(Effect.orElseSucceed(() => ""));
         const outcome = yield* applyReviewFix({
           client: context.client,
           coordinates: context.coordinates,
@@ -743,7 +729,41 @@ export const makeJobHandlers = Effect.gen(function* () {
           instruction: job.instruction,
           author: job.author,
           llm,
-          context: fixContext,
+          context: "",
+          loadContext: (targetPath, headSha) =>
+            Effect.gen(function* () {
+              const allFiles = yield* reviewer
+                .changedFiles(context.client, context.coordinates, job.number)
+                .pipe(Effect.orElseSucceed(() => []));
+              const targetFiles = allFiles.filter((file) => file.path === targetPath);
+              if (targetFiles.length === 0) {
+                return { context: "", allowedAdditionalPaths: new Set<string>() };
+              }
+              const readFile = (path: string) =>
+                context.client.getFileContent(context.coordinates, path, headSha);
+              if (reviewer.structuredContextFor !== undefined) {
+                const structured = yield* reviewer
+                  .structuredContextFor(job.repoId, targetFiles, readFile, config)
+                  .pipe(
+                    Effect.orElseSucceed(() => ({
+                      changedSymbols: [],
+                      items: [],
+                      dependents: [],
+                      tests: [],
+                    })),
+                  );
+                return {
+                  context: renderContext(structured),
+                  allowedAdditionalPaths: new Set(
+                    structured.items.map((item) => item.path).filter((path) => path !== targetPath),
+                  ),
+                };
+              }
+              const rendered = yield* reviewer
+                .contextFor(job.repoId, targetFiles, readFile, config)
+                .pipe(Effect.orElseSucceed(() => ""));
+              return { context: rendered, allowedAdditionalPaths: new Set<string>() };
+            }),
           checkSyntax: (path, content) =>
             graph.checkSyntax?.(path, content) ?? Effect.succeed(true),
         });
