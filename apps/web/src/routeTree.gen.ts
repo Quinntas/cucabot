@@ -9,10 +9,14 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteImport } from './routes/_app'
+import { Route as CookiesRouteImport } from './routes/cookies'
 import { Route as LoginRouteImport } from './routes/login'
-import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AppInstallationIdRouteImport } from './routes/_app/$installationId'
+import { Route as AppAppRouteImport } from './routes/_app/app'
 import { Route as ApiSplatRouteImport } from './routes/api/$'
 import { Route as CliAuthRouteImport } from './routes/cli/auth'
 import { Route as WebhooksSplatRouteImport } from './routes/webhooks/$'
@@ -32,8 +36,18 @@ import { Route as AppInstallationIdSettingsRouteImport } from './routes/_app/$in
 import { Route as AppAdminPlansRouteImport } from './routes/_app/admin/plans'
 import { Route as AppInstallationIdReviewsReviewIdRouteImport } from './routes/_app/$installationId/reviews/$reviewId'
 
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppRoute = AppRouteImport.update({
   id: '/_app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CookiesRoute = CookiesRouteImport.update({
+  id: '/cookies',
+  path: '/cookies',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -41,14 +55,24 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AppIndexRoute = AppIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => AppRoute,
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const AppInstallationIdRoute = AppInstallationIdRouteImport.update({
   id: '/$installationId',
   path: '/$installationId',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAppRoute = AppAppRouteImport.update({
+  id: '/app',
+  path: '/app',
   getParentRoute: () => AppRoute,
 } as any)
 const ApiSplatRoute = ApiSplatRouteImport.update({
@@ -152,9 +176,13 @@ const AppInstallationIdReviewsReviewIdRoute =
   } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof AppIndexRoute
+  '/': typeof IndexRoute
+  '/cookies': typeof CookiesRoute
   '/login': typeof LoginRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
   '/$installationId': typeof AppInstallationIdRouteWithChildren
+  '/app': typeof AppAppRoute
   '/api/$': typeof ApiSplatRoute
   '/cli/auth': typeof CliAuthRoute
   '/webhooks/$': typeof WebhooksSplatRoute
@@ -175,11 +203,15 @@ export interface FileRoutesByFullPath {
   '/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
 export interface FileRoutesByTo {
+  '/': typeof IndexRoute
+  '/cookies': typeof CookiesRoute
   '/login': typeof LoginRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
+  '/app': typeof AppAppRoute
   '/api/$': typeof ApiSplatRoute
   '/cli/auth': typeof CliAuthRoute
   '/webhooks/$': typeof WebhooksSplatRoute
-  '/': typeof AppIndexRoute
   '/$installationId/activity': typeof AppInstallationIdActivityRoute
   '/$installationId/billing': typeof AppInstallationIdBillingRoute
   '/$installationId/cli': typeof AppInstallationIdCliRoute
@@ -198,13 +230,17 @@ export interface FileRoutesByTo {
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
+  '/': typeof IndexRoute
   '/_app': typeof AppRouteWithChildren
+  '/cookies': typeof CookiesRoute
   '/login': typeof LoginRoute
+  '/privacy': typeof PrivacyRoute
+  '/terms': typeof TermsRoute
   '/_app/$installationId': typeof AppInstallationIdRouteWithChildren
+  '/_app/app': typeof AppAppRoute
   '/api/$': typeof ApiSplatRoute
   '/cli/auth': typeof CliAuthRoute
   '/webhooks/$': typeof WebhooksSplatRoute
-  '/_app/': typeof AppIndexRoute
   '/_app/$installationId/activity': typeof AppInstallationIdActivityRoute
   '/_app/$installationId/billing': typeof AppInstallationIdBillingRoute
   '/_app/$installationId/cli': typeof AppInstallationIdCliRoute
@@ -225,8 +261,12 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/cookies'
     | '/login'
+    | '/privacy'
+    | '/terms'
     | '/$installationId'
+    | '/app'
     | '/api/$'
     | '/cli/auth'
     | '/webhooks/$'
@@ -247,11 +287,15 @@ export interface FileRouteTypes {
     | '/$installationId/reviews/$reviewId'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/'
+    | '/cookies'
     | '/login'
+    | '/privacy'
+    | '/terms'
+    | '/app'
     | '/api/$'
     | '/cli/auth'
     | '/webhooks/$'
-    | '/'
     | '/$installationId/activity'
     | '/$installationId/billing'
     | '/$installationId/cli'
@@ -269,13 +313,17 @@ export interface FileRouteTypes {
     | '/$installationId/reviews/$reviewId'
   id:
     | '__root__'
+    | '/'
     | '/_app'
+    | '/cookies'
     | '/login'
+    | '/privacy'
+    | '/terms'
     | '/_app/$installationId'
+    | '/_app/app'
     | '/api/$'
     | '/cli/auth'
     | '/webhooks/$'
-    | '/_app/'
     | '/_app/$installationId/activity'
     | '/_app/$installationId/billing'
     | '/_app/$installationId/cli'
@@ -294,8 +342,12 @@ export interface FileRouteTypes {
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
+  IndexRoute: typeof IndexRoute
   AppRoute: typeof AppRouteWithChildren
+  CookiesRoute: typeof CookiesRoute
   LoginRoute: typeof LoginRoute
+  PrivacyRoute: typeof PrivacyRoute
+  TermsRoute: typeof TermsRoute
   ApiSplatRoute: typeof ApiSplatRoute
   CliAuthRoute: typeof CliAuthRoute
   WebhooksSplatRoute: typeof WebhooksSplatRoute
@@ -303,11 +355,25 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_app': {
       id: '/_app'
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/cookies': {
+      id: '/cookies'
+      path: '/cookies'
+      fullPath: '/cookies'
+      preLoaderRoute: typeof CookiesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -317,18 +383,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/_app/': {
-      id: '/_app/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof AppIndexRouteImport
-      parentRoute: typeof AppRoute
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_app/$installationId': {
       id: '/_app/$installationId'
       path: '/$installationId'
       fullPath: '/$installationId'
       preLoaderRoute: typeof AppInstallationIdRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/app': {
+      id: '/_app/app'
+      path: '/app'
+      fullPath: '/app'
+      preLoaderRoute: typeof AppAppRouteImport
       parentRoute: typeof AppRoute
     }
     '/api/$': {
@@ -499,21 +579,25 @@ const AppInstallationIdRouteWithChildren =
 
 interface AppRouteChildren {
   AppInstallationIdRoute: typeof AppInstallationIdRouteWithChildren
-  AppIndexRoute: typeof AppIndexRoute
+  AppAppRoute: typeof AppAppRoute
   AppAdminPlansRoute: typeof AppAdminPlansRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppInstallationIdRoute: AppInstallationIdRouteWithChildren,
-  AppIndexRoute: AppIndexRoute,
+  AppAppRoute: AppAppRoute,
   AppAdminPlansRoute: AppAdminPlansRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
+  IndexRoute: IndexRoute,
   AppRoute: AppRouteWithChildren,
+  CookiesRoute: CookiesRoute,
   LoginRoute: LoginRoute,
+  PrivacyRoute: PrivacyRoute,
+  TermsRoute: TermsRoute,
   ApiSplatRoute: ApiSplatRoute,
   CliAuthRoute: CliAuthRoute,
   WebhooksSplatRoute: WebhooksSplatRoute,

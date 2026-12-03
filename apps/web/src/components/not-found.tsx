@@ -13,9 +13,14 @@ export function NotFound() {
           {BRAND.displayName} looked everywhere. Nothing here.
         </p>
       </div>
-      <Button asChild variant="secondary">
-        <Link to="/">Back to dashboard</Link>
-      </Button>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <Button asChild variant="secondary">
+          <Link to="/">Back to home</Link>
+        </Button>
+        <Button asChild variant="outline">
+          <Link to="/app">Open dashboard</Link>
+        </Button>
+      </div>
     </main>
   );
 }

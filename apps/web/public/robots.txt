@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Allow: /privacy
+Allow: /terms
+Allow: /cookies
+Disallow: /api/
+Disallow: /webhooks/
+Disallow: /cli/
+Disallow: /admin/
+
+Sitemap: https://cucabot.com/sitemap.xml

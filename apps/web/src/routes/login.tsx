@@ -9,12 +9,13 @@ import {
   CardTitle,
 } from "@cucabot/ui/components/card";
 import { Spinner } from "@cucabot/ui/components/spinner";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { Brain, Network, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { Wordmark } from "#components/brand";
 import { GitHubIcon, GoogleIcon } from "#components/provider-icons";
 import { LoginSearch } from "#lib/search";
+import { buildSeoHead } from "#lib/seo";
 
 export const Route = createFileRoute("/login")({
   ssr: false,
@@ -25,10 +26,16 @@ export const Route = createFileRoute("/login")({
       .then(() => true)
       .catch(() => false);
     if (signedIn) {
-      throw redirect({ to: search.redirect ?? "/" });
+      throw redirect({ to: search.redirect ?? "/app" });
     }
   },
-  head: () => ({ meta: [{ title: "Sign in · cucabot" }] }),
+  head: () =>
+    buildSeoHead({
+      title: "Sign in · cucabot",
+      description: "Sign in to cucabot with GitHub or Google to manage repositories and reviews.",
+      path: "/login",
+      noIndex: true,
+    }),
   component: LoginPage,
 });
 
@@ -83,7 +90,7 @@ function LoginPage() {
 
   const signIn = async (provider: SocialProvider) => {
     setPending(provider);
-    const result = await signInWith(authClient, provider, search.redirect ?? "/");
+    const result = await signInWith(authClient, provider, search.redirect ?? "/app");
     if (result.error !== null) {
       setPending(null);
     }
@@ -96,7 +103,9 @@ function LoginPage() {
           className="pointer-events-none absolute -top-40 -left-40 size-[480px] rounded-full bg-brand/10 blur-3xl"
           aria-hidden
         />
-        <Wordmark />
+        <Link to="/" className="w-fit" aria-label="cucabot home">
+          <Wordmark />
+        </Link>
         <div className="relative my-auto flex max-w-lg flex-col gap-8">
           <div className="space-y-3">
             <span className="eyebrow">Self-hosted AI code review</span>
@@ -121,7 +130,9 @@ function LoginPage() {
 
       <section className="flex items-center justify-center p-6">
         <div className="flex w-full max-w-sm flex-col gap-6">
-          <Wordmark className="lg:hidden" />
+          <Link to="/" className="w-fit lg:hidden" aria-label="cucabot home">
+            <Wordmark />
+          </Link>
           <Card className="rounded-xl">
             <CardHeader>
               <CardTitle className="text-xl tracking-tight">Sign in</CardTitle>
@@ -152,6 +163,21 @@ function LoginPage() {
               </p>
             </CardContent>
           </Card>
+          <p className="text-center text-xs text-muted-foreground">
+            By continuing, you agree to our{" "}
+            <Link to="/terms" className="text-link underline underline-offset-4">
+              Terms
+            </Link>
+            ,{" "}
+            <Link to="/privacy" className="text-link underline underline-offset-4">
+              Privacy Policy
+            </Link>
+            , and{" "}
+            <Link to="/cookies" className="text-link underline underline-offset-4">
+              Cookie Policy
+            </Link>
+            .
+          </p>
         </div>
       </section>
     </main>

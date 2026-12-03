@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <radialGradient id="glow" cx="18%" cy="18%" r="55%">
+      <stop offset="0%" stop-color="#C6F432" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0B0D0B" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#262B25" stroke-width="1" opacity="0.45"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="630" fill="#0B0D0B"/>
+  <rect width="1200" height="630" fill="url(#grid)"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+
+  <!-- Brand header -->
+  <g transform="translate(80, 76)">
+    <rect width="56" height="56" rx="14" fill="#111411" stroke="#262B25" stroke-width="1.5"/>
+    <path d="M37.3 18.7A13.1 13.1 0 1 0 37.3 37.3" fill="none" stroke="#C6F432" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="40.7" cy="28" r="4" fill="#C6F432"/>
+    <text x="74" y="38" fill="#ECEFE8" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" letter-spacing="-0.8">cucabot</text>
+  </g>
+
+  <!-- Headline -->
+  <text x="80" y="218" fill="#C6F432" font-family="ui-monospace, SFMono-Regular, monospace" font-size="16" font-weight="600" letter-spacing="2">AI CODE REVIEW · CODE GRAPH · REVIEW MEMORY</text>
+  <text x="80" y="286" fill="#ECEFE8" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="56" font-weight="600" letter-spacing="-1.6">AI code review that knows</text>
+  <text x="80" y="352" fill="#ECEFE8" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="56" font-weight="600" letter-spacing="-1.6">your codebase and learns</text>
+  <text x="80" y="418" fill="#C6F432" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="56" font-weight="600" letter-spacing="-1.6">your team.</text>
+
+  <!-- Subtext -->
+  <text x="80" y="476" fill="#8E968C" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="21">Tree-sitter code graph · Self-hosted or cloud</text>
+  <text x="80" y="508" fill="#8E968C" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="21">BYOK, GitHub Models &amp; Google Vertex AI</text>
+
+  <!-- Right-side mini PR finding card -->
+  <g transform="translate(765, 118)">
+    <rect width="355" height="394" rx="16" fill="#111411" stroke="#262B25" stroke-width="1.5"/>
+    <circle cx="28" cy="30" r="5" fill="#F97316"/>
+    <text x="42" y="35" fill="#ECEFE8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="600">High · bug · Blocker</text>
+    <text x="20" y="72" fill="#8E968C" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13">src/billing/charge.ts:42</text>
+    <text x="20" y="106" fill="#ECEFE8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="500">customer can be undefined</text>
+    <text x="20" y="128" fill="#8E968C" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14">findCustomer() returns null for</text>
+    <text x="20" y="148" fill="#8E968C" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14">deleted accounts (2 callers).</text>
+    <rect x="20" y="172" width="315" height="104" rx="8" fill="#171A16" stroke="#262B25"/>
+    <text x="34" y="200" fill="#8E968C" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12">41 const c = await findCustomer(id);</text>
+    <text x="34" y="226" fill="#F04438" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12">-42 charge(c.card, amount);</text>
+    <text x="34" y="252" fill="#2FBF71" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12">+42 if (!c) return notFound(id);</text>
+    <rect x="20" y="298" width="315" height="36" rx="8" fill="#2A3A06"/>
+    <text x="34" y="321" fill="#C6F432" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12">Graph: 2 callers · 1 related test</text>
+    <text x="20" y="366" fill="#8E968C" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12">Learned from 4 PRs · 87% confidence</text>
+  </g>
+
+  <!-- Footer strip -->
+  <text x="80" y="572" fill="#8E968C" font-family="ui-monospace, SFMono-Regular, monospace" font-size="16">cucabot.com</text>
+</svg>

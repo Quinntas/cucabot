@@ -32,7 +32,12 @@ export const Route = createFileRoute("/cli/auth")({
       throw error;
     }
   },
-  head: () => ({ meta: [{ title: `Authorize CLI · ${BRAND.displayName}` }] }),
+  head: () => ({
+    meta: [
+      { title: `Authorize CLI · ${BRAND.displayName}` },
+      { name: "robots", content: "noindex, nofollow" },
+    ],
+  }),
   component: CliAuthPage,
 });
 
