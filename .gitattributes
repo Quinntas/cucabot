@@ -1,0 +1,2 @@
+apps/cli/bin/* text eol=lf
+scripts/install.sh text eol=lf

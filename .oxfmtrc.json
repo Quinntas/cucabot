@@ -11,6 +11,7 @@
   "ignorePatterns": [
     "bun.lock",
     "packages/db/drizzle/**",
+    "apps/cli/bin/**",
     "**/*.md",
     "**/dist/**",
     "**/routeTree.gen.ts"

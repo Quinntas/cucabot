@@ -15,6 +15,7 @@
   "ignorePatterns": [
     "node_modules/**",
     "packages/db/drizzle/**",
+    "apps/cli/bin/**",
     "**/dist/**",
     "**/routeTree.gen.ts"
   ],

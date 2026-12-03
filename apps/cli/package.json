@@ -3,12 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "bin": {
-    "cucabot": "./src/main.ts"
+    "cucabot": "./bin/cucabot.js"
   },
+  "files": [
+    "bin/cucabot.js"
+  ],
   "type": "module",
   "scripts": {
     "start": "bun src/main.ts",
-    "build": "bun build src/main.ts --compile --outfile dist/cucabot"
+    "build:bundle": "bun ../../scripts/build-cli.ts --bundle",
+    "build": "bun ../../scripts/build-cli.ts --compile"
   },
   "dependencies": {
     "@cucabot/cli-core": "workspace:*"

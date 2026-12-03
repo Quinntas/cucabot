@@ -1,8 +1,15 @@
 import { createApi } from "@cucabot/client";
-import { BRAND, CLI_ENV_API_KEY } from "@cucabot/contract";
+import {
+  AGENT_MCP_TOOLS,
+  BRAND,
+  CLI_ENV_API_KEY,
+  CLI_ENV_API_URL,
+  CLI_VERSION,
+} from "@cucabot/contract";
 import { Option, Predicate } from "effect";
 import { createInterface } from "node:readline";
 import { resolveAuth } from "./credentials.ts";
+import { renderCliDocs } from "./docs.ts";
 import {
   assertRepoRelativePaths,
   collectDiff,
@@ -35,85 +42,9 @@ export interface McpToolDefinition {
   readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
-export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
-  {
-    name: "cucabot_review",
-    description:
-      "Run cucabot AI code review on local git changes using the server's code graph, team memory, and guidelines.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        staged: { type: "boolean", description: "Review staged changes only" },
-        branch: {
-          type: "string",
-          description: "Base branch to diff against (e.g. main)",
-        },
-        sensitivity: {
-          type: "string",
-          enum: ["low", "medium", "high"],
-          description: "Optional review sensitivity override",
-        },
-        repo: { type: "string", description: "Optional owner/name repository override" },
-      },
-    },
-  },
-  {
-    name: "cucabot_graph",
-    description:
-      "Inspect code-graph impact, callers, definitions, and related tests for given files or the current branch diff.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        paths: {
-          type: "array",
-          items: { type: "string" },
-          description: "Repository-relative file paths (defaults to current diff files)",
-        },
-        branch: { type: "string", description: "Base branch when paths are omitted" },
-        repo: { type: "string", description: "Optional owner/name repository override" },
-      },
-    },
-  },
-  {
-    name: "cucabot_ask",
-    description:
-      "Ask a question about the repository or local changes using cucabot's code graph and team memory.",
-    inputSchema: {
-      type: "object",
-      required: ["question"],
-      properties: {
-        question: { type: "string", description: "Question to ask about the codebase or diff" },
-        branch: { type: "string", description: "Optional base branch for diff context" },
-        staged: { type: "boolean", description: "Include staged diff context" },
-        repo: { type: "string", description: "Optional owner/name repository override" },
-      },
-    },
-  },
-  {
-    name: "cucabot_security",
-    description: "Run secret scanning and SOC 2 / security compliance analysis on local changes.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        staged: { type: "boolean", description: "Scan staged changes only" },
-        branch: { type: "string", description: "Base branch to diff against" },
-        repo: { type: "string", description: "Optional owner/name repository override" },
-      },
-    },
-  },
-  {
-    name: "cucabot_summary",
-    description: "Generate a concise PR-style change summary for local changes.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        staged: { type: "boolean", description: "Summarize staged changes only" },
-        branch: { type: "string", description: "Base branch to diff against" },
-        repo: { type: "string", description: "Optional owner/name repository override" },
-      },
-    },
-  },
-];
+export const MCP_TOOLS: ReadonlyArray<McpToolDefinition> = AGENT_MCP_TOOLS.map(
+  ({ name, description, inputSchema }) => ({ name, description, inputSchema }),
+);
 
 export type McpToolExecutor = (
   name: string,
@@ -174,7 +105,7 @@ export const handleMcpRequest = async (
       return ok({
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: BRAND.cliCommand, version: "0.1.0" },
+        serverInfo: { name: BRAND.cliCommand, version: CLI_VERSION },
       });
 
     case "ping":
@@ -257,6 +188,19 @@ const createLiveExecutor = (serverOverride?: string): McpToolExecutor => {
   };
 
   return async (name, args) => {
+    if (name === "cucabot_docs") {
+      const existing = Option.getOrUndefined(resolveAuth(serverOverride));
+      const serverUrl =
+        serverOverride ?? process.env[CLI_ENV_API_URL] ?? existing?.serverUrl ?? BRAND.url;
+      const topic = optionalString(args, "topic");
+      const format = optionalString(args, "format");
+      return renderCliDocs({
+        ...(topic === undefined ? {} : { topic }),
+        json: format === "json",
+        serverUrl,
+      });
+    }
+
     const repoFlag = optionalString(args, "repo");
     const branch = optionalString(args, "branch");
     const staged = optionalBool(args, "staged");

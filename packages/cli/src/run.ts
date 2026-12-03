@@ -1,5 +1,11 @@
 import { createApi } from "@cucabot/client";
-import { BRAND, CLI_ENV_API_KEY, CLI_ENV_API_URL, type RepositoryView } from "@cucabot/contract";
+import {
+  BRAND,
+  CLI_ENV_API_KEY,
+  CLI_ENV_API_URL,
+  CLI_VERSION,
+  type RepositoryView,
+} from "@cucabot/contract";
 import { Option } from "effect";
 import {
   boolFlag,
@@ -15,6 +21,7 @@ import {
   resolveAuth,
   type ActiveAuth,
 } from "./credentials.ts";
+import { renderCliDocs } from "./docs.ts";
 import { formatReviewOutput, formatSecretLine } from "./format.ts";
 import {
   collectDiff,
@@ -190,7 +197,7 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
   const serverOverride = stringFlag(parsed, "server");
 
   if (boolFlag(parsed, "version")) {
-    print(`${BRAND.cliCommand} 0.1.0`);
+    print(`${BRAND.cliCommand} ${CLI_VERSION}`);
     return 0;
   }
   if (boolFlag(parsed, "help") || parsed.command === "help") {
@@ -610,6 +617,23 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
         return 0;
       }
       throw new Error(`Unknown repos action "${sub}". Use list, enable, disable, or reindex.`);
+    }
+
+    case "docs": {
+      const existing = Option.getOrUndefined(resolveAuth(serverOverride));
+      const serverUrl =
+        serverOverride ?? process.env[CLI_ENV_API_URL] ?? existing?.serverUrl ?? BRAND.url;
+      const topic = parsed.positionals[0];
+      print(
+        renderCliDocs({
+          ...(topic === undefined ? {} : { topic }),
+          list: boolFlag(parsed, "list"),
+          full: boolFlag(parsed, "full"),
+          json,
+          serverUrl,
+        }),
+      );
+      return 0;
     }
 
     case "mcp":

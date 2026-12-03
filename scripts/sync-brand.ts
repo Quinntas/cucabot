@@ -1,12 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  BRAND,
-  CLI_ENV_API_KEY,
-  CLI_ENV_API_URL,
-  cliInstallCommand,
-} from "../packages/contract/src/brand.ts";
+import { BRAND, CLI_VERSION } from "../packages/contract/src/brand.ts";
+import { renderSkillMarkdown } from "../packages/contract/src/docs.ts";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(scriptDir, "..");
@@ -39,172 +35,41 @@ const updatePackageJson = (
   return writeJson(filePath, transform(parsed));
 };
 
-const renderSkillMarkdown = (): string => {
-  const cmd = BRAND.cliCommand;
-  const installCmd = cliInstallCommand(BRAND);
-
-  return `---
-name: ${BRAND.name}
-description: Run ${BRAND.displayName} AI code reviews, security/compliance scans, code-graph impact analysis, PR summaries, and codebase Q&A on local diffs or remote PRs via the thin Bun CLI. Use when the user asks to review local changes, scan for security or secrets, inspect blast radius, ask about the repository, or trigger PR actions.
----
-
-# ${BRAND.displayName} CLI Skill
-
-${BRAND.tagline}
-
-The \`${cmd}\` CLI is a thin Bun client: it collects only the local git diff and changed file snapshots and sends them to your ${BRAND.displayName} server, where models, repo guidelines, memory, and the code graph execute.
-
-## 1. Ensure the CLI is installed
-
-Check if \`${cmd}\` is available on \`PATH\`:
-
-\`\`\`bash
-${cmd} --version
-\`\`\`
-
-If not installed, run the bundled Bun installer script from this skill directory:
-
-\`\`\`bash
-bun scripts/install.ts
-\`\`\`
-
-Or install directly with Bun:
-
-\`\`\`bash
-${installCmd}
-\`\`\`
-
-## 2. Ensure the user is authenticated
-
-Check authentication status:
-
-\`\`\`bash
-${cmd} status --json
-\`\`\`
-
-If exit code is non-zero (\`"authenticated": false\`):
-
-- Interactive (browser-once login, persists a 90-day personal token):
-  \`\`\`bash
-  ${cmd} login --server <SERVER_URL>
-  \`\`\`
-- Headless / CI (environment variables):
-  \`\`\`bash
-  export ${CLI_ENV_API_URL}="https://your-server.example.com"
-  export ${CLI_ENV_API_KEY}="${BRAND.tokenPrefix}..."
-  \`\`\`
-
-Never ask the user to paste secrets into chat; direct them to run \`${cmd} login\` in their terminal or generate a CI token via \`${cmd} setup ci\`.
-
-## 3. Core commands
-
-Always pass \`--json\` when you intend to parse results programmatically. All diff commands auto-detect \`owner/repo\` from \`git remote origin\` (override with \`--repo owner/name\`).
-
-### Local code review
-
-\`\`\`bash
-# Uncommitted changes (working tree + staged)
-${cmd} review --agent --json
-
-# Staged changes only
-${cmd} review --staged --agent --json
-
-# Branch diff vs base branch (e.g. main)
-${cmd} review --branch main --agent --json
-
-# Unified diff / patch file
-${cmd} review --file changes.patch --agent --json
-\`\`\`
-
-Exit codes: \`0\` when \`verdict === "ready_to_merge"\`, \`2\` when \`verdict === "needs_changes"\`.
-
-### Security & compliance scan
-
-Runs secret detection plus server-side security/compliance review:
-
-\`\`\`bash
-${cmd} security --branch main --json
-\`\`\`
-
-Exit code \`2\` if secrets or findings are reported.
-
-### Change summary
-
-\`\`\`bash
-${cmd} summary --branch main --json
-\`\`\`
-
-### Code-graph impact / blast radius
-
-Inspect callers, callees, and symbol impact from the server's indexed code graph:
-
-\`\`\`bash
-${cmd} graph src/path/to/file.ts --json
-# Or auto-detect changed files from current diff:
-${cmd} graph --branch main --json
-\`\`\`
-
-### Ask the codebase
-
-Answer architecture or change questions using server-side code graph, guidelines, and repo memory:
-
-\`\`\`bash
-${cmd} ask "What could break if I change token verification?" --branch main --json
-\`\`\`
-
-### Remote PR actions
-
-Trigger server-side jobs on an open GitHub pull request:
-
-\`\`\`bash
-${cmd} pr review 42 --json
-${cmd} pr review 42 --full --json
-${cmd} pr summary 42 --json
-${cmd} pr release-notes 42 --json
-${cmd} pr compliance 42 --json
-\`\`\`
-
-### Repository management
-
-\`\`\`bash
-${cmd} repos list --json
-${cmd} repos enable [owner/repo | name | id] --json
-${cmd} repos disable [owner/repo | name | id] --json
-${cmd} enable [owner/repo]     # shorthand for repos enable (defaults to current git repo)
-${cmd} disable [owner/repo]    # shorthand for repos disable (defaults to current git repo)
-${cmd} repos reindex [owner/repo] --json
-\`\`\`
-
-## 4. Recommended review-and-fix workflow
-
-1. Run \`${cmd} status --json\` to confirm authentication and whether the current repo is linked & indexed.
-2. Run \`${cmd} review --agent --json\` (or \`--branch main\` for a feature branch).
-3. Parse \`findings\` (\`severity\`, \`category\`, \`path\`, \`line\`, \`title\`, \`body\`, \`suggestion\`) and \`secrets\`.
-4. Report a concise summary grouped by severity (\`critical\`, \`high\`, \`medium\`, \`low\`).
-5. When asked to fix findings, apply minimal targeted edits, run the project's tests/checks, and re-run \`${cmd} review --agent --json\` to verify the verdict is \`ready_to_merge\`.
-
-## Notes
-
-- Per-repository configuration lives in \`${BRAND.repoConfigFile}\` and the ${BRAND.displayName} dashboard.
-- Override the server URL for a single command with \`--server <url>\`.
-`;
-};
-
 const renderInstallScript = (): string => {
   const installSpec =
     BRAND.installSource === "npm" ? BRAND.cliPackageName : `github:${BRAND.githubRepo}`;
+  const envPrefix = BRAND.envPrefix;
 
   return `#!/usr/bin/env bun
 // Generated by \`bun run brand:sync\` from brand.config.json.
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CLI_COMMAND = ${JSON.stringify(BRAND.cliCommand)};
+const GITHUB_REPO = ${JSON.stringify(BRAND.githubRepo)};
 const INSTALL_SPEC = ${JSON.stringify(installSpec)};
+const DEFAULT_SERVER_URL = ${JSON.stringify(BRAND.url)};
+const ENV_PREFIX = ${JSON.stringify(envPrefix)};
 
 const write = (line: string) => process.stdout.write(\`\${line}\\n\`);
 const writeErr = (line: string) => process.stderr.write(\`\${line}\\n\`);
+
+const flagValue = (argv: ReadonlyArray<string>, name: string): string | undefined => {
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i] ?? "";
+    if (token === name) {
+      return argv[i + 1];
+    }
+    if (token.startsWith(\`\${name}=\`)) {
+      return token.slice(name.length + 1);
+    }
+  }
+  return undefined;
+};
 
 const run = (cmd: Array<string>, cwd?: string) => {
   const proc = Bun.spawnSync(cmd, {
@@ -215,41 +80,256 @@ const run = (cmd: Array<string>, cwd?: string) => {
   return proc.exitCode;
 };
 
+const verifyBinary = (binaryPath: string): string | undefined => {
+  try {
+    const probe = Bun.spawnSync([binaryPath, "--version"], { stdout: "pipe", stderr: "pipe" });
+    if (probe.exitCode !== 0) {
+      return undefined;
+    }
+    return probe.stdout.toString().trim();
+  } catch {
+    return undefined;
+  }
+};
+
 const checkInstalled = (): boolean => {
   const existing = Bun.which(CLI_COMMAND);
-  if (existing === null) return false;
-  const probe = Bun.spawnSync([existing, "--version"], { stdout: "pipe", stderr: "pipe" });
-  if (probe.exitCode !== 0) return false;
-  write(\`\${CLI_COMMAND} is already installed (\${probe.stdout.toString().trim()}) at \${existing}\`);
+  if (existing === null) {
+    return false;
+  }
+  const version = verifyBinary(existing);
+  if (version === undefined) {
+    return false;
+  }
+  write(\`\${CLI_COMMAND} is already installed (\${version}) at \${existing}\`);
   return true;
 };
 
-const main = () => {
-  const force = process.argv.includes("--force");
-  if (!force && checkInstalled()) {
+const platformAssetName = (): string | undefined => {
+  const os =
+    process.platform === "darwin"
+      ? "darwin"
+      : process.platform === "linux"
+        ? "linux"
+        : process.platform === "win32"
+          ? "windows"
+          : undefined;
+  const arch =
+    process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : undefined;
+  if (os === undefined || arch === undefined) {
+    return undefined;
+  }
+  if (os === "windows" && arch !== "x64") {
+    return undefined;
+  }
+  return \`\${CLI_COMMAND}-\${os}-\${arch}\${os === "windows" ? ".exe" : ""}\`;
+};
+
+const defaultInstallDir = (): string => {
+  const envDir = process.env[\`\${ENV_PREFIX}_INSTALL_DIR\`]?.trim();
+  if (envDir !== undefined && envDir !== "") {
+    return envDir;
+  }
+  const bunInstall = process.env["BUN_INSTALL"]?.trim();
+  if (bunInstall !== undefined && bunInstall !== "") {
+    return join(bunInstall, "bin");
+  }
+  return join(homedir(), ".bun", "bin");
+};
+
+const parseExpectedSha = (sumsText: string, asset: string): string | undefined => {
+  for (const line of sumsText.split(/\\r?\\n/)) {
+    const match = /^([0-9a-fA-F]{64})\\s+(.+)$/.exec(line.trim());
+    if (match?.[1] !== undefined && match[2]?.trim() === asset) {
+      return match[1].toLowerCase();
+    }
+  }
+  return undefined;
+};
+
+const stagedBinaryPath = (installDir: string): string => {
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const nonce = randomBytes(6).toString("hex");
+  return join(installDir, \`.\${CLI_COMMAND}.tmp.\${nonce}\${ext}\`);
+};
+
+const targetBinaryPath = (installDir: string): string =>
+  join(installDir, \`\${CLI_COMMAND}\${process.platform === "win32" ? ".exe" : ""}\`);
+
+const installFromRelease = async (
+  installDir: string,
+  version: string,
+  releaseBaseUrl: string | undefined,
+): Promise<"installed" | "not_found" | "failed"> => {
+  const asset = platformAssetName();
+  if (asset === undefined) {
+    return "not_found";
+  }
+  const baseUrl =
+    releaseBaseUrl !== undefined && releaseBaseUrl.trim() !== ""
+      ? releaseBaseUrl.trim().replace(/\\/+$/, "")
+      : version === "latest"
+        ? \`https://github.com/\${GITHUB_REPO}/releases/latest/download\`
+        : \`https://github.com/\${GITHUB_REPO}/releases/download/\${version}\`;
+
+  write(\`Downloading standalone binary \${asset} from \${baseUrl}...\`);
+  const [binaryRes, sumsRes] = await Promise.all([
+    fetch(\`\${baseUrl}/\${asset}\`),
+    fetch(\`\${baseUrl}/SHA256SUMS.txt\`),
+  ]);
+
+  if (binaryRes.status === 404 || sumsRes.status === 404) {
+    return "not_found";
+  }
+  if (!binaryRes.ok) {
+    writeErr(\`Failed to download \${asset} (HTTP \${binaryRes.status}).\`);
+    return "failed";
+  }
+  if (!sumsRes.ok) {
+    writeErr(\`Failed to download SHA256SUMS.txt (HTTP \${sumsRes.status}).\`);
+    return "failed";
+  }
+
+  const binaryBytes = new Uint8Array(await binaryRes.arrayBuffer());
+  const sumsText = await sumsRes.text();
+  const expectedSha = parseExpectedSha(sumsText, asset);
+  if (expectedSha === undefined) {
+    writeErr(\`Checksum entry for \${asset} not found in SHA256SUMS.txt.\`);
+    return "failed";
+  }
+  const actualSha = createHash("sha256").update(binaryBytes).digest("hex");
+  if (actualSha !== expectedSha) {
+    writeErr(
+      \`Checksum mismatch for \${asset} (expected \${expectedSha}, got \${actualSha}). Refusing to install.\`,
+    );
+    return "failed";
+  }
+
+  mkdirSync(installDir, { recursive: true });
+  const stagedPath = stagedBinaryPath(installDir);
+  try {
+    writeFileSync(stagedPath, binaryBytes);
+    if (process.platform !== "win32") {
+      chmodSync(stagedPath, 0o755);
+    }
+    const verified = verifyBinary(stagedPath);
+    if (verified === undefined) {
+      writeErr(\`Downloaded binary failed --version check. Existing installation left unchanged.\`);
+      return "failed";
+    }
+    const targetPath = targetBinaryPath(installDir);
+    renameSync(stagedPath, targetPath);
+    write(\`Ready: \${verified} (\${targetPath})\`);
+    write(\`Next: run "\${CLI_COMMAND} login --server \${DEFAULT_SERVER_URL}" or "\${CLI_COMMAND} docs".\`);
+    return "installed";
+  } finally {
+    rmSync(stagedPath, { force: true });
+  }
+};
+
+const compileFromCheckout = (repoRoot: string, entry: string, installDir: string): number => {
+  mkdirSync(installDir, { recursive: true });
+  const stagedPath = stagedBinaryPath(installDir);
+  const targetPath = targetBinaryPath(installDir);
+  write(\`Compiling standalone \${CLI_COMMAND} binary from local checkout (\${entry})...\`);
+  try {
+    const code = run(
+      [process.execPath, "build", entry, "--compile", "--minify", "--outfile", stagedPath],
+      repoRoot,
+    );
+    if (code !== 0) {
+      writeErr(\`Local binary compilation failed (exit \${code}).\`);
+      return code;
+    }
+    if (process.platform !== "win32") {
+      chmodSync(stagedPath, 0o755);
+    }
+    const verified = verifyBinary(stagedPath);
+    if (verified === undefined) {
+      writeErr(\`Compiled binary failed --version check. Existing installation left unchanged.\`);
+      return 1;
+    }
+    renameSync(stagedPath, targetPath);
+    write(\`Ready: \${verified} (\${targetPath})\`);
+    write(\`Next: run "\${CLI_COMMAND} login --server \${DEFAULT_SERVER_URL}" or "\${CLI_COMMAND} docs".\`);
+    return 0;
+  } finally {
+    rmSync(stagedPath, { force: true });
+  }
+};
+
+const canResolveSourceDeps = (sourceEntry: string): boolean => {
+  try {
+    createRequire(sourceEntry).resolve("@cucabot/cli-core");
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const resolveLocalEntrypoint = (repoRoot: string): string | undefined => {
+  if (!existsSync(resolve(repoRoot, "brand.config.json"))) {
+    return undefined;
+  }
+  const sourceEntry = resolve(repoRoot, "apps/cli/src/main.ts");
+  if (existsSync(sourceEntry) && canResolveSourceDeps(sourceEntry)) {
+    return sourceEntry;
+  }
+  const bundledEntry = resolve(repoRoot, \`apps/cli/bin/\${CLI_COMMAND}.js\`);
+  if (existsSync(bundledEntry)) {
+    return bundledEntry;
+  }
+  return undefined;
+};
+
+const main = async (): Promise<number> => {
+  const argv = process.argv.slice(2);
+  const force = argv.includes("--force");
+  const explicitInstallDir = flagValue(argv, "--install-dir");
+  const installDir = resolve(explicitInstallDir ?? defaultInstallDir());
+
+  if (!force && explicitInstallDir === undefined && checkInstalled()) {
     return 0;
   }
 
   const scriptDir = dirname(fileURLToPath(import.meta.url));
   const candidateRepoRoot = resolve(scriptDir, "../../..");
-  const isLocalCheckout =
-    existsSync(resolve(candidateRepoRoot, "brand.config.json")) &&
-    existsSync(resolve(candidateRepoRoot, "apps/cli/src/main.ts"));
+  const localEntry = argv.includes("--remote")
+    ? undefined
+    : resolveLocalEntrypoint(candidateRepoRoot);
 
-  if (isLocalCheckout && !process.argv.includes("--remote")) {
-    write(\`Installing \${CLI_COMMAND} globally from local checkout (\${candidateRepoRoot})...\`);
-    const code = run(["bun", "install", "-g", candidateRepoRoot]);
-    if (code !== 0) {
-      writeErr(\`Local global install failed (exit \${code}).\`);
-      return code;
+  if (localEntry !== undefined) {
+    return compileFromCheckout(candidateRepoRoot, localEntry, installDir);
+  }
+
+  const version = flagValue(argv, "--version") ?? process.env[\`\${ENV_PREFIX}_VERSION\`] ?? "latest";
+  const releaseBaseUrl =
+    flagValue(argv, "--release-base-url") ?? process.env[\`\${ENV_PREFIX}_RELEASE_BASE_URL\`];
+  const binaryOnly = argv.includes("--binary-only");
+
+  try {
+    const releaseOutcome = await installFromRelease(installDir, version, releaseBaseUrl);
+    if (releaseOutcome === "installed") {
+      return 0;
     }
-  } else {
-    write(\`Installing \${CLI_COMMAND} globally via "bun install -g \${INSTALL_SPEC}"...\`);
-    const code = run(["bun", "install", "-g", INSTALL_SPEC]);
-    if (code !== 0) {
-      writeErr(\`Failed to install \${INSTALL_SPEC} (exit \${code}).\`);
-      return code;
+    if (releaseOutcome === "failed" || binaryOnly) {
+      return 1;
     }
+  } catch (error) {
+    if (binaryOnly) {
+      writeErr(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+    writeErr(
+      \`Prebuilt release binary unavailable (\${error instanceof Error ? error.message : String(error)}); falling back to Bun global install...\`,
+    );
+  }
+
+  write(\`Installing \${CLI_COMMAND} globally via "bun install -g \${INSTALL_SPEC}"...\`);
+  const code = run([process.execPath, "install", "-g", INSTALL_SPEC]);
+  if (code !== 0) {
+    writeErr(\`Failed to install \${INSTALL_SPEC} (exit \${code}).\`);
+    return code;
   }
 
   const installed = Bun.which(CLI_COMMAND);
@@ -259,13 +339,17 @@ const main = () => {
     );
     return 1;
   }
-  const verify = Bun.spawnSync([installed, "--version"], { stdout: "pipe", stderr: "pipe" });
-  write(\`Ready: \${verify.stdout.toString().trim()} (\${installed})\`);
-  write(\`Next: run "\${CLI_COMMAND} login --server <YOUR_SERVER_URL>" to authenticate once.\`);
+  const verified = verifyBinary(installed);
+  if (verified === undefined) {
+    writeErr(\`Installed "\${CLI_COMMAND}" at \${installed}, but --version verification failed.\`);
+    return 1;
+  }
+  write(\`Ready: \${verified} (\${installed})\`);
+  write(\`Next: run "\${CLI_COMMAND} login --server \${DEFAULT_SERVER_URL}" or "\${CLI_COMMAND} docs".\`);
   return 0;
 };
 
-process.exitCode = main();
+process.exitCode = await main();
 `;
 };
 
@@ -275,7 +359,7 @@ const main = () => {
   if (
     updatePackageJson(resolve(rootDir, "package.json"), (pkg) => ({
       ...pkg,
-      bin: { [BRAND.cliCommand]: "./apps/cli/src/main.ts" },
+      bin: { [BRAND.cliCommand]: `./apps/cli/bin/${BRAND.cliCommand}.js` },
     }))
   ) {
     changed.push("package.json");
@@ -287,10 +371,13 @@ const main = () => {
       return {
         ...pkg,
         name: BRAND.cliPackageName,
-        bin: { [BRAND.cliCommand]: "./src/main.ts" },
+        version: CLI_VERSION,
+        bin: { [BRAND.cliCommand]: `./bin/${BRAND.cliCommand}.js` },
+        files: [`bin/${BRAND.cliCommand}.js`],
         scripts: {
           ...existingScripts,
-          build: `bun build src/main.ts --compile --outfile dist/${BRAND.cliCommand}`,
+          "build:bundle": "bun ../../scripts/build-cli.ts --bundle",
+          build: "bun ../../scripts/build-cli.ts --compile",
         },
       };
     })
@@ -308,7 +395,7 @@ const main = () => {
 
   const pluginJson = {
     name: BRAND.name,
-    version: "0.1.0",
+    version: CLI_VERSION,
     description: `${BRAND.displayName} CLI skill — ${BRAND.tagline}`,
     repository: `https://github.com/${BRAND.githubRepo}`,
     skills: `./skills/${BRAND.name}`,
@@ -329,7 +416,7 @@ const main = () => {
         name: BRAND.name,
         source: "./",
         description: `${BRAND.displayName} CLI skill — ${BRAND.tagline}`,
-        version: "0.1.0",
+        version: CLI_VERSION,
       },
     ],
   };

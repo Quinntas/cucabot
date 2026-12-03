@@ -2,7 +2,7 @@
   "name": "cucabot",
   "private": true,
   "bin": {
-    "cucabot": "./apps/cli/src/main.ts"
+    "cucabot": "./apps/cli/bin/cucabot.js"
   },
   "workspaces": {
     "packages": [
@@ -30,7 +30,8 @@
     "build:web": "bun run --cwd apps/web build",
     "start:web": "bun run --cwd apps/web start",
     "cli": "bun apps/cli/src/main.ts",
-    "build:cli": "bun run --cwd apps/cli build",
+    "build:cli": "bun scripts/build-cli.ts --compile",
+    "build:cli:bundle": "bun scripts/build-cli.ts --bundle",
     "brand:sync": "bun scripts/sync-brand.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p packages/ui/tsconfig.json && tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "lint": "oxlint --type-aware --deny-warnings",
@@ -43,7 +44,7 @@
     "db:migrate": "bun run --cwd packages/db migrate"
   },
   "devDependencies": {
-    "@types/bun": "catalog:",
+    "@types/bun": "1.4.5",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",

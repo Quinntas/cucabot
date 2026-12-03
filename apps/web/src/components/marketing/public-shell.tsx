@@ -217,6 +217,16 @@ export function PublicFooter() {
                 </a>
               </li>
               <li>
+                <a href="/llms.txt" className="transition-colors hover:text-foreground">
+                  Agent docs (llms.txt)
+                </a>
+              </li>
+              <li>
+                <a href="/skill.md" className="transition-colors hover:text-foreground">
+                  Agent Skill (SKILL.md)
+                </a>
+              </li>
+              <li>
                 <Link to="/" hash="faq" className="transition-colors hover:text-foreground">
                   Frequently asked questions
                 </Link>
