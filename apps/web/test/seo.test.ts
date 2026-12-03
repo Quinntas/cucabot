@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { canPersistThemePreference } from "@cucabot/ui/hooks/use-theme";
-import { LANDING_FAQS, LEGAL_EFFECTIVE_ISO } from "../src/lib/landing-data";
+import { LANDING_FAQS, LANDING_PLANS, LEGAL_EFFECTIVE_ISO } from "../src/lib/landing-data";
 import { buildHomeJsonLd, buildLegalPageJsonLd, buildSeoHead } from "../src/lib/seo";
 
 describe("SEO metadata and structured data", () => {
@@ -11,7 +11,7 @@ describe("SEO metadata and structured data", () => {
       title: "cucabot — AI code review",
       description: "Tree-sitter code graph reviews.",
       path: "/",
-      jsonLd: buildHomeJsonLd(LANDING_FAQS),
+      jsonLd: buildHomeJsonLd(LANDING_FAQS, LANDING_PLANS),
     });
 
     expect(head.links).toEqual([{ rel: "canonical", href: "https://cucabot.com/" }]);
@@ -22,6 +22,7 @@ describe("SEO metadata and structured data", () => {
     });
     expect(head.meta).toContainEqual({ name: "twitter:card", content: "summary_large_image" });
     expect(head.scripts).toHaveLength(2);
+    expect(head.scripts[0]?.children).not.toContain("<");
 
     const faqSchema: unknown = JSON.parse(head.scripts[1]?.children ?? "{}");
     expect(typeof faqSchema === "object" && faqSchema !== null).toBe(true);
@@ -63,6 +64,15 @@ describe("SEO metadata and structured data", () => {
     expect(schemas).toHaveLength(1);
     expect(schemas[0]?.["@type"]).toBe("WebPage");
     expect(schemas[0]?.["url"]).toBe("https://cucabot.com/privacy");
+
+    const escaped = buildSeoHead({
+      title: "Escaped",
+      description: "Escaped",
+      path: "/privacy",
+      jsonLd: [{ "@type": "WebPage", name: "</script><img src=x>" }],
+    });
+    expect(escaped.scripts[0]?.children).not.toContain("<");
+    expect(escaped.scripts[0]?.children).toContain("\\u003c/script>");
   });
 
   test("robots.txt and sitemap.xml include public compliance pages and allow /app noindex discovery", () => {

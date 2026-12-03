@@ -1,4 +1,5 @@
 import { BRAND } from "@cucabot/contract";
+import type { LandingPlan } from "#lib/landing-data";
 
 const SITE_URL = BRAND.url.replace(/\/+$/, "");
 const OG_IMAGE_URL = `${SITE_URL}/og-image.png`;
@@ -19,6 +20,9 @@ const canonicalUrl = (path: string): string => {
   }
   return `${SITE_URL}${path.startsWith("/") ? path : `/${path}`}`;
 };
+
+const serializeJsonLd = (schema: Readonly<Record<string, unknown>>): string =>
+  JSON.stringify(schema).replaceAll("<", "\\u003c");
 
 export function buildSeoHead({
   title,
@@ -54,14 +58,20 @@ export function buildSeoHead({
     links: [{ rel: "canonical", href: url }],
     scripts: jsonLd.map((schema) => ({
       type: "application/ld+json",
-      children: JSON.stringify(schema),
+      children: serializeJsonLd(schema),
     })),
   };
 }
 
 export function buildHomeJsonLd(
   faqs: ReadonlyArray<{ readonly question: string; readonly answer: string }>,
+  plans: ReadonlyArray<LandingPlan>,
 ): ReadonlyArray<Readonly<Record<string, unknown>>> {
+  const pricedPlans = plans.filter((plan) => !plan.contactSales && plan.monthlyPriceUsd !== null);
+  const prices = pricedPlans.map((plan) => plan.monthlyPriceUsd ?? 0);
+  const lowPrice = prices.length > 0 ? Math.min(...prices) : 0;
+  const highPrice = prices.length > 0 ? Math.max(...prices) : 0;
+
   return [
     {
       "@context": "https://schema.org",
@@ -95,35 +105,16 @@ export function buildHomeJsonLd(
           offers: {
             "@type": "AggregateOffer",
             priceCurrency: "USD",
-            lowPrice: "0",
-            highPrice: "99",
-            offerCount: "4",
-            offers: [
-              {
-                "@type": "Offer",
-                name: "Free",
-                price: "0",
-                priceCurrency: "USD",
-                description:
-                  "Core AI code reviews, code graph, repo memory, and local CLI for small projects.",
-              },
-              {
-                "@type": "Offer",
-                name: "Plus",
-                price: "29",
-                priceCurrency: "USD",
-                description:
-                  "Interactive PR agents, headless CI tokens, Slack digests, and higher quotas per billing period.",
-              },
-              {
-                "@type": "Offer",
-                name: "Pro",
-                price: "99",
-                priceCurrency: "USD",
-                description:
-                  "Full automation suite with CI fixer, SOC 2 compliance scans, shared rules, and Jira, ClickUp, and Notion integrations.",
-              },
-            ],
+            lowPrice: String(lowPrice),
+            highPrice: String(highPrice),
+            offerCount: String(pricedPlans.length),
+            offers: pricedPlans.map((plan) => ({
+              "@type": "Offer",
+              name: plan.name,
+              price: String(plan.monthlyPriceUsd ?? 0),
+              priceCurrency: "USD",
+              description: plan.tagline,
+            })),
           },
           featureList: [
             "Tree-sitter code graph with tsconfig path-alias and monorepo resolution across 7 languages",

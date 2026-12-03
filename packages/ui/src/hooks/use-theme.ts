@@ -16,7 +16,7 @@ let sessionPersistenceOverride: boolean | null = null;
  */
 export const setThemePersistenceAllowed = (allowed: boolean | null): void => {
   sessionPersistenceOverride = allowed;
-  if (allowed === false) {
+  if (!isPersistenceAllowed()) {
     try {
       window.localStorage.removeItem(STORAGE_KEY);
     } catch {

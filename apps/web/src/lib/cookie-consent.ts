@@ -54,17 +54,14 @@ const readConsent = (): CookieConsent | null => {
   }
   try {
     const raw = window.localStorage.getItem(COOKIE_CONSENT_STORAGE_KEY);
-    if (raw !== null) {
-      if (raw === cachedRaw) {
-        return cachedParsed;
-      }
-      cachedRaw = raw;
-      cachedParsed = parseConsent(raw);
-      return cachedParsed ?? memoryConsent;
+    if (raw === cachedRaw) {
+      return cachedParsed;
     }
-    return memoryConsent;
+    cachedRaw = raw;
+    cachedParsed = parseConsent(raw);
+    return cachedParsed;
   } catch {
-    return memoryConsent;
+    return cachedParsed ?? memoryConsent;
   }
 };
 
@@ -120,13 +117,6 @@ const persistConsent = (preferences: boolean): PersistConsentResult => {
   } catch {
     hasUnsavedMemoryConsent = true;
     persisted = false;
-  }
-  if (!preferences) {
-    try {
-      window.localStorage.removeItem("cucabot-theme");
-    } catch {
-      // Ignore storage errors in restricted contexts.
-    }
   }
   setThemePersistenceAllowed(persisted ? null : preferences);
   window.dispatchEvent(new Event(CONSENT_EVENT));

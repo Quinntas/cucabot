@@ -63,7 +63,7 @@ export const Route = createFileRoute("/")({
       title: HOME_TITLE,
       description: HOME_DESCRIPTION,
       path: "/",
-      jsonLd: buildHomeJsonLd(LANDING_FAQS),
+      jsonLd: buildHomeJsonLd(LANDING_FAQS, LANDING_PLANS),
     }),
   component: LandingPage,
 });

@@ -70,7 +70,7 @@ const HERO_SCENARIOS: ReadonlyArray<HeroScenario> = [
       "Deterministic secret scanner matched a high-entropy Stripe live key pattern before LLM invocation. Rotate the credential and read from process.env.",
     diffLines: [
       { num: " 13", kind: "context", text: "const endpoint = process.env.WEBHOOK_URL;" },
-      { num: "-14", kind: "del", text: 'const token = "sk_live_51N9x...redacted";' },
+      { num: "-14", kind: "del", text: 'const token = "stripe_live_example_redacted";' },
       { num: "+14", kind: "add", text: 'const token = requireEnv("STRIPE_WEBHOOK_TOKEN");' },
     ],
     contextLabel: "Deterministic scanner",

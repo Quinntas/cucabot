@@ -39,11 +39,11 @@ function ThemeCycleButton() {
 }
 
 const NAV_LINKS = [
-  { href: "/#features", label: "Features" },
-  { href: "/#how-it-works", label: "How it works" },
-  { href: "/#cli", label: "CLI & Skill" },
-  { href: "/#pricing", label: "Pricing" },
-  { href: "/#faq", label: "FAQ" },
+  { hash: "features", label: "Features" },
+  { hash: "how-it-works", label: "How it works" },
+  { hash: "cli", label: "CLI & Skill" },
+  { hash: "pricing", label: "Pricing" },
+  { hash: "faq", label: "FAQ" },
 ] as const;
 
 export function PublicHeader() {
@@ -63,13 +63,14 @@ export function PublicHeader() {
 
         <nav aria-label="Primary" className="hidden items-center gap-6 md:flex">
           {NAV_LINKS.map((item) => (
-            <a
-              key={item.href}
-              href={item.href}
+            <Link
+              key={item.hash}
+              to="/"
+              hash={item.hash}
               className="text-sm text-muted-foreground transition-colors hover:text-foreground"
             >
               {item.label}
-            </a>
+            </Link>
           ))}
         </nav>
 
@@ -110,14 +111,15 @@ export function PublicHeader() {
         <div className="border-t bg-background px-4 py-4 md:hidden">
           <nav aria-label="Mobile navigation" className="flex flex-col gap-2">
             {NAV_LINKS.map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
+              <Link
+                key={item.hash}
+                to="/"
+                hash={item.hash}
                 onClick={() => setMobileOpen(false)}
                 className="rounded-md px-2 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               >
                 {item.label}
-              </a>
+              </Link>
             ))}
             <div className="mt-2 flex flex-col gap-2 border-t pt-3">
               <Button variant="outline" size="sm" asChild>
@@ -169,29 +171,33 @@ export function PublicFooter() {
             <h2 className="eyebrow">Product</h2>
             <ul className="space-y-2 text-sm text-muted-foreground">
               <li>
-                <a href="/#features" className="transition-colors hover:text-foreground">
+                <Link to="/" hash="features" className="transition-colors hover:text-foreground">
                   Code graph &amp; memory
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="/#how-it-works" className="transition-colors hover:text-foreground">
+                <Link
+                  to="/"
+                  hash="how-it-works"
+                  className="transition-colors hover:text-foreground"
+                >
                   How it works
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="/#cli" className="transition-colors hover:text-foreground">
+                <Link to="/" hash="cli" className="transition-colors hover:text-foreground">
                   CLI &amp; Agent Skill
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="/#security" className="transition-colors hover:text-foreground">
+                <Link to="/" hash="security" className="transition-colors hover:text-foreground">
                   Security &amp; self-hosting
-                </a>
+                </Link>
               </li>
               <li>
-                <a href="/#pricing" className="transition-colors hover:text-foreground">
+                <Link to="/" hash="pricing" className="transition-colors hover:text-foreground">
                   Pricing
-                </a>
+                </Link>
               </li>
             </ul>
           </div>
@@ -211,9 +217,9 @@ export function PublicFooter() {
                 </a>
               </li>
               <li>
-                <a href="/#faq" className="transition-colors hover:text-foreground">
+                <Link to="/" hash="faq" className="transition-colors hover:text-foreground">
                   Frequently asked questions
-                </a>
+                </Link>
               </li>
               <li>
                 <Link to="/login" className="transition-colors hover:text-foreground">
