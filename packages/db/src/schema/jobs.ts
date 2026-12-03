@@ -14,6 +14,7 @@ export const jobs = pgTable(
     attempts: integer("attempts").notNull().default(0),
     maxAttempts: integer("max_attempts").notNull().default(5),
     runAt: timestampTz("run_at").notNull().defaultNow(),
+    startedAt: timestampTz("started_at"),
     lockedAt: timestampTz("locked_at"),
     lastError: text("last_error"),
     dedupeKey: text("dedupe_key"),

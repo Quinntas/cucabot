@@ -21,6 +21,17 @@ export interface ClaimedJob {
   readonly maxAttempts: number;
 }
 
+export interface RunningJob {
+  readonly id: number;
+  readonly kind: string;
+  readonly payload: unknown;
+  readonly attempts: number;
+  readonly maxAttempts: number;
+  readonly createdAt: Date;
+  readonly runAt: Date;
+  readonly startedAt: Date | null;
+}
+
 interface ReviewScope {
   readonly repoId: number;
   readonly number: number;
@@ -72,6 +83,7 @@ export class JobQueue extends Context.Service<
      * checked by it cannot race with a reclaim.
      */
     ownsClaim(job: ClaimedJob): Effect.Effect<boolean, DbError>;
+    listRunning(installationId: number): Effect.Effect<ReadonlyArray<RunningJob>, DbError>;
     recoverStale(olderThan: Duration.Input): Effect.Effect<number, DbError>;
     isPullClosed(scope: ReviewScope): Effect.Effect<boolean, DbError>;
     isReviewCancelled(job: ClaimedJob): Effect.Effect<boolean, DbError>;
@@ -262,7 +274,7 @@ export class JobQueue extends Context.Service<
           attempts: number;
           max_attempts: number;
         }>(
-          sql`update ${jobs} set status = 'running', locked_at = now(), attempts = attempts + 1
+          sql`update ${jobs} set status = 'running', started_at = now(), locked_at = now(), attempts = attempts + 1
               where id in (
                 select id from ${jobs}
                 where status = 'queued' and run_at <= now()
@@ -296,7 +308,13 @@ export class JobQueue extends Context.Service<
           .update(jobs)
           .set(
             willRetry
-              ? { status: "queued", runAt, lockedAt: null, lastError: truncate(error, 4000) }
+              ? {
+                  status: "queued",
+                  runAt,
+                  startedAt: null,
+                  lockedAt: null,
+                  lastError: truncate(error, 4000),
+                }
               : {
                   status: "failed",
                   finishedAt: new Date(),
@@ -340,6 +358,28 @@ export class JobQueue extends Context.Service<
             Effect.mapError(dbError),
           );
 
+      const listRunning = (installationId: number) =>
+        db
+          .select({
+            id: jobs.id,
+            kind: jobs.kind,
+            payload: jobs.payload,
+            attempts: jobs.attempts,
+            maxAttempts: jobs.maxAttempts,
+            createdAt: jobs.createdAt,
+            runAt: jobs.runAt,
+            startedAt: jobs.startedAt,
+          })
+          .from(jobs)
+          .where(
+            and(
+              eq(jobs.status, "running"),
+              sql`${jobs.payload}->>'installationId' = ${String(installationId)}`,
+            ),
+          )
+          .orderBy(desc(jobs.startedAt), desc(jobs.runAt), desc(jobs.createdAt))
+          .pipe(Effect.mapError(dbError));
+
       // A running job keeps `locked_at` fresh through heartbeats, so a stale
       // lock means its worker died or hung. Claiming increments `attempts`, so
       // the old copy loses its claim even if it is still alive. A job that has
@@ -351,6 +391,7 @@ export class JobQueue extends Context.Service<
             sql`update ${jobs} set
                   status = case when attempts >= max_attempts then 'failed' else 'queued' end,
                   finished_at = case when attempts >= max_attempts then now() else null end,
+                  started_at = case when attempts >= max_attempts then started_at else null end,
                   run_at = now(),
                   locked_at = null,
                   last_error = 'Worker stopped sending heartbeats'
@@ -371,6 +412,7 @@ export class JobQueue extends Context.Service<
         fail,
         heartbeat,
         ownsClaim,
+        listRunning,
         recoverStale,
         isPullClosed,
         isReviewCancelled,

@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "1dca41f0-5578-4875-831d-a4bb62ad5386",
+  "prevIds": [
+    "c8ae73a7-d4b6-44ab-9abe-6f7c6f2b6d56"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "jobs",
+        "started_at"
+      ],
+      "writes": [
+        "s|col|public.jobs.started_at",
+        "n|col|public.jobs.started_at",
+        "e|col|public.jobs.started_at"
+      ],
+      "reads": [
+        "n|tbl|public.jobs",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "jobs",
+        "name": "started_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

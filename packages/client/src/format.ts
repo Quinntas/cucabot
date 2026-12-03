@@ -55,6 +55,9 @@ export const AGENT_RUN_LABELS: Readonly<Record<string, string>> = {
   index: "Code graph index",
   memory: "Memory",
   digest: "Digest",
+  sync_installation: "Sync installation",
+  cleanup_review: "Cleanup review",
+  sync_shared_rules: "Sync shared rules",
 };
 
 export const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;

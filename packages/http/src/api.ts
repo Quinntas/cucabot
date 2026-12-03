@@ -38,6 +38,7 @@ import { Clock, Effect, Layer, Option, Predicate, Redacted, Schema } from "effec
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import { currentUser } from "./auth.ts";
 import { respond } from "./respond.ts";
+import { runningJobsToActivity } from "./runningJobs.ts";
 
 const InstallationParams = Schema.Struct({ id: Schema.NumberFromString });
 const CredentialParams = Schema.Struct({
@@ -1126,12 +1127,17 @@ export const ApiRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { params } = yield* authorize(InstallationParams);
           const query = yield* HttpServerRequest.schemaSearchParams(RunsQuery);
-          return yield* insights.recentRuns(
-            params.id,
-            query.kind,
-            Math.min(200, query.limit ?? 50),
-            query.repoId,
-          );
+          const limit = Math.min(200, query.limit ?? 50);
+          const [now, runningJobs, completedRuns] = yield* Effect.all([
+            Clock.currentTimeMillis,
+            queue.listRunning(params.id),
+            insights.recentRuns(params.id, query.kind, limit, query.repoId),
+          ]);
+          const runningRuns = runningJobsToActivity(runningJobs, now, {
+            ...(query.kind === undefined ? {} : { kind: query.kind }),
+            ...(query.repoId === undefined ? {} : { repoId: query.repoId }),
+          });
+          return [...runningRuns, ...completedRuns].slice(0, limit);
         }),
       ),
     );

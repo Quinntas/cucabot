@@ -1,11 +1,38 @@
 import { describe, expect, test } from "bun:test";
-import { OverviewView, PlanErrorPayload, RunView } from "@cucabot/contract";
+import { OverviewView, PlanErrorPayload, ReviewDetailView, RunView } from "@cucabot/contract";
 import { overview } from "@cucabot/insights";
+import type { RunningJob } from "@cucabot/jobs";
 import { Cause, Effect, Exit, Schema } from "effect";
-import { allowWithinWindow, newlyEnabledGatedFeatures, respond, statusFor } from "../src/index.ts";
+import {
+  allowWithinWindow,
+  newlyEnabledGatedFeatures,
+  respond,
+  runningJobsToActivity,
+  runningJobToRun,
+  statusFor,
+} from "../src/index.ts";
 
 /** Simulates the wire: what the server serializes is what the dashboard decodes. */
 const overTheWire = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+
+const makeRunningJob = (
+  id: number,
+  payload: unknown,
+  overrides: Partial<RunningJob> = {},
+): RunningJob => ({
+  id,
+  kind:
+    typeof payload === "object" && payload !== null && "_tag" in payload
+      ? String(payload._tag)
+      : "Unknown",
+  payload,
+  attempts: 1,
+  maxAttempts: 5,
+  createdAt: new Date("2026-12-03T12:00:00Z"),
+  runAt: new Date("2026-12-03T12:00:00Z"),
+  startedAt: new Date("2026-12-03T12:04:00Z"),
+  ...overrides,
+});
 
 describe("API contract", () => {
   test("insights overview decodes as OverviewView", () => {
@@ -41,6 +68,174 @@ describe("API contract", () => {
       createdAt: new Date("2026-12-01T00:00:00Z"),
     };
     expect(Schema.decodeUnknownOption(RunView)(overTheWire(run))._tag).toBe("Some");
+  });
+
+  test("running jobs project into Activity RunView records with filtering and ordering", () => {
+    const now = Date.parse("2026-12-03T12:05:00Z");
+
+    const reviewJob = makeRunningJob(
+      11,
+      {
+        _tag: "ReviewPullRequest",
+        installationId: 7,
+        repoId: 100,
+        owner: "acme",
+        repo: "web",
+        number: 42,
+        mode: "full",
+        trigger: "command",
+      },
+      {
+        createdAt: new Date("2026-12-03T12:00:00Z"),
+        runAt: new Date("2026-12-03T12:00:00Z"),
+        startedAt: new Date("2026-12-03T12:03:00Z"),
+        attempts: 2,
+      },
+    );
+    const indexJob = makeRunningJob(
+      12,
+      {
+        _tag: "IndexRepository",
+        installationId: 7,
+        repoId: 200,
+        owner: "acme",
+        repo: "api",
+        sha: "abcdef1234567890",
+        changedPaths: ["src/index.ts"],
+      },
+      {
+        createdAt: new Date("2026-12-03T12:02:00Z"),
+        runAt: new Date("2026-12-03T12:02:00Z"),
+        startedAt: new Date("2026-12-03T12:04:00Z"),
+      },
+    );
+    const digestJob = makeRunningJob(
+      13,
+      { _tag: "SendDigest", installationId: 7 },
+      {
+        createdAt: new Date("2026-12-03T12:01:00Z"),
+        runAt: new Date("2026-12-03T12:01:00Z"),
+        startedAt: null,
+      },
+    );
+    const cleanupJob = makeRunningJob(
+      14,
+      {
+        _tag: "CleanupReview",
+        installationId: 7,
+        repoId: 100,
+        owner: "acme",
+        repo: "web",
+        number: 42,
+      },
+      {
+        startedAt: new Date("2026-12-03T12:04:30Z"),
+      },
+    );
+    const syncJob = makeRunningJob(
+      15,
+      { _tag: "SyncInstallation", installationId: 7 },
+      {
+        startedAt: new Date("2026-12-03T12:02:30Z"),
+      },
+    );
+    const rulesJob = makeRunningJob(
+      16,
+      { _tag: "SyncSharedRules", installationId: 7 },
+      {
+        startedAt: new Date("2026-12-03T12:02:00Z"),
+      },
+    );
+    const invalidJob = makeRunningJob(17, { _tag: "NotARealJob" });
+
+    // Duration measures elapsed time since claim (`startedAt`), excluding queue wait time.
+    const projectedReview = runningJobToRun(reviewJob, now);
+    expect(projectedReview).not.toBeNull();
+    expect(projectedReview).toMatchObject({
+      id: "job:11",
+      kind: "review",
+      status: "running",
+      repoId: 100,
+      prNumber: 42,
+      model: null,
+      summary: "reviewing pull request (full) (attempt 2/5)",
+      durationMillis: 120_000,
+    });
+    expect(Schema.decodeUnknownOption(RunView)(overTheWire(projectedReview))._tag).toBe("Some");
+
+    // ReviewDetailView stays terminal-only (rejects status: "running").
+    expect(Schema.decodeUnknownOption(ReviewDetailView.fields.status)("running")._tag).toBe("None");
+
+    const all = runningJobsToActivity(
+      [reviewJob, indexJob, digestJob, cleanupJob, syncJob, rulesJob, invalidJob],
+      now,
+    );
+    expect(
+      all.map((run) => ({
+        id: run.id,
+        kind: run.kind,
+        repoId: run.repoId,
+        prNumber: run.prNumber,
+        summary: run.summary,
+      })),
+    ).toEqual([
+      {
+        id: "job:14",
+        kind: "cleanup_review",
+        repoId: 100,
+        prNumber: 42,
+        summary: "cleaning up review status",
+      },
+      {
+        id: "job:12",
+        kind: "index",
+        repoId: 200,
+        prNumber: null,
+        summary: "updating code graph (abcdef1)",
+      },
+      {
+        id: "job:11",
+        kind: "review",
+        repoId: 100,
+        prNumber: 42,
+        summary: "reviewing pull request (full) (attempt 2/5)",
+      },
+      {
+        id: "job:15",
+        kind: "sync_installation",
+        repoId: null,
+        prNumber: null,
+        summary: "syncing installation repositories",
+      },
+      {
+        id: "job:16",
+        kind: "sync_shared_rules",
+        repoId: null,
+        prNumber: null,
+        summary: "syncing shared rules",
+      },
+      {
+        id: "job:13",
+        kind: "digest",
+        repoId: null,
+        prNumber: null,
+        summary: "sending digest",
+      },
+    ]);
+    expect(
+      all.every((run) => Schema.decodeUnknownOption(RunView)(overTheWire(run))._tag === "Some"),
+    ).toBe(true);
+
+    expect(
+      runningJobsToActivity([reviewJob, indexJob, cleanupJob], now, { kind: "review" }).map(
+        (r) => r.id,
+      ),
+    ).toEqual(["job:11"]);
+    expect(
+      runningJobsToActivity([reviewJob, indexJob, cleanupJob], now, { repoId: 100 }).map(
+        (r) => r.id,
+      ),
+    ).toEqual(["job:14", "job:11"]);
   });
 });
 

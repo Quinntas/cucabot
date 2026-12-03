@@ -1,6 +1,7 @@
-import type { AgentRunStatus, MemoryState } from "@cucabot/contract";
+import type { ActivityRunStatus, MemoryState } from "@cucabot/contract";
 import { Badge } from "@cucabot/ui/components/badge";
 import { cn } from "@cucabot/ui/lib/utils";
+import { Loader2 } from "lucide-react";
 
 const SEVERITY_DOT: Readonly<Record<string, string>> = {
   critical: "bg-severity-critical",
@@ -23,15 +24,22 @@ export function SeverityLabel({ severity }: { readonly severity: string }) {
   );
 }
 
-const STATUS_STYLE: Readonly<Record<AgentRunStatus, string>> = {
+const STATUS_STYLE: Readonly<Record<ActivityRunStatus, string>> = {
+  running: "bg-info/15 text-info",
   succeeded: "bg-success/15 text-success",
   failed: "bg-destructive/15 text-destructive",
   skipped: "border-border text-muted-foreground",
 };
 
-export function StatusBadge({ status }: { readonly status: AgentRunStatus }) {
+export function StatusBadge({ status }: { readonly status: ActivityRunStatus }) {
   return (
-    <Badge variant="outline" className={cn("border-transparent capitalize", STATUS_STYLE[status])}>
+    <Badge
+      variant="outline"
+      className={cn("gap-1.5 border-transparent capitalize", STATUS_STYLE[status])}
+    >
+      {status === "running" ? (
+        <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
+      ) : null}
       {status}
     </Badge>
   );

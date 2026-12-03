@@ -28,7 +28,7 @@ import {
   useTable,
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, Search } from "lucide-react";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { TablePagination } from "#components/table-pagination";
 
 /** Features shared by every dashboard table (client-side sort, search, pagination). */
@@ -59,6 +59,10 @@ export interface DataTableProps<TData extends RowData> {
   readonly empty: ReactNode;
   readonly toolbar?: ReactNode;
   readonly pageSize?: number;
+  /** Set to false on polling tables so background refreshes keep the current page. */
+  readonly autoResetPageIndex?: boolean;
+  /** Changing this key resets pagination to page 1 without remounting search or sort state. */
+  readonly resetPageKey?: string;
 }
 
 /** TanStack Table v9 + shadcn table with search, sorting and pagination. */
@@ -69,6 +73,8 @@ export function DataTable<TData extends RowData>({
   empty,
   toolbar,
   pageSize = 10,
+  autoResetPageIndex = true,
+  resetPageKey,
 }: DataTableProps<TData>) {
   // Query results and module-level columns are referentially stable; copying
   // inside memos keeps row models from being invalidated on every render.
@@ -79,9 +85,24 @@ export function DataTable<TData extends RowData>({
     columns: columnDefs,
     data: rows,
     globalFilterFn: "includesString",
+    autoResetPageIndex,
     initialState: { pagination: { pageIndex: 0, pageSize } },
   });
   const pageCount = table.getPageCount();
+  const pageIndex = table.state.pagination.pageIndex;
+  const previousResetPageKey = useRef(resetPageKey);
+
+  useEffect(() => {
+    if (previousResetPageKey.current !== resetPageKey) {
+      previousResetPageKey.current = resetPageKey;
+      table.setPageIndex(0);
+      return;
+    }
+    if (!autoResetPageIndex && pageCount > 0 && pageIndex >= pageCount) {
+      table.setPageIndex(pageCount - 1);
+    }
+  }, [autoResetPageIndex, pageCount, pageIndex, resetPageKey, table]);
+
   const pageRows = table.getRowModel().rows;
 
   return (
@@ -96,7 +117,12 @@ export function DataTable<TData extends RowData>({
                 placeholder={searchPlaceholder}
                 className="pl-8"
                 value={String(table.state.globalFilter ?? "")}
-                onChange={(event) => table.setGlobalFilter(event.target.value)}
+                onChange={(event) => {
+                  table.setGlobalFilter(event.target.value);
+                  if (!autoResetPageIndex) {
+                    table.setPageIndex(0);
+                  }
+                }}
               />
             </div>
           )}
@@ -118,7 +144,12 @@ export function DataTable<TData extends RowData>({
                           variant="ghost"
                           size="sm"
                           className="-ml-2 h-7 gap-1 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
-                          onClick={header.column.getToggleSortingHandler()}
+                          onClick={(event) => {
+                            header.column.getToggleSortingHandler()?.(event);
+                            if (!autoResetPageIndex) {
+                              table.setPageIndex(0);
+                            }
+                          }}
                         >
                           <table.FlexRender header={header} />
                           {sorted === "asc" ? <ArrowUp className="size-3" /> : null}
@@ -158,11 +189,11 @@ export function DataTable<TData extends RowData>({
         </Table>
       </div>
       <TablePagination
-        pageIndex={table.state.pagination.pageIndex}
+        pageIndex={pageIndex}
         pageCount={pageCount}
         rowCount={table.getRowCount()}
         pageSize={table.state.pagination.pageSize}
-        onPageChange={(pageIndex) => table.setPageIndex(pageIndex)}
+        onPageChange={(nextPageIndex) => table.setPageIndex(nextPageIndex)}
       />
     </div>
   );
