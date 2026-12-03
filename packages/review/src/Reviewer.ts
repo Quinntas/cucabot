@@ -82,10 +82,13 @@ export interface ReviewRequest {
   readonly coordinates: RepoCoordinates;
   readonly number: number;
   readonly mode: ReviewMode;
-  /** Manual requests (commands) bypass draft/label/user exclusions. */
+  /** Manual requests bypass label and user exclusions. */
   readonly manual: boolean;
   /** Expected PR head SHA from the triggering event; exits early if already superseded. */
   readonly expectedHeadSha?: string;
+  readonly isCancelled?: Effect.Effect<boolean, DbError>;
+  readonly withPublishLock?: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E | DbError>;
+  readonly prepareCheck?: (headSha: string) => Effect.Effect<string, DbError>;
   readonly client: GitHubClient;
   readonly config: RepoConfig;
   readonly llm: Llm;
@@ -132,6 +135,7 @@ export interface LocalReviewOutcome {
 
 export type ReviewOutcome =
   | { readonly _tag: "Skipped"; readonly reason: string }
+  | { readonly _tag: "Cancelled"; readonly reason: string; readonly pull?: PullRequest }
   | {
       readonly _tag: "Superseded";
       readonly reason: string;
@@ -154,19 +158,24 @@ const VERIFY_EXCERPT_RADIUS = 25;
 const FINDING_MARKER = new RegExp(`<!-- ${BRAND.commentMarker}:finding:([a-f0-9]+) -->`);
 
 /** Pure: reasons an automatic review should not run. */
+export const reviewAvailabilityReason = (
+  pull: PullRequest,
+  onDraft: boolean,
+): Option.Option<string> => {
+  if (pull.merged) return Option.some("pull request was merged");
+  if (pull.state !== "open") return Option.some("pull request is not open");
+  return pull.draft && !onDraft ? Option.some("draft pull requests are skipped") : Option.none();
+};
+
 export const exclusionReason = (
   pull: PullRequest,
   settings: ReviewSettings,
   manual: boolean,
 ): Option.Option<string> => {
+  const unavailable = reviewAvailabilityReason(pull, settings.onDraft);
+  if (Option.isSome(unavailable)) return unavailable;
   if (manual) {
     return Option.none();
-  }
-  if (pull.state !== "open") {
-    return Option.some("pull request is not open");
-  }
-  if (pull.draft && !settings.onDraft) {
-    return Option.some("draft pull requests are skipped");
   }
   const label = pull.labels.find((candidate) => settings.excludedLabels.includes(candidate.name));
   if (label !== undefined) {
@@ -523,6 +532,36 @@ const supersededReview = (reviewedSha: string, latestSha: string) =>
     latestSha,
   }) satisfies ReviewOutcome;
 
+const cancelledReview: Extract<ReviewOutcome, { readonly _tag: "Cancelled" }> = {
+  _tag: "Cancelled",
+  reason: "pull request was closed or the job was cancelled",
+};
+
+const cancelledForPull = (pull: PullRequest, onDraft: boolean) =>
+  reviewAvailabilityReason(pull, onDraft).pipe(
+    Option.map((reason) => ({
+      ...cancelledReview,
+      reason,
+      ...(pull.state !== "open" || pull.merged ? { pull } : {}),
+    })),
+  );
+
+const withPublishLock = <A, E>(request: ReviewRequest, effect: Effect.Effect<A, E>) =>
+  request.withPublishLock === undefined ? effect : request.withPublishLock(effect);
+
+const checkReviewTarget = (request: ReviewRequest, expectedSha: string) =>
+  Effect.gen(function* () {
+    if (yield* request.isCancelled ?? Effect.succeed(false)) {
+      return yield* Effect.fail(cancelledReview);
+    }
+    const latest = yield* request.client.getPull(request.coordinates, request.number);
+    const cancelled = cancelledForPull(latest, request.config.reviews.onDraft);
+    if (Option.isSome(cancelled)) return yield* Effect.fail(cancelled.value);
+    if (latest.head.sha !== expectedSha) {
+      return yield* Effect.fail(supersededReview(expectedSha, latest.head.sha));
+    }
+  });
+
 /** Posts the review (retrying single-line anchors then body-only on 422) and maps comment ids. */
 const postReview = (
   request: ReviewRequest,
@@ -548,31 +587,26 @@ const postReview = (
       renderOptions,
     );
     const event = reviewEvent(verdict, request.config.reviews);
-    const create = (
-      mode: "full" | "single-line" | "body-only",
-    ): Effect.Effect<
-      number,
-      GitHubError | Extract<ReviewOutcome, { readonly _tag: "Superseded" }>
-    > =>
-      Effect.gen(function* () {
-        const latest = yield* request.client.getPull(request.coordinates, request.number);
-        if (latest.head.sha !== pull.head.sha) {
-          return yield* Effect.fail(supersededReview(pull.head.sha, latest.head.sha));
-        }
-        const selectedComments =
-          mode === "body-only" ? [] : mode === "single-line" ? singleLineComments : comments;
-        return yield* request.client.createReview(request.coordinates, request.number, {
-          commitId: pull.head.sha,
-          body:
-            mode === "body-only"
-              ? `${body}\n\n${comments
-                  .map((comment) => `---\n\`${comment.path}:${comment.line}\`\n\n${comment.body}`)
-                  .join("\n\n")}`
-              : body,
-          event,
-          comments: selectedComments,
-        });
-      });
+    const create = (mode: "full" | "single-line" | "body-only") =>
+      withPublishLock(
+        request,
+        Effect.gen(function* () {
+          yield* checkReviewTarget(request, pull.head.sha);
+          const selectedComments =
+            mode === "body-only" ? [] : mode === "single-line" ? singleLineComments : comments;
+          return yield* request.client.createReview(request.coordinates, request.number, {
+            commitId: pull.head.sha,
+            body:
+              mode === "body-only"
+                ? `${body}\n\n${comments
+                    .map((comment) => `---\n\`${comment.path}:${comment.line}\`\n\n${comment.body}`)
+                    .join("\n\n")}`
+                : body,
+            event,
+            comments: selectedComments,
+          });
+        }),
+      );
 
     const hasMultiLine = comments.some((comment) => comment.startLine !== undefined);
     const reviewId = yield* create("full").pipe(
@@ -642,15 +676,25 @@ const resolveFixedThreads = (
   );
 };
 
-const startCheck = (request: ReviewRequest, pull: PullRequest, fileCount: number) =>
+const startCheck = (
+  request: ReviewRequest,
+  pull: PullRequest,
+  fileCount: number,
+  externalId?: string,
+) =>
   request.client
-    .createCheckRun(request.coordinates, {
-      name: BRAND.displayName,
-      headSha: pull.head.sha,
-      status: "in_progress",
-      title: "Review in progress",
-      summary: `Reviewing ${fileCount} file${fileCount === 1 ? "" : "s"}...`,
-    })
+    .createCheckRun(
+      request.coordinates,
+      {
+        name: BRAND.displayName,
+        headSha: pull.head.sha,
+        status: "in_progress",
+        ...(externalId === undefined ? {} : { externalId }),
+        title: "Review in progress",
+        summary: `Reviewing ${fileCount} file${fileCount === 1 ? "" : "s"}...`,
+      },
+      { retry: false },
+    )
     .pipe(Effect.option);
 
 const publishCheck = (
@@ -690,7 +734,7 @@ const publishCheck = (
   return (
     Option.isSome(checkRunId)
       ? request.client.updateCheckRun(request.coordinates, checkRunId.value, input)
-      : request.client.createCheckRun(request.coordinates, input)
+      : request.client.createCheckRun(request.coordinates, input, { retry: false })
   ).pipe(Effect.ignore);
 };
 
@@ -745,6 +789,25 @@ const failCheck = (
           conclusion: "neutral",
           title: "Review failed",
           summary,
+        })
+        .pipe(Effect.ignore)
+    : Effect.void;
+
+const cancelCheck = (
+  request: ReviewRequest,
+  pull: PullRequest,
+  checkRunId: Option.Option<number>,
+  reason = cancelledReview.reason,
+) =>
+  Option.isSome(checkRunId)
+    ? request.client
+        .updateCheckRun(request.coordinates, checkRunId.value, {
+          name: BRAND.displayName,
+          headSha: pull.head.sha,
+          status: "completed",
+          conclusion: "cancelled",
+          title: "Review cancelled",
+          summary: `Review stopped (${reason}).`,
         })
         .pipe(Effect.ignore)
     : Effect.void;
@@ -865,6 +928,11 @@ export class Reviewer extends Context.Service<
         const usageBefore = readLlmUsage(request.llm);
         const key = { repoId: request.repoId, number: request.number };
         const pull = yield* request.client.getPull(request.coordinates, request.number);
+        const cancelled = cancelledForPull(pull, request.config.reviews.onDraft);
+        if (Option.isSome(cancelled)) return cancelled.value;
+        if (yield* request.isCancelled ?? Effect.succeed(false)) {
+          return cancelledReview;
+        }
         if (request.expectedHeadSha !== undefined && pull.head.sha !== request.expectedHeadSha) {
           return supersededReview(request.expectedHeadSha, pull.head.sha);
         }
@@ -912,9 +980,12 @@ export class Reviewer extends Context.Service<
             .pipe(Effect.tap((content) => Effect.sync(() => fileCache.set(path, content))));
         };
         if (files.length === 0) {
-          const latest = yield* request.client.getPull(request.coordinates, request.number);
-          if (latest.head.sha !== pull.head.sha) {
-            return supersededReview(pull.head.sha, latest.head.sha);
+          const target = yield* Effect.result(checkReviewTarget(request, pull.head.sha));
+          if (Result.isFailure(target)) {
+            if (target.failure._tag === "Cancelled" || target.failure._tag === "Superseded") {
+              return target.failure;
+            }
+            return yield* target.failure;
           }
           const emptyFixedScope = scope.success.incremental
             ? scope.success.touchedSinceLastReview
@@ -941,15 +1012,26 @@ export class Reviewer extends Context.Service<
                 readFile,
               });
               if (fixed.length > 0) {
-                const afterVerify = yield* request.client.getPull(
-                  request.coordinates,
-                  request.number,
+                const resolved = yield* Effect.result(
+                  withPublishLock(
+                    request,
+                    checkReviewTarget(request, pull.head.sha).pipe(
+                      Effect.andThen(store.markFixed(fixed.map((item) => item.id))),
+                      Effect.flatMap((updated) =>
+                        resolveFixedThreads(request, updated, pull.head.sha),
+                      ),
+                    ),
+                  ),
                 );
-                if (afterVerify.head.sha !== pull.head.sha) {
-                  return supersededReview(pull.head.sha, afterVerify.head.sha);
+                if (Result.isFailure(resolved)) {
+                  if (
+                    resolved.failure._tag === "Cancelled" ||
+                    resolved.failure._tag === "Superseded"
+                  ) {
+                    return resolved.failure;
+                  }
+                  return yield* resolved.failure;
                 }
-                const updated = yield* store.markFixed(fixed.map((item) => item.id));
-                yield* resolveFixedThreads(request, updated, pull.head.sha);
               }
             }
           }
@@ -963,13 +1045,39 @@ export class Reviewer extends Context.Service<
           } satisfies ReviewOutcome;
         }
 
-        const checkRunId = yield* startCheck(request, pull, files.length);
+        let checkRunId = Option.none<number>();
         let checkCompleted = false;
 
         const changedPaths = files.map((file) => file.path);
         const diffText = addedText(files);
 
         return yield* Effect.gen(function* () {
+          const externalId = yield* (
+            request.prepareCheck?.(pull.head.sha) ?? Effect.succeed(undefined)
+          );
+          // Capture the ID before allowing interruption so cancellation can finish the check.
+          const starting = yield* Effect.result(
+            withPublishLock(
+              request,
+              Effect.gen(function* () {
+                yield* checkReviewTarget(request, pull.head.sha);
+                yield* startCheck(request, pull, files.length, externalId).pipe(
+                  Effect.tap((id) =>
+                    Effect.sync(() => {
+                      checkRunId = id;
+                    }),
+                  ),
+                  Effect.uninterruptible,
+                );
+              }),
+            ),
+          );
+          if (Result.isFailure(starting)) {
+            if (starting.failure._tag === "Cancelled" || starting.failure._tag === "Superseded") {
+              return starting.failure;
+            }
+            return yield* starting.failure;
+          }
           const [bundle, learned, reviewContext] = yield* Effect.all(
             [
               guidelines
@@ -1104,13 +1212,15 @@ export class Reviewer extends Context.Service<
           );
           if (Result.isFailure(published)) {
             const outcome = published.failure;
-            if (outcome._tag === "GitHubError") {
+            if (outcome._tag === "GitHubError" || outcome._tag === "DbError") {
               return yield* outcome;
             }
+            yield* (
+              outcome._tag === "Cancelled"
+                ? cancelCheck(request, pull, checkRunId, outcome.reason)
+                : supersedeCheck(request, pull, checkRunId, outcome.latestSha)
+            ).pipe(Effect.uninterruptible);
             checkCompleted = true;
-            yield* supersedeCheck(request, pull, checkRunId, outcome.latestSha).pipe(
-              Effect.uninterruptible,
-            );
             return outcome;
           }
 
@@ -1119,19 +1229,51 @@ export class Reviewer extends Context.Service<
           yield* store.saveFindings(key, pull.head.sha, fresh);
 
           const updated = yield* store.markFixed(fixed.map((item) => item.id));
-          yield* resolveFixedThreads(request, updated, pull.head.sha);
-          yield* markReviewed;
-          yield* publishCheck(
-            request,
-            pull,
-            verdict,
-            prepared,
-            secrets,
-            files.length,
-            checkRunId,
-            detailsUrl,
+          const completion = yield* Effect.result(
+            withPublishLock(
+              request,
+              checkReviewTarget(request, pull.head.sha).pipe(
+                Effect.andThen(resolveFixedThreads(request, updated, pull.head.sha)),
+                Effect.andThen(
+                  Option.isNone(checkRunId) || updated.some((finding) => finding.commentId !== null)
+                    ? checkReviewTarget(request, pull.head.sha)
+                    : Effect.void,
+                ),
+                Effect.andThen(
+                  publishCheck(
+                    request,
+                    pull,
+                    verdict,
+                    prepared,
+                    secrets,
+                    files.length,
+                    checkRunId,
+                    detailsUrl,
+                  ),
+                ),
+              ),
+            ),
           );
+          if (Result.isFailure(completion)) {
+            if (completion.failure._tag === "Cancelled") {
+              yield* cancelCheck(request, pull, checkRunId, completion.failure.reason).pipe(
+                Effect.uninterruptible,
+              );
+              checkCompleted = true;
+              return completion.failure;
+            } else if (completion.failure._tag === "Superseded") {
+              yield* supersedeCheck(request, pull, checkRunId, completion.failure.latestSha);
+            } else {
+              yield* failCheck(
+                request,
+                pull,
+                checkRunId,
+                "The final check update could not be verified.",
+              );
+            }
+          }
           checkCompleted = true;
+          yield* markReviewed;
 
           const finishedAt = yield* Clock.currentTimeMillis;
           const usage = diffUsage(usageBefore, readLlmUsage(request.llm));
@@ -1216,7 +1358,14 @@ export class Reviewer extends Context.Service<
         }).pipe(
           Effect.onExit((exit) =>
             !checkCompleted && Exit.isFailure(exit)
-              ? failCheck(request, pull, checkRunId, sanitizedFailureSummary(exit.cause))
+              ? (request.isCancelled ?? Effect.succeed(false)).pipe(
+                  Effect.orElseSucceed(() => false),
+                  Effect.flatMap((merged) =>
+                    merged
+                      ? cancelCheck(request, pull, checkRunId)
+                      : failCheck(request, pull, checkRunId, sanitizedFailureSummary(exit.cause)),
+                  ),
+                )
               : Effect.void,
           ),
         );

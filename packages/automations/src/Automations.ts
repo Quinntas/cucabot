@@ -1,15 +1,24 @@
 import { helpText } from "@cucabot/commands";
-import { AppConfig, botLogin } from "@cucabot/config";
-import { decodeWebhook, GitHubApp, verifySignature, WebhookError } from "@cucabot/github";
+import { AppConfig, botLogin, type InvalidRepoConfigError } from "@cucabot/config";
+import type { DbError } from "@cucabot/db";
+import {
+  decodeWebhook,
+  GitHubApp,
+  type GitHubError,
+  verifySignature,
+  WebhookError,
+} from "@cucabot/github";
 import { JobQueue } from "@cucabot/jobs";
 import { ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Context, Effect, Layer, Match, Option, Redacted } from "effect";
 import { randomUUID } from "node:crypto";
+import { syncReviewState } from "./cleanupReview.ts";
 import { loadRepoConfig } from "./repoConfig.ts";
 import { type Action, type RepoRef, routeWebhook } from "./route.ts";
 import {
   clearStatusComment,
+  createReviewStatus,
   isAutoPullTrigger,
   planPrStatus,
   upsertStatusComment,
@@ -45,7 +54,12 @@ export class Automations extends Context.Service<
   Automations,
   {
     /** Verifies, decodes, routes and executes a GitHub webhook delivery. */
-    ingest(delivery: Delivery): Effect.Effect<ReadonlyArray<Action["_tag"]>, WebhookError>;
+    ingest(
+      delivery: Delivery,
+    ): Effect.Effect<
+      ReadonlyArray<Action["_tag"]>,
+      WebhookError | DbError | GitHubError | InvalidRepoConfigError
+    >;
   }
 >()("@cucabot/automations/Automations") {
   static readonly layer = Layer.effect(
@@ -58,6 +72,11 @@ export class Automations extends Context.Service<
       const github = yield* GitHubApp;
       const context = { appSlug: config.github.appSlug, botLogin: botLogin(config) };
       const help = helpText(config.github.appSlug);
+      const retryStatusCleanup = (ref: RepoRef, number: number, key: string) =>
+        queue.enqueue(
+          { _tag: "CleanupReview", ...ref, number, orphanedStatusKey: key },
+          { dedupeKey: `cleanup-review-status:${key}` },
+        );
 
       const execute = (action: Action, reviewStatusKey?: string, willReview?: boolean) =>
         Effect.gen(function* () {
@@ -75,6 +94,7 @@ export class Automations extends Context.Service<
             let resolvedBody: string | undefined = action.body;
             let ownerJob: "ReviewPullRequest" | "SummarizePullRequest" | "any" = "any";
             let eligible: boolean | undefined;
+            let onDraft: boolean | undefined;
             if (action.pull !== undefined && action.trigger !== undefined) {
               const settings = yield* tenancy.effectiveSettings(
                 action.ref.installationId,
@@ -88,6 +108,7 @@ export class Automations extends Context.Service<
                 "retry",
               );
               const plan = planPrStatus(action.pull, action.trigger, repoConfig);
+              onDraft = repoConfig.reviews.onDraft;
               eligible = plan.willReview;
               if (Option.isNone(plan.workingBody)) {
                 return { status: "skipped" as const, eligible };
@@ -98,15 +119,57 @@ export class Automations extends Context.Service<
             if (resolvedBody === undefined) {
               return { status: "skipped" as const };
             }
+            const body = resolvedBody;
+            if (ownerJob !== "SummarizePullRequest" && reviewStatusKey !== undefined) {
+              const scope = { ...action.ref, number: action.number };
+              const latest = yield* queue.withReviewLock(
+                scope,
+                Effect.gen(function* () {
+                  if (yield* queue.isPullClosed(scope)) return { _tag: "Closed" as const };
+                  const pull = yield* client.getPull(coordinates, action.number);
+                  if (pull.state !== "open" || pull.merged)
+                    return { _tag: "Closed" as const, pull };
+                  if (pull.draft) {
+                    const allowDraft =
+                      onDraft ??
+                      (yield* loadRepoConfig(
+                        client,
+                        coordinates,
+                        pull.base.ref,
+                        yield* tenancy.effectiveSettings(scope.installationId, scope.repoId),
+                        "retry",
+                      )).reviews.onDraft;
+                    if (!allowDraft) return { _tag: "DraftExcluded" as const };
+                  }
+                  const posted = yield* Effect.result(
+                    createReviewStatus(client, coordinates, action.number, body, reviewStatusKey),
+                  );
+                  return { _tag: "PostAttempt" as const, posted };
+                }),
+              );
+              if (latest._tag === "Closed") {
+                if (latest.pull !== undefined) {
+                  yield* syncReviewState(queue, store, scope, client, latest.pull);
+                }
+                return { status: "skipped" as const, eligible: false };
+              }
+              if (latest._tag === "DraftExcluded") {
+                return { status: "skipped" as const, eligible: false };
+              }
+              if (latest.posted._tag === "Failure") {
+                yield* retryStatusCleanup(action.ref, action.number, reviewStatusKey);
+                yield* Effect.logError("Action NotifyWorking failed", latest.posted.failure);
+                return { status: "failed" as const, eligible };
+              }
+              return {
+                status: "executed" as const,
+                ownerJob,
+                eligible,
+                commentId: latest.posted.success.id,
+              };
+            }
             const posted = yield* Effect.result(
-              upsertStatusComment(
-                client,
-                coordinates,
-                action.number,
-                resolvedBody,
-                context.botLogin,
-                ownerJob === "SummarizePullRequest" ? undefined : reviewStatusKey,
-              ),
+              upsertStatusComment(client, coordinates, action.number, body, context.botLogin),
             );
             if (posted._tag === "Failure") {
               yield* Effect.logError("Action NotifyWorking failed", posted.failure);
@@ -216,7 +279,37 @@ export class Automations extends Context.Service<
           let enqueueFailed = false;
           let willReview: boolean | undefined;
           let reviewDeduplicated = false;
+          const pullEvent =
+            event.value._tag === "PullRequest" ? event.value.payload.action : undefined;
           for (const action of actions) {
+            if (
+              action._tag === "TrackPull" &&
+              (action.pull.merged ||
+                action.pull.state === "closed" ||
+                pullEvent === "reopened" ||
+                pullEvent === "converted_to_draft")
+            ) {
+              const scope = { ...action.ref, number: action.pull.number };
+              const client = github.forInstallation(scope.installationId);
+              let cancelDraft = false;
+              if (pullEvent === "converted_to_draft") {
+                if (!(yield* tenancy.isRepositoryEnabled(scope.repoId))) continue;
+                const settings = yield* tenancy.effectiveSettings(
+                  scope.installationId,
+                  scope.repoId,
+                );
+                const repoConfig = yield* loadRepoConfig(
+                  client,
+                  { owner: scope.owner, repo: scope.repo },
+                  action.pull.base.ref,
+                  settings,
+                  "retry",
+                );
+                cancelDraft = !repoConfig.reviews.onDraft;
+              }
+              yield* syncReviewState(queue, store, scope, client, action.pull, { cancelDraft });
+              continue;
+            }
             const outcome = yield* execute(action, reviewStatusKey, willReview);
             if (action._tag === "NotifyWorking" && "eligible" in outcome) {
               willReview = outcome.eligible;
@@ -255,9 +348,16 @@ export class Automations extends Context.Service<
             const ownerFailed = enqueueFailed && !ownerEnqueued;
             if (notified.reviewStatusKey !== undefined) {
               if (reviewDeduplicated || ownerFailed) {
-                yield* client
+                const deleted = yield* client
                   .deleteIssueComment(coordinates, notified.commentId)
-                  .pipe(Effect.ignore);
+                  .pipe(Effect.result);
+                if (deleted._tag === "Failure" && !deleted.failure.isNotFound) {
+                  yield* retryStatusCleanup(
+                    notified.ref,
+                    notified.number,
+                    notified.reviewStatusKey,
+                  );
+                }
               }
             } else if (ownerFailed) {
               yield* clearStatusComment(client, coordinates, notified.number, context.botLogin);

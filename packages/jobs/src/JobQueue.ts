@@ -1,8 +1,9 @@
-import { type DbError, Db, dbError, jobs } from "@cucabot/db";
+import { type DbError, Db, dbError, jobs, pullRequests } from "@cucabot/db";
 import { truncate } from "@cucabot/core";
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import { Context, Duration, Effect, Layer } from "effect";
-import { encodeJob, type Job } from "./Job.ts";
+import { SqlError } from "effect/sql";
+import { encodeJob, type Job, type JobOf } from "./Job.ts";
 
 export interface EnqueueOptions {
   readonly dedupeKey?: string;
@@ -20,6 +21,27 @@ export interface ClaimedJob {
   readonly maxAttempts: number;
 }
 
+interface ReviewScope {
+  readonly repoId: number;
+  readonly number: number;
+}
+
+type ReviewCleanupScope = Omit<JobOf<"CleanupReview">, "_tag">;
+
+const reviewJobsFor = (scope: ReviewScope) =>
+  and(
+    eq(jobs.kind, "ReviewPullRequest"),
+    sql`${jobs.payload}->>'repoId' = ${String(scope.repoId)}`,
+    sql`${jobs.payload}->>'number' = ${String(scope.number)}`,
+  );
+
+const hasReviewArtifacts = sql<boolean>`${jobs.status} = 'cancelled' or (
+  ${jobs.status} in ('done', 'failed') and ${jobs.payload} ? 'reviewChecks'
+)`;
+
+const currentClaim = (job: ClaimedJob) =>
+  and(eq(jobs.id, job.id), eq(jobs.status, "running"), eq(jobs.attempts, job.attempts));
+
 const BASE_BACKOFF = Duration.seconds(15);
 const MAX_BACKOFF = Duration.minutes(30);
 
@@ -33,15 +55,72 @@ export class JobQueue extends Context.Service<
     /** Returns whether this call inserted a new job. */
     enqueue(job: Job, options?: EnqueueOptions): Effect.Effect<boolean, DbError>;
     claim(limit: number): Effect.Effect<ReadonlyArray<ClaimedJob>, DbError>;
-    complete(id: number): Effect.Effect<void, DbError>;
+    complete(job: ClaimedJob): Effect.Effect<void, DbError>;
     fail(job: ClaimedJob, error: string, retryable: boolean): Effect.Effect<void, DbError>;
     recoverStale(olderThan: Duration.Input): Effect.Effect<number, DbError>;
+    isPullClosed(scope: ReviewScope): Effect.Effect<boolean, DbError>;
+    isReviewCancelled(job: ClaimedJob): Effect.Effect<boolean, DbError>;
+    cancelReviews<E>(
+      scope: ReviewCleanupScope,
+      trackPull: Effect.Effect<unknown, E>,
+      options?: { readonly cancelDraft?: boolean },
+    ): Effect.Effect<number, DbError | E>;
+    reviewArtifactsForClosure(
+      scope: ReviewScope,
+    ): Effect.Effect<
+      ReadonlyArray<{ readonly payload: unknown; readonly cancelled: boolean }>,
+      DbError
+    >;
+    recordReviewCheck(
+      job: ClaimedJob,
+      check: { readonly externalId: string; readonly headSha: string },
+    ): Effect.Effect<void, DbError>;
+    withReviewLock<A, E>(
+      scope: ReviewScope,
+      effect: Effect.Effect<A, E>,
+    ): Effect.Effect<A, E | DbError>;
   }
 >()("@cucabot/jobs/JobQueue") {
   static readonly layer = Layer.effect(
     JobQueue,
     Effect.gen(function* () {
       const db = yield* Db;
+
+      // The lock also covers a PR that has no tracking row yet. Take it before
+      // reading state so enqueue and publication see a committed merge.
+      const withReviewLock = <A, E>(scope: ReviewScope, effect: Effect.Effect<A, E>) =>
+        db
+          .transaction(() =>
+            db
+              .execute(sql`select pg_advisory_xact_lock(hashtextextended(
+              ${`cucabot-review:${scope.repoId}:${scope.number}`}, 0))`)
+              .pipe(Effect.mapError(dbError), Effect.andThen(effect)),
+          )
+          .pipe(
+            Effect.mapError((error) =>
+              error instanceof SqlError.SqlError ? dbError(error) : error,
+            ),
+          );
+
+      const isPullUnavailable = (scope: ReviewScope, cancelDraft: boolean) =>
+        db
+          .select({ number: pullRequests.number })
+          .from(pullRequests)
+          .where(
+            and(
+              eq(pullRequests.repoId, scope.repoId),
+              eq(pullRequests.number, scope.number),
+              cancelDraft
+                ? sql`(${pullRequests.state} <> 'open' or ${pullRequests.draft})`
+                : inArray(pullRequests.state, ["closed", "merged"]),
+            ),
+          )
+          .limit(1)
+          .pipe(
+            Effect.map((rows) => rows.length > 0),
+            Effect.mapError(dbError),
+          );
+      const isPullClosed = (scope: ReviewScope) => isPullUnavailable(scope, false);
 
       const exists = (dedupeKey: string) =>
         db
@@ -51,7 +130,7 @@ export class JobQueue extends Context.Service<
           .limit(1)
           .pipe(Effect.map((rows) => rows.length > 0));
 
-      const enqueue = Effect.fn("JobQueue.enqueue")(function* (
+      const insert = Effect.fn("JobQueue.enqueue")(function* (
         job: Job,
         options: EnqueueOptions = {},
       ) {
@@ -74,6 +153,91 @@ export class JobQueue extends Context.Service<
           .returning({ id: jobs.id });
         return inserted.length > 0;
       }, Effect.mapError(dbError));
+
+      const enqueue = (job: Job, options?: EnqueueOptions) =>
+        job._tag === "ReviewPullRequest"
+          ? withReviewLock(
+              job,
+              Effect.gen(function* () {
+                return (yield* isPullClosed(job)) ? false : yield* insert(job, options);
+              }),
+            )
+          : insert(job, options);
+
+      const reviewArtifactsForClosure = (scope: ReviewScope) =>
+        db
+          .select({
+            payload: jobs.payload,
+            cancelled: sql<boolean>`${jobs.status} = 'cancelled'`,
+          })
+          .from(jobs)
+          .where(and(reviewJobsFor(scope), hasReviewArtifacts))
+          .pipe(Effect.mapError(dbError));
+
+      const isReviewCancelled = (job: ClaimedJob) =>
+        db
+          .select({ id: jobs.id })
+          .from(jobs)
+          .where(and(eq(jobs.id, job.id), eq(jobs.status, "cancelled")))
+          .pipe(
+            Effect.map((rows) => rows.length > 0),
+            Effect.mapError(dbError),
+          );
+
+      const cancelReviews = <E>(
+        scope: ReviewCleanupScope,
+        trackPull: Effect.Effect<unknown, E>,
+        options?: { readonly cancelDraft?: boolean },
+      ) =>
+        withReviewLock(
+          scope,
+          Effect.gen(function* () {
+            yield* trackPull;
+            if (!(yield* isPullUnavailable(scope, options?.cancelDraft === true))) return 0;
+            const cancelled = yield* db
+              .update(jobs)
+              .set({ status: "cancelled", finishedAt: new Date(), lockedAt: null })
+              .where(and(reviewJobsFor(scope), inArray(jobs.status, ["queued", "running"])))
+              .returning({ id: jobs.id })
+              .pipe(Effect.mapError(dbError));
+            const [latestArtifact] = yield* db
+              .select({ id: jobs.id })
+              .from(jobs)
+              .where(and(reviewJobsFor(scope), hasReviewArtifacts))
+              .orderBy(desc(jobs.id))
+              .limit(1)
+              .pipe(Effect.mapError(dbError));
+            if (latestArtifact !== undefined) {
+              yield* insert(
+                {
+                  _tag: "CleanupReview",
+                  repoId: scope.repoId,
+                  number: scope.number,
+                  installationId: scope.installationId,
+                  owner: scope.owner,
+                  repo: scope.repo,
+                },
+                {
+                  dedupeKey: `cleanup-review:${scope.repoId}:${scope.number}:${latestArtifact.id}`,
+                },
+              );
+            }
+            return cancelled.length;
+          }),
+        );
+
+      // Record intent before calling GitHub so cleanup can find a check even
+      // when GitHub accepted the request and the worker lost the response.
+      const recordReviewCheck = (job: ClaimedJob, check: { externalId: string; headSha: string }) =>
+        db
+          .update(jobs)
+          .set({
+            payload: sql`jsonb_set(${jobs.payload}, '{reviewChecks}',
+              coalesce(${jobs.payload}->'reviewChecks', '[]'::jsonb) ||
+              ${JSON.stringify([check])}::jsonb)`,
+          })
+          .where(eq(jobs.id, job.id))
+          .pipe(Effect.asVoid, Effect.mapError(dbError));
 
       const claim = Effect.fn("JobQueue.claim")(function* (limit: number) {
         const rows = yield* db.execute<{
@@ -103,11 +267,11 @@ export class JobQueue extends Context.Service<
         }));
       }, Effect.mapError(dbError));
 
-      const complete = (id: number) =>
+      const complete = (job: ClaimedJob) =>
         db
           .update(jobs)
           .set({ status: "done", finishedAt: new Date(), lockedAt: null })
-          .where(eq(jobs.id, id))
+          .where(currentClaim(job))
           .pipe(Effect.asVoid, Effect.mapError(dbError));
 
       const fail = (job: ClaimedJob, error: string, retryable: boolean) => {
@@ -125,7 +289,7 @@ export class JobQueue extends Context.Service<
                   lastError: truncate(error, 4000),
                 },
           )
-          .where(eq(jobs.id, job.id))
+          .where(currentClaim(job))
           .pipe(Effect.asVoid, Effect.mapError(dbError));
       };
 
@@ -145,7 +309,19 @@ export class JobQueue extends Context.Service<
             Effect.mapError(dbError),
           );
 
-      return JobQueue.of({ enqueue, claim, complete, fail, recoverStale });
+      return JobQueue.of({
+        enqueue,
+        claim,
+        complete,
+        fail,
+        recoverStale,
+        isPullClosed,
+        isReviewCancelled,
+        cancelReviews,
+        reviewArtifactsForClosure,
+        recordReviewCheck,
+        withReviewLock,
+      });
     }),
   );
 }

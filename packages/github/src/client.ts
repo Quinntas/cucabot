@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import type { GitHubError } from "./errors.ts";
-import type { Rest } from "./rest.ts";
+import type { RequestOptions, Rest } from "./rest.ts";
 import {
   CheckRun,
   Commit,
@@ -81,8 +81,15 @@ export interface CheckRunInput {
   readonly name: string;
   readonly headSha: string;
   readonly status: "queued" | "in_progress" | "completed";
-  readonly conclusion?: "success" | "failure" | "neutral" | "action_required" | "skipped";
+  readonly conclusion?:
+    | "success"
+    | "failure"
+    | "neutral"
+    | "action_required"
+    | "skipped"
+    | "cancelled";
   readonly detailsUrl?: string;
+  readonly externalId?: string;
   readonly title?: string;
   readonly summary?: string;
   readonly text?: string;
@@ -105,6 +112,7 @@ const checkRunBody = (input: CheckRunInput) => ({
   status: input.status,
   ...(input.conclusion === undefined ? {} : { conclusion: input.conclusion }),
   ...(input.detailsUrl === undefined ? {} : { details_url: input.detailsUrl }),
+  ...(input.externalId === undefined ? {} : { external_id: input.externalId }),
   ...(input.title === undefined
     ? {}
     : {
@@ -252,6 +260,8 @@ export const makeGitHubClient = (rest: Rest) => {
       .json(Schema.Struct({ id: Schema.Number }), {
         method: "POST",
         path: `${repoPath(coordinates)}/pulls/${number}/reviews`,
+        // Each attempt must recheck whether the PR is still eligible for publication.
+        retry: false,
         body: {
           commit_id: input.commitId,
           body: input.body,
@@ -306,18 +316,30 @@ export const makeGitHubClient = (rest: Rest) => {
   const getIssueComment = (coordinates: RepoCoordinates, commentId: number) =>
     rest.json(IssueComment, { path: `${repoPath(coordinates)}/issues/comments/${commentId}` });
 
-  const createIssueComment = (coordinates: RepoCoordinates, number: number, body: string) =>
+  const createIssueComment = (
+    coordinates: RepoCoordinates,
+    number: number,
+    body: string,
+    options?: Pick<RequestOptions, "retry">,
+  ) =>
     rest.json(Created, {
       method: "POST",
       path: `${repoPath(coordinates)}/issues/${number}/comments`,
       body: { body },
+      ...options,
     });
 
-  const updateIssueComment = (coordinates: RepoCoordinates, commentId: number, body: string) =>
+  const updateIssueComment = (
+    coordinates: RepoCoordinates,
+    commentId: number,
+    body: string,
+    options?: Pick<RequestOptions, "retry">,
+  ) =>
     rest.json(Created, {
       method: "PATCH",
       path: `${repoPath(coordinates)}/issues/comments/${commentId}`,
       body: { body },
+      ...options,
     });
 
   const deleteIssueComment = (coordinates: RepoCoordinates, commentId: number) =>
@@ -345,14 +367,41 @@ export const makeGitHubClient = (rest: Rest) => {
       200,
     );
 
-  const createCheckRun = (coordinates: RepoCoordinates, input: CheckRunInput) =>
+  const createCheckRun = (
+    coordinates: RepoCoordinates,
+    input: CheckRunInput,
+    options?: Pick<RequestOptions, "retry">,
+  ) =>
     rest
       .json(CheckRun, {
         method: "POST",
         path: `${repoPath(coordinates)}/check-runs`,
         body: checkRunBody(input),
+        ...options,
       })
       .pipe(Effect.map((run) => run.id));
+
+  const listInProgressChecks = (coordinates: RepoCoordinates, sha: string, name: string) =>
+    Effect.gen(function* () {
+      const check = Schema.Struct({ id: Schema.Number, external_id: Schema.NullOr(Schema.String) });
+      const response = Schema.Struct({ check_runs: Schema.Array(check) });
+      const checks: Array<typeof check.Type> = [];
+      const perPage = 100;
+      for (let page = 1; ; page += 1) {
+        const result = yield* rest.json(response, {
+          path: `${repoPath(coordinates)}/commits/${encodeURIComponent(sha)}/check-runs`,
+          query: {
+            check_name: name,
+            filter: "all",
+            status: "in_progress",
+            per_page: perPage,
+            page,
+          },
+        });
+        checks.push(...result.check_runs);
+        if (result.check_runs.length < perPage) return checks;
+      }
+    });
 
   const updateCheckRun = (coordinates: RepoCoordinates, checkRunId: number, input: CheckRunInput) =>
     rest.noContent({
@@ -616,6 +665,7 @@ export const makeGitHubClient = (rest: Rest) => {
     addReaction,
     listReactions,
     createCheckRun,
+    listInProgressChecks,
     updateCheckRun,
     getWorkflowRun,
     listWorkflowRunJobs,

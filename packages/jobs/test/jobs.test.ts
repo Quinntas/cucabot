@@ -39,6 +39,7 @@ describe("jobs", () => {
       SyncInstallation: record("SyncInstallation"),
       IndexRepository: record("IndexRepository"),
       ReviewPullRequest: record("ReviewPullRequest"),
+      CleanupReview: record("CleanupReview"),
       SummarizePullRequest: record("SummarizePullRequest"),
       AnswerQuestion: record("AnswerQuestion"),
       ApplyReviewFix: record("ApplyReviewFix"),

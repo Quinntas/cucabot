@@ -34,6 +34,20 @@ export const ReviewPullRequest = Schema.TaggedStruct("ReviewPullRequest", {
   /** Null means this delivery posted no status comment. */
   statusKey: Schema.optionalKey(Schema.NullOr(Schema.String)),
   needsEligibilityCheck: Schema.optionalKey(Schema.Boolean),
+  /** Check creation intents, including attempts reclaimed by another worker. */
+  reviewChecks: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        externalId: Schema.String,
+        headSha: Schema.String,
+      }),
+    ),
+  ),
+});
+
+export const CleanupReview = Schema.TaggedStruct("CleanupReview", {
+  ...PullScope,
+  orphanedStatusKey: Schema.optionalKey(Schema.String),
 });
 
 export const SummarizePullRequest = Schema.TaggedStruct("SummarizePullRequest", {
@@ -92,6 +106,7 @@ export const Job = Schema.Union([
   SyncInstallation,
   IndexRepository,
   ReviewPullRequest,
+  CleanupReview,
   SummarizePullRequest,
   AnswerQuestion,
   ApplyReviewFix,

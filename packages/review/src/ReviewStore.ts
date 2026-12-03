@@ -58,6 +58,7 @@ export class ReviewStore extends Context.Service<
       repoId: number,
       pull: PullRequest,
       jiraKey?: string | null,
+      options?: { readonly allowReopen?: boolean },
     ): Effect.Effect<PullRequestRow, DbError>;
     getPull(key: PullKey): Effect.Effect<Option.Option<PullRequestRow>, DbError>;
     markReviewed(
@@ -111,6 +112,7 @@ export class ReviewStore extends Context.Service<
         repoId: number,
         pull: PullRequest,
         jiraKey: string | null = null,
+        options?: { readonly allowReopen?: boolean },
       ) => {
         const values = {
           repoId,
@@ -131,10 +133,24 @@ export class ReviewStore extends Context.Service<
           closedAt: toDate(pull.closed_at),
         } as const;
         const { repoId: _repoId, number: _number, openedAt: _openedAt, ...updates } = values;
+        // Only a fresh PR read under the review lock can reopen a tracked PR.
+        const preserveClosure = sql`${pullRequests.state} = 'merged' or (
+          ${pullRequests.state} = 'closed' and excluded.state = 'open'
+          and ${options?.allowReopen !== true}
+        )`;
         return db
           .insert(pullRequests)
           .values(values)
-          .onConflictDoUpdate({ target: [pullRequests.repoId, pullRequests.number], set: updates })
+          .onConflictDoUpdate({
+            target: [pullRequests.repoId, pullRequests.number],
+            set: {
+              ...updates,
+              state: sql`case when ${preserveClosure} then ${pullRequests.state} else excluded.state end`,
+              mergedAt: sql`coalesce(excluded.merged_at, ${pullRequests.mergedAt})`,
+              closedAt: sql`case when ${preserveClosure}
+                then ${pullRequests.closedAt} else excluded.closed_at end`,
+            },
+          })
           .returning()
           .pipe(
             Effect.flatMap(([row]) =>

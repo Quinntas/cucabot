@@ -15,6 +15,7 @@ export interface RequestOptions {
   readonly query?: Readonly<Record<string, string | number | boolean | undefined>>;
   readonly body?: unknown;
   readonly accept?: string;
+  readonly retry?: boolean;
 }
 
 export interface Rest {
@@ -83,7 +84,7 @@ export const makeRest = (
         ...(status === undefined ? {} : { status }),
       });
 
-    return Effect.gen(function* () {
+    const attempt = Effect.gen(function* () {
       const bearer = yield* token;
       const base = HttpClientRequest.make(method)(options.path).pipe(
         HttpClientRequest.bearerToken(Redacted.value(bearer)),
@@ -100,13 +101,16 @@ export const makeRest = (
         return yield* fail(errorMessage(body, `HTTP ${response.status}`), response.status);
       }
       return response;
-    }).pipe(
-      Effect.retry({
-        while: isTransient,
-        schedule: Schedule.exponential("500 millis"),
-        times: 3,
-      }),
-    );
+    });
+    return options.retry === false
+      ? attempt
+      : attempt.pipe(
+          Effect.retry({
+            while: isTransient,
+            schedule: Schedule.exponential("500 millis"),
+            times: 3,
+          }),
+        );
   };
 
   const json = <S extends Schema.Decoder<unknown>>(schema: S, options: RequestOptions) =>

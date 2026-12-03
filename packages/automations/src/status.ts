@@ -164,6 +164,20 @@ const ownedStatus = (body: string, reviewKey?: string): boolean =>
     ? !hasMarker(REVIEW_STATUS_MARKER, body)
     : hasMarker(reviewStatusMarker(reviewKey), body);
 
+export const createReviewStatus = (
+  client: StatusClient,
+  coordinates: RepoCoordinates,
+  number: number,
+  body: string,
+  reviewKey: string,
+) =>
+  client.createIssueComment(
+    coordinates,
+    number,
+    withMarker(REVIEW_STATUS_MARKER, withMarker(reviewStatusMarker(reviewKey), body)),
+    { retry: false },
+  );
+
 /**
  * Posts (or updates) a single sticky status comment authored by this bot on a PR
  * so the user sees immediate feedback without accumulating duplicates.
@@ -175,6 +189,7 @@ export const upsertStatusComment = (
   body: string,
   ownerBotLogin: string,
   reviewKey?: string,
+  options?: { readonly retry?: boolean },
 ) =>
   Effect.gen(function* () {
     const existing = yield* findStatusComments(client, coordinates, number, ownerBotLogin).pipe(
@@ -187,21 +202,17 @@ export const upsertStatusComment = (
       }
       // Each review owns a distinct comment ID so older jobs can safely finish
       // while a newer job is taking over the working status.
-      return yield* client.createIssueComment(
-        coordinates,
-        number,
-        withMarker(REVIEW_STATUS_MARKER, withMarker(reviewStatusMarker(reviewKey), body)),
-      );
+      return yield* createReviewStatus(client, coordinates, number, body, reviewKey);
     }
     if (latest !== undefined) {
-      return yield* client.updateIssueComment(coordinates, latest.id, body).pipe(
+      return yield* client.updateIssueComment(coordinates, latest.id, body, options).pipe(
         Effect.catchIf(
           (error) => error.status === 404,
-          () => client.createIssueComment(coordinates, number, body),
+          () => client.createIssueComment(coordinates, number, body, options),
         ),
       );
     }
-    return yield* client.createIssueComment(coordinates, number, body);
+    return yield* client.createIssueComment(coordinates, number, body, options);
   });
 
 /** Best-effort removal of this bot's active status comments once the real response is posted. */
@@ -223,6 +234,39 @@ export const clearStatusComment = (
     Effect.ignore,
   );
 
+/** Legacy jobs had no key and shared a comment with other automations. */
+export const clearCancelledReviewStatus = (
+  client: StatusClient,
+  coordinates: RepoCoordinates,
+  number: number,
+  ownerBotLogin: string,
+  reviewKeys: ReadonlySet<string | undefined>,
+) =>
+  findStatusComments(client, coordinates, number, ownerBotLogin).pipe(
+    Effect.flatMap((comments) =>
+      Effect.forEach(
+        comments.filter((comment) =>
+          [...reviewKeys].some(
+            (key) =>
+              ownedStatus(comment.body, key) &&
+              (key !== undefined ||
+                (["pr_open", "review", "rereview", "rereview_full"] as const).some(
+                  (kind) => comment.body.trim() === renderWorkingStatus(kind).trim(),
+                )),
+          ),
+        ),
+        (comment) =>
+          client.deleteIssueComment(coordinates, comment.id).pipe(
+            Effect.catchIf(
+              (error) => error.status === 404,
+              () => Effect.void,
+            ),
+          ),
+        { discard: true },
+      ),
+    ),
+  );
+
 export const updateReviewStatus = (
   client: StatusClient,
   coordinates: RepoCoordinates,
@@ -230,13 +274,14 @@ export const updateReviewStatus = (
   body: string,
   ownerBotLogin: string,
   reviewKey?: string,
+  options?: { readonly retry?: boolean },
 ): Effect.Effect<void> =>
   findStatusComments(client, coordinates, number, ownerBotLogin).pipe(
     Effect.flatMap((comments) => {
       const comment = comments.findLast((entry) => ownedStatus(entry.body, reviewKey));
       return comment === undefined
         ? Effect.void
-        : client.updateIssueComment(coordinates, comment.id, body).pipe(Effect.asVoid);
+        : client.updateIssueComment(coordinates, comment.id, body, options).pipe(Effect.asVoid);
     }),
     Effect.ignore,
   );
