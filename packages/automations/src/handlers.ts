@@ -34,6 +34,7 @@ import { Guidelines } from "@cucabot/guidelines";
 import { Integrations } from "@cucabot/integrations";
 import { Insights, digestText } from "@cucabot/insights";
 import {
+  ClaimLostError,
   CurrentJob,
   type JobHandlers,
   type JobOf,
@@ -51,7 +52,7 @@ import {
 } from "@cucabot/review";
 import { renderComplianceReport, runComplianceScan } from "@cucabot/security";
 import { Tenancy } from "@cucabot/tenancy";
-import { Clock, Effect, Option, Schedule } from "effect";
+import { Clock, Effect, Exit, Option, Schedule } from "effect";
 import { cleanupReview, syncReviewState } from "./cleanupReview.ts";
 import { loadRepoConfig } from "./repoConfig.ts";
 import { pullReviewDedupeKey } from "./route.ts";
@@ -297,12 +298,23 @@ export const makeJobHandlers = Effect.gen(function* () {
   const runReview = (
     job: JobOf<"ReviewPullRequest">,
     isCancelled: Effect.Effect<boolean, DbError>,
+    ensureClaim: Effect.Effect<void, ClaimLostError | DbError>,
   ) =>
     Effect.gen(function* () {
       const cancel = (pull?: PullRequest) =>
-        pull === undefined
-          ? queue.cancelReviews(job, Effect.void)
-          : syncReviewState(queue, store, job, github.forInstallation(job.installationId), pull);
+        ensureClaim.pipe(
+          Effect.andThen(
+            pull === undefined
+              ? queue.cancelReviews(job, Effect.void)
+              : syncReviewState(
+                  queue,
+                  store,
+                  job,
+                  github.forInstallation(job.installationId),
+                  pull,
+                ),
+          ),
+        );
       if (yield* isCancelled) {
         yield* cancel();
         return;
@@ -451,114 +463,172 @@ export const makeJobHandlers = Effect.gen(function* () {
             : Effect.void,
         ),
       );
-      const [allowJira, allowClickup, allowNotion] = yield* Effect.all([
-        entitlements.hasFeature(job.installationId, "jiraIntegration"),
-        entitlements.hasFeature(job.installationId, "clickupIntegration"),
-        entitlements.hasFeature(job.installationId, "notionIntegration"),
-      ]);
-      const jira =
-        config.integrations.jiraValidation && allowJira
-          ? yield* integrations.jiraCheck(job.installationId, pull.title, pull.head.ref, job.repoId)
-          : { key: Option.none<string>(), section: Option.none<string>() };
-      const clickup =
-        config.integrations.clickupValidation && allowClickup
-          ? yield* integrations.clickupCheck(
-              job.installationId,
-              pull.title,
-              pull.head.ref,
-              pull.body ?? "",
-              job.repoId,
-            )
-          : Option.none<string>();
-      const notion =
-        config.integrations.notionSync && allowNotion
-          ? yield* integrations.notionCheck(job.installationId, pull.body ?? "", job.repoId)
-          : Option.none<string>();
       const claim = yield* CurrentJob;
-      const outcome = yield* reviewer.review({
-        installationId: job.installationId,
-        repoId: job.repoId,
-        coordinates: context.coordinates,
-        number: job.number,
-        mode: job.mode,
-        manual: job.trigger === "command",
-        expectedHeadSha: pull.head.sha,
-        isCancelled,
-        withPublishLock: (effect) => queue.withReviewLock(job, effect),
-        ...(claim === undefined
-          ? {}
-          : {
-              prepareCheck: (headSha) => {
-                const externalId = `cucabot-review:${claim.id}:${claim.attempts}`;
-                return queue
-                  .recordReviewCheck(claim, { externalId, headSha })
-                  .pipe(Effect.as(externalId));
-              },
-            }),
-        client: context.client,
-        config,
-        llm,
-        jiraKey: Option.getOrNull(jira.key),
-        publicUrl: appConfig.publicUrl,
-        extraSections: [
-          ...Option.toArray(jira.section),
-          ...Option.toArray(clickup),
-          ...Option.toArray(notion),
-        ],
-      });
-      if (outcome._tag === "Cancelled") {
-        yield* cancel(outcome.pull);
-        yield* clearStatus();
-        return;
-      }
-      if (outcome._tag !== "Reviewed") {
-        yield* Effect.logInfo(`Review skipped: ${outcome.reason}`);
-        if (job.trigger === "command" && ownsStatus) {
-          const postNotice =
-            outcome._tag === "Superseded" || job.statusKey !== undefined
-              ? updateReviewStatus
-              : upsertStatusComment;
-          yield* publishNotice(
-            postNotice(
-              context.client,
-              context.coordinates,
-              job.number,
-              renderStatusNotice(`⏭️ Skipped this review: ${outcome.reason}.`),
-              ownBotLogin,
-              statusKey,
-              { retry: false },
-            ),
-          );
-        } else {
+      const llmStartedAt = yield* Clock.currentTimeMillis;
+      let reviewRecorded = false;
+      // The reviewer records usage only for a published review. Record every
+      // other attempt that spent tokens too: failures, timeouts, skips and
+      // copies stopped because they lost their claim.
+      const recordUnpublishedUsage = (failed: boolean) =>
+        Effect.gen(function* () {
+          const usage = readLlmUsage(llm);
+          if (reviewRecorded || usage.calls === 0) return;
+          const finishedAt = yield* Clock.currentTimeMillis;
+          yield* store.recordRun({
+            installationId: job.installationId,
+            repoId: job.repoId,
+            prNumber: job.number,
+            kind: "review",
+            status: failed ? "failed" : "skipped",
+            model: llm.model,
+            summary: failed ? "review attempt did not finish" : "review not published",
+            details: {
+              source: "pr",
+              usage,
+              ...(claim === undefined ? {} : { jobId: claim.id, attempt: claim.attempts }),
+            },
+            durationMillis: finishedAt - llmStartedAt,
+          });
+        }).pipe(Effect.ignore);
+      yield* Effect.gen(function* () {
+        const [allowJira, allowClickup, allowNotion] = yield* Effect.all([
+          entitlements.hasFeature(job.installationId, "jiraIntegration"),
+          entitlements.hasFeature(job.installationId, "clickupIntegration"),
+          entitlements.hasFeature(job.installationId, "notionIntegration"),
+        ]);
+        const jira =
+          config.integrations.jiraValidation && allowJira
+            ? yield* integrations.jiraCheck(
+                job.installationId,
+                pull.title,
+                pull.head.ref,
+                job.repoId,
+              )
+            : { key: Option.none<string>(), section: Option.none<string>() };
+        const clickup =
+          config.integrations.clickupValidation && allowClickup
+            ? yield* integrations.clickupCheck(
+                job.installationId,
+                pull.title,
+                pull.head.ref,
+                pull.body ?? "",
+                job.repoId,
+              )
+            : Option.none<string>();
+        const notion =
+          config.integrations.notionSync && allowNotion
+            ? yield* integrations.notionCheck(job.installationId, pull.body ?? "", job.repoId)
+            : Option.none<string>();
+        const outcome = yield* reviewer.review({
+          installationId: job.installationId,
+          repoId: job.repoId,
+          coordinates: context.coordinates,
+          number: job.number,
+          mode: job.mode,
+          manual: job.trigger === "command",
+          expectedHeadSha: pull.head.sha,
+          isCancelled,
+          withPublishLock: (effect) => queue.withReviewLock(job, effect),
+          ...(claim === undefined
+            ? {}
+            : {
+                prepareCheck: (headSha) => {
+                  const externalId = `cucabot-review:${claim.id}:${claim.attempts}`;
+                  return queue
+                    .recordReviewCheck(claim, { externalId, headSha })
+                    .pipe(Effect.as(externalId));
+                },
+              }),
+          client: context.client,
+          config,
+          llm,
+          jiraKey: Option.getOrNull(jira.key),
+          publicUrl: appConfig.publicUrl,
+          extraSections: [
+            ...Option.toArray(jira.section),
+            ...Option.toArray(clickup),
+            ...Option.toArray(notion),
+          ],
+        });
+        reviewRecorded = outcome._tag === "Reviewed";
+        if (outcome._tag === "Cancelled") {
+          yield* cancel(outcome.pull);
           yield* clearStatus();
+          return;
         }
-        return;
-      }
-      yield* clearStatus();
+        if (outcome._tag !== "Reviewed") {
+          yield* Effect.logInfo(`Review skipped: ${outcome.reason}`);
+          if (job.trigger === "command" && ownsStatus) {
+            const postNotice =
+              outcome._tag === "Superseded" || job.statusKey !== undefined
+                ? updateReviewStatus
+                : upsertStatusComment;
+            yield* publishNotice(
+              postNotice(
+                context.client,
+                context.coordinates,
+                job.number,
+                renderStatusNotice(`⏭️ Skipped this review: ${outcome.reason}.`),
+                ownBotLogin,
+                statusKey,
+                { retry: false },
+              ),
+            );
+          } else {
+            yield* clearStatus();
+          }
+          return;
+        }
+        yield* clearStatus();
+      }).pipe(Effect.onExit((exit) => recordUnpublishedUsage(Exit.isFailure(exit))));
     });
 
   const ReviewPullRequest = (job: JobOf<"ReviewPullRequest">) =>
     Effect.gen(function* () {
       const claim = yield* CurrentJob;
+      const ownsClaim = claim === undefined ? Effect.succeed(true) : queue.ownsClaim(claim);
+      // True after a merge or close, and also when this copy lost its claim.
+      // Every publish checks it under the review lock, where `ownsClaim` holds
+      // the job row so stale recovery cannot requeue it mid-publish.
       const isCancelled = queue
         .isPullClosed(job)
         .pipe(
           Effect.flatMap((closed) =>
-            closed || claim === undefined ? Effect.succeed(closed) : queue.isReviewCancelled(claim),
+            closed ? Effect.succeed(true) : ownsClaim.pipe(Effect.map((owned) => !owned)),
           ),
         );
+      // A copy that lost its claim stops here instead of cancelling the job or
+      // clearing status for the copy that replaced it.
+      const ensureClaim =
+        claim === undefined
+          ? Effect.void
+          : ownsClaim.pipe(
+              Effect.flatMap((owned) =>
+                owned ? Effect.succeed(true) : queue.isReviewCancelled(claim),
+              ),
+              Effect.flatMap((current) =>
+                current
+                  ? Effect.void
+                  : Effect.fail(
+                      new ClaimLostError({
+                        message: `Review job ${claim.id} attempt ${claim.attempts} lost its claim`,
+                      }),
+                    ),
+              ),
+            );
       const awaitCancellation = Effect.gen(function* () {
         while (true) {
           yield* Effect.sleep("1 second");
           // A transient database error should leave the review running. The
           // publication guard still requires a successful state read.
           if (yield* isCancelled.pipe(Effect.orElseSucceed(() => false))) {
+            yield* ensureClaim;
             yield* queue.cancelReviews(job, Effect.void);
             return;
           }
         }
       });
-      yield* Effect.raceFirst(runReview(job, isCancelled), awaitCancellation);
+      yield* Effect.raceFirst(runReview(job, isCancelled, ensureClaim), awaitCancellation);
     });
 
   const CleanupReview = (job: JobOf<"CleanupReview">) =>

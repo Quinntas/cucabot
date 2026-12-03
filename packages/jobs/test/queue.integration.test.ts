@@ -9,7 +9,7 @@ import {
   repositories,
   runMigrations,
 } from "@cucabot/db";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber, Layer, Option, Redacted } from "effect";
 import { tmpdir } from "node:os";
 import { decodeJob, JobQueue } from "../src/index.ts";
@@ -284,6 +284,142 @@ describe.skipIf(databaseUrl === undefined)("JobQueue (Postgres)", () => {
             ],
           },
         });
+      }).pipe(Effect.provide(layer)),
+    );
+  }, 30_000);
+
+  test("heartbeats keep a claim and fence a copy that stale recovery requeued", async () => {
+    const layer = JobQueue.layer.pipe(
+      Layer.provideMerge(Db.layer),
+      Layer.provide(AppConfig.layerFrom(config(databaseUrl ?? ""))),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runMigrations;
+        const db = yield* Db;
+        const queue = yield* JobQueue;
+        yield* db.delete(jobs);
+        const installationId = Math.floor(Math.random() * 1_000_000_000);
+        const rowOf = (id: number) =>
+          db
+            .select()
+            .from(jobs)
+            .where(eq(jobs.id, id))
+            .pipe(Effect.map(([row]) => row));
+        const ageLock = (id: number) =>
+          db
+            .update(jobs)
+            .set({ lockedAt: sql`now() - interval '1 hour'` })
+            .where(eq(jobs.id, id));
+
+        yield* queue.enqueue({ _tag: "SendDigest", installationId }, { maxAttempts: 2 });
+        const [original] = yield* queue.claim(1);
+        if (original === undefined) return yield* Effect.die("Expected a claimed job");
+        expect(yield* queue.heartbeat(original)).toBe("owned");
+        expect(yield* queue.ownsClaim(original)).toBe(true);
+
+        // A slow but healthy job: its heartbeat refreshes the lock, so a lock
+        // that was about to look stale is not recovered.
+        yield* ageLock(original.id);
+        expect(yield* queue.heartbeat(original)).toBe("owned");
+        expect(yield* queue.recoverStale("5 minutes")).toBe(0);
+        expect((yield* rowOf(original.id))?.status).toBe("running");
+
+        // A hung job: no heartbeat, so recovery requeues it and the original
+        // copy loses its claim even before another worker picks it up.
+        yield* ageLock(original.id);
+        expect(yield* queue.recoverStale("5 minutes")).toBe(1);
+        expect(yield* queue.heartbeat(original)).toBe("lost");
+        expect(yield* queue.ownsClaim(original)).toBe(false);
+
+        const [replacement] = yield* queue.claim(1);
+        if (replacement === undefined) return yield* Effect.die("Expected a reclaimed job");
+        expect(replacement.attempts).toBe(2);
+        expect(yield* queue.heartbeat(original)).toBe("lost");
+        expect(yield* queue.heartbeat(replacement)).toBe("owned");
+        // The stale copy's finish calls are rejected.
+        yield* queue.complete(original);
+        yield* queue.fail(original, "stale copy failed", false);
+        expect(yield* rowOf(original.id)).toMatchObject({
+          status: "running",
+          attempts: 2,
+          lastError: "Worker stopped sending heartbeats",
+        });
+
+        // Once every attempt is used, recovery fails the job instead of
+        // requeueing a review that keeps hanging.
+        yield* ageLock(replacement.id);
+        expect(yield* queue.recoverStale("5 minutes")).toBe(1);
+        const exhausted = yield* rowOf(replacement.id);
+        expect(exhausted?.status).toBe("failed");
+        expect(exhausted?.finishedAt).not.toBeNull();
+        expect(yield* queue.claim(1)).toEqual([]);
+
+        // A cancelled review reports `cancelled` so its handler can finish
+        // the cancellation instead of being interrupted as a lost claim.
+        const review = {
+          _tag: "ReviewPullRequest",
+          installationId,
+          repoId: installationId,
+          owner: "acme",
+          repo: `stale-${installationId}`,
+          number: 3,
+          mode: "auto",
+          trigger: "opened",
+        } as const;
+        yield* queue.enqueue(review);
+        const [running] = yield* queue.claim(1);
+        if (running === undefined) return yield* Effect.die("Expected a running review");
+        yield* db.update(jobs).set({ status: "cancelled" }).where(eq(jobs.id, running.id));
+        expect(yield* queue.heartbeat(running)).toBe("cancelled");
+        expect(yield* queue.ownsClaim(running)).toBe(false);
+      }).pipe(Effect.provide(layer)),
+    );
+  }, 30_000);
+
+  test("a publish that checked its claim blocks stale recovery until it commits", async () => {
+    const layer = JobQueue.layer.pipe(
+      Layer.provideMerge(Db.layer),
+      Layer.provide(AppConfig.layerFrom(config(databaseUrl ?? ""))),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runMigrations;
+        const db = yield* Db;
+        const queue = yield* JobQueue;
+        yield* db.delete(jobs);
+        const installationId = Math.floor(Math.random() * 1_000_000_000);
+        const scope = { repoId: installationId, number: 5 };
+        yield* queue.enqueue({ _tag: "SendDigest", installationId });
+        const [claimed] = yield* queue.claim(1);
+        if (claimed === undefined) return yield* Effect.die("Expected a claimed job");
+        // The lock already looks stale, as for a worker whose heartbeats stopped.
+        yield* db
+          .update(jobs)
+          .set({ lockedAt: sql`now() - interval '1 hour'` })
+          .where(eq(jobs.id, claimed.id));
+
+        const checked = yield* Deferred.make<boolean>();
+        const published = yield* Deferred.make<void>();
+        const publish = yield* queue
+          .withReviewLock(
+            scope,
+            Effect.gen(function* () {
+              yield* Deferred.succeed(checked, yield* queue.ownsClaim(claimed));
+              // Stands in for the GitHub call made after the check.
+              yield* Deferred.await(published);
+            }),
+          )
+          .pipe(Effect.forkChild);
+        expect(yield* Deferred.await(checked)).toBe(true);
+        const recovery = yield* queue.recoverStale("5 minutes").pipe(Effect.forkChild);
+        expect(yield* Effect.timeoutOption(Fiber.join(recovery), "500 millis")).toEqual(
+          Option.none(),
+        );
+        yield* Deferred.succeed(published, undefined);
+        yield* Fiber.join(publish);
+        expect(yield* Fiber.join(recovery)).toBe(1);
+        expect(yield* queue.ownsClaim(claimed)).toBe(false);
       }).pipe(Effect.provide(layer)),
     );
   }, 30_000);

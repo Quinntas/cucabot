@@ -1,6 +1,6 @@
 import { type DbError, Db, dbError, jobs, pullRequests } from "@cucabot/db";
 import { truncate } from "@cucabot/core";
-import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { Context, Duration, Effect, Layer } from "effect";
 import { SqlError } from "effect/sql";
 import { encodeJob, type Job, type JobOf } from "./Job.ts";
@@ -27,6 +27,13 @@ interface ReviewScope {
 }
 
 type ReviewCleanupScope = Omit<JobOf<"CleanupReview">, "_tag">;
+
+/**
+ * Result of a heartbeat. `cancelled` means a merge or close cancelled the job,
+ * which its handler finishes itself. `lost` means stale recovery requeued the
+ * job or another worker claimed it, so this copy must stop.
+ */
+export type ClaimState = "owned" | "cancelled" | "lost";
 
 const reviewJobsFor = (scope: ReviewScope) =>
   and(
@@ -57,6 +64,14 @@ export class JobQueue extends Context.Service<
     claim(limit: number): Effect.Effect<ReadonlyArray<ClaimedJob>, DbError>;
     complete(job: ClaimedJob): Effect.Effect<void, DbError>;
     fail(job: ClaimedJob, error: string, retryable: boolean): Effect.Effect<void, DbError>;
+    /** Refreshes `locked_at` while this claim is still current. */
+    heartbeat(job: ClaimedJob): Effect.Effect<ClaimState, DbError>;
+    /**
+     * Whether this claim is still current. Inside `withReviewLock` it also
+     * blocks stale recovery until the transaction commits, so a publish
+     * checked by it cannot race with a reclaim.
+     */
+    ownsClaim(job: ClaimedJob): Effect.Effect<boolean, DbError>;
     recoverStale(olderThan: Duration.Input): Effect.Effect<number, DbError>;
     isPullClosed(scope: ReviewScope): Effect.Effect<boolean, DbError>;
     isReviewCancelled(job: ClaimedJob): Effect.Effect<boolean, DbError>;
@@ -293,17 +308,57 @@ export class JobQueue extends Context.Service<
           .pipe(Effect.asVoid, Effect.mapError(dbError));
       };
 
+      const heartbeat = Effect.fn("JobQueue.heartbeat")(function* (job: ClaimedJob) {
+        const [row] = yield* db.execute<{ state: ClaimState }>(
+          sql`with touched as (
+                update ${jobs} set locked_at = now()
+                where id = ${job.id} and status = 'running' and attempts = ${job.attempts}
+                returning id
+              )
+              select case
+                when exists (select 1 from touched) then 'owned'
+                when exists (
+                  select 1 from ${jobs} where id = ${job.id} and status = 'cancelled'
+                ) then 'cancelled'
+                else 'lost'
+              end as state`,
+          "objects",
+        );
+        return row?.state ?? "lost";
+      }, Effect.mapError(dbError));
+
+      const ownsClaim = (job: ClaimedJob) =>
+        db
+          .execute<{ id: number | string }>(
+            sql`select id from ${jobs}
+                where id = ${job.id} and status = 'running' and attempts = ${job.attempts}
+                for share`,
+            "objects",
+          )
+          .pipe(
+            Effect.map((rows) => rows.length > 0),
+            Effect.mapError(dbError),
+          );
+
+      // A running job keeps `locked_at` fresh through heartbeats, so a stale
+      // lock means its worker died or hung. Claiming increments `attempts`, so
+      // the old copy loses its claim even if it is still alive. A job that has
+      // used every attempt fails here; otherwise a review that always hangs
+      // would be requeued forever.
       const recoverStale = (olderThan: Duration.Input) =>
         db
-          .update(jobs)
-          .set({ status: "queued", lockedAt: null })
-          .where(
-            and(
-              inArray(jobs.status, ["running"]),
-              lt(jobs.lockedAt, new Date(Date.now() - Duration.toMillis(olderThan))),
-            ),
+          .execute<{ id: number | string }>(
+            sql`update ${jobs} set
+                  status = case when attempts >= max_attempts then 'failed' else 'queued' end,
+                  finished_at = case when attempts >= max_attempts then now() else null end,
+                  run_at = now(),
+                  locked_at = null,
+                  last_error = 'Worker stopped sending heartbeats'
+                where status = 'running'
+                  and locked_at < now() - ${Duration.toMillis(olderThan)} * interval '1 millisecond'
+                returning id`,
+            "objects",
           )
-          .returning({ id: jobs.id })
           .pipe(
             Effect.map((rows) => rows.length),
             Effect.mapError(dbError),
@@ -314,6 +369,8 @@ export class JobQueue extends Context.Service<
         claim,
         complete,
         fail,
+        heartbeat,
+        ownsClaim,
         recoverStale,
         isPullClosed,
         isReviewCancelled,

@@ -1,0 +1,215 @@
+import { describe, expect, test } from "bun:test";
+import { Entitlements } from "@cucabot/billing";
+import { CodeGraph } from "@cucabot/code-graph";
+import { AppConfig } from "@cucabot/config";
+import { Checkout, GitHubApp, makeGitHubClient, type PullRequest } from "@cucabot/github";
+import { Guidelines } from "@cucabot/guidelines";
+import { Insights } from "@cucabot/insights";
+import { Integrations } from "@cucabot/integrations";
+import { type ClaimedJob, CurrentJob, type JobOf, JobQueue } from "@cucabot/jobs";
+import { addUsage, EMPTY_USAGE, type Llm, LlmError, type LlmUsage, Models } from "@cucabot/llm";
+import { Memories } from "@cucabot/memory";
+import { type AgentRunInput, Reviewer, ReviewStore } from "@cucabot/review";
+import { Tenancy } from "@cucabot/tenancy";
+import { Effect, Exit, Layer, Option, Redacted } from "effect";
+import { makeJobHandlers } from "../src/index.ts";
+
+const user = { login: "ada", id: 1, type: "User" };
+const pull = {
+  number: 7,
+  title: "Add login",
+  body: null,
+  state: "open",
+  draft: false,
+  merged: false,
+  merged_at: null,
+  closed_at: null,
+  created_at: "2026-12-01T00:00:00Z",
+  html_url: "https://github.com/acme/app/pull/7",
+  user,
+  labels: [],
+  head: { sha: "abc", ref: "feature", repo: { id: 10, full_name: "acme/app" } },
+  base: { sha: "def", ref: "main", repo: { id: 10, full_name: "acme/app" } },
+  additions: 1,
+  deletions: 0,
+  changed_files: 1,
+} satisfies PullRequest;
+
+const job: JobOf<"ReviewPullRequest"> = {
+  _tag: "ReviewPullRequest",
+  installationId: 1,
+  repoId: 10,
+  owner: "acme",
+  repo: "app",
+  number: 7,
+  mode: "full",
+  trigger: "command",
+  statusKey: null,
+};
+
+const claim: ClaimedJob = { id: 42, kind: job._tag, payload: job, attempts: 2, maxAttempts: 5 };
+
+/** An `Llm` that charges 1000 input and 100 output tokens per call. */
+const meteredLlm = (): Llm => {
+  let totals: LlmUsage = EMPTY_USAGE;
+  const charge = Effect.sync(() => {
+    totals = addUsage(totals, {
+      inputTokens: 1000,
+      outputTokens: 100,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      calls: 1,
+      estimatedCostUsd: 0.0045,
+    });
+  });
+  return {
+    provider: "test",
+    model: "metered",
+    generateText: () => charge.pipe(Effect.as("")),
+    generateObject: () => Effect.die("unused"),
+    usage: () => totals,
+  };
+};
+
+const unexpectedRequest = () => Effect.die("Unexpected GitHub request");
+
+/** `claim.owned` turns false when stale recovery requeues the job. */
+const runReviewJob = (
+  review: Reviewer["Service"]["review"],
+  claimState: { owned: boolean } = { owned: true },
+) => {
+  const runs: Array<AgentRunInput> = [];
+  const cancelled: Array<unknown> = [];
+  const client = {
+    ...makeGitHubClient({
+      request: unexpectedRequest,
+      json: unexpectedRequest,
+      text: unexpectedRequest,
+      noContent: unexpectedRequest,
+      paginate: unexpectedRequest,
+    }),
+    getPull: () => Effect.succeed(pull),
+    getFileContent: () => Effect.succeed(Option.none<string>()),
+  };
+  const layer = Layer.mergeAll(
+    AppConfig.layerFrom({
+      role: "all",
+      port: 0,
+      publicUrl: "http://localhost",
+      trustedOrigins: [],
+      databaseUrl: Redacted.make(""),
+      authSecret: Redacted.make(""),
+      encryptionKey: Redacted.make(""),
+      cacheDir: "",
+      google: Option.none(),
+      fallbackModel: Option.none(),
+      github: {
+        appId: "1",
+        appSlug: "cucabot",
+        privateKey: Redacted.make(""),
+        webhookSecret: Redacted.make(""),
+        clientId: "",
+        clientSecret: Redacted.make(""),
+        apiUrl: "https://api.github.com",
+      },
+      worker: { concurrency: 1, pollIntervalMillis: 1 },
+    }),
+    Layer.mock(GitHubApp, {
+      app: client,
+      forInstallation: () => client,
+      forUser: () => client,
+    }),
+    Layer.mock(Checkout, { directory: () => "" }),
+    Layer.mock(Tenancy, {
+      isRepositoryEnabled: () => Effect.succeed(true),
+      effectiveSettings: () => Effect.succeed({}),
+    }),
+    Layer.mock(Entitlements, {
+      requireWithinRepoLimit: () => Effect.void,
+      checkQuota: () => Effect.void,
+      clampReviewConfig: (_installationId, config) => Effect.succeed(config),
+      hasFeature: () => Effect.succeed(false),
+    }),
+    Layer.mock(Models, { forInstallation: () => Effect.succeed(meteredLlm()) }),
+    Layer.mock(Reviewer, { review }),
+    Layer.mock(ReviewStore, {
+      recordRun: (input) => Effect.sync(() => (runs.push(input), "run-id")),
+    }),
+    Layer.mock(CodeGraph, {}),
+    Layer.mock(Guidelines, {}),
+    Layer.mock(Memories, {}),
+    Layer.mock(Integrations, {}),
+    Layer.mock(Insights, {}),
+    Layer.mock(JobQueue, {
+      isPullClosed: () => Effect.succeed(false),
+      ownsClaim: () => Effect.sync(() => claimState.owned),
+      isReviewCancelled: () => Effect.succeed(false),
+      withReviewLock: (_scope, effect) => effect,
+      cancelReviews: (scope) => Effect.sync(() => (cancelled.push(scope), 1)),
+    }),
+  );
+  return Effect.gen(function* () {
+    const handlers = yield* makeJobHandlers;
+    const exit = yield* Effect.exit(
+      handlers.ReviewPullRequest(job).pipe(Effect.provideService(CurrentJob, claim)),
+    );
+    return { exit, runs, cancelled };
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+};
+
+describe("ReviewPullRequest job", () => {
+  test("records the tokens an unfinished review attempt spent", async () => {
+    const { exit, runs } = await runReviewJob((request) =>
+      request.llm
+        .generateText({ system: "", prompt: "pass 1" })
+        .pipe(
+          Effect.andThen(request.llm.generateText({ system: "", prompt: "pass 2" })),
+          Effect.andThen(Effect.fail(new LlmError({ model: "metered", message: "boom" }))),
+        ),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      kind: "review",
+      status: "failed",
+      model: "metered",
+      prNumber: 7,
+      details: {
+        source: "pr",
+        jobId: 42,
+        attempt: 2,
+        usage: {
+          calls: 2,
+          inputTokens: 2000,
+          outputTokens: 200,
+          cachedInputTokens: 0,
+          cacheWriteTokens: 0,
+          estimatedCostUsd: 0.009,
+        },
+      },
+    });
+  });
+
+  test("a copy that lost its claim stops without cancelling the job it no longer owns", async () => {
+    const claimState = { owned: true };
+    const { exit, runs, cancelled } = await runReviewJob(
+      (request) =>
+        request.llm.generateText({ system: "", prompt: "pass" }).pipe(
+          // Stale recovery requeues the job while this copy is mid-review.
+          Effect.tap(() => Effect.sync(() => (claimState.owned = false))),
+          // The reviewer checks this under the review lock before publishing.
+          Effect.andThen(request.isCancelled ?? Effect.succeed(false)),
+          Effect.map((stopped) =>
+            stopped
+              ? ({ _tag: "Cancelled", reason: "review was cancelled" } as const)
+              : ({ _tag: "Skipped", reason: "unexpected" } as const),
+          ),
+        ),
+      claimState,
+    );
+    expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain("ClaimLostError");
+    expect(cancelled).toEqual([]);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.details?.["usage"]).toMatchObject({ calls: 1 });
+  });
+});
