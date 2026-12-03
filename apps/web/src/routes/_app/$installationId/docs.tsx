@@ -13,8 +13,46 @@ const sections = [
   { id: "repository-config", title: "Repository configuration" },
   { id: "guidelines", title: "In-repository guidelines" },
   { id: "cli", title: "CLI installation" },
+  { id: "mcp-server", title: "MCP server" },
   { id: "agent-skill", title: "Agent Skill" },
   { id: "ci", title: "CI and headless use" },
+] as const;
+
+const mcpConfigExample = JSON.stringify(
+  {
+    mcpServers: {
+      [BRAND.cliCommand]: {
+        command: BRAND.cliCommand,
+        args: ["mcp"],
+      },
+    },
+  },
+  null,
+  2,
+);
+
+const mcpTools = [
+  {
+    name: "cucabot_review",
+    description:
+      "Run AI code review on local git changes using guidelines, memory, and code graph.",
+  },
+  {
+    name: "cucabot_graph",
+    description: "Inspect code-graph impact, callers, definitions, and related tests.",
+  },
+  {
+    name: "cucabot_ask",
+    description: "Ask questions about the repository or local diff.",
+  },
+  {
+    name: "cucabot_security",
+    description: "Run secret scanning and SOC 2 / security compliance analysis.",
+  },
+  {
+    name: "cucabot_summary",
+    description: "Generate a concise PR-style summary for local changes.",
+  },
 ] as const;
 
 const configExample = `{
@@ -120,6 +158,28 @@ function DocsPage() {
               label="Review a branch"
               command={`${BRAND.cliCommand} review --branch origin/main`}
             />
+          </section>
+          <section id="mcp-server">
+            <h2>MCP server for AI coding agents</h2>
+            <p>
+              Expose {BRAND.displayName}’s code review, code graph, security scan, change summary,
+              and codebase Q&amp;A directly as tools in Claude Code, Cursor, Codex, or Windsurf.
+            </p>
+            <CopySnippet
+              label="MCP stdio config (~/.cursor/mcp.json or Claude Code)"
+              command={mcpConfigExample}
+            />
+            <p>
+              The MCP server reuses your CLI login (or <code>{CLI_ENV_API_KEY}</code> and{" "}
+              <code>{CLI_ENV_API_URL}</code>) and exposes these tools:
+            </p>
+            <ul className="list-disc space-y-1.5 pl-5">
+              {mcpTools.map(({ name, description }) => (
+                <li key={name}>
+                  <code>{name}</code> — {description}
+                </li>
+              ))}
+            </ul>
           </section>
           <section id="agent-skill">
             <h2>Agent Skill</h2>

@@ -10,7 +10,7 @@ and Agent Skill.
 - **Dashboard:** TanStack Start, Router, Query, Table, and Form, with shadcn/ui on Tailwind CSS v4.
 - **CLI & Skill:** Thin Bun CLI (`cucabot`) + Agent Skill (`skills/cucabot/SKILL.md`) for Claude Code, Cursor, Antigravity, Codex, and T3 Code.
 - **Branding:** Single-file rebranding via [`brand.config.json`](brand.config.json) + `bun run brand:sync`.
-- **Design docs:** Brand, style guide, and dashboard information architecture live in [`docs/`](docs/README.md).
+- **Docs:** Brand, style guide, dashboard information architecture, and MCP server setup live in [`docs/`](docs/README.md).
 
 ## Features
 
@@ -224,7 +224,7 @@ cucabot to monitor. Use the **Scope** selector in the sidebar to switch between 
 | **Integrations** | Jira, ClickUp, Notion, and Slack settings & encrypted secrets (org or per-repo) |
 | **Members** | Invite team members and manage admin/member roles |
 | **CLI Tokens** | Personal and CI token management |
-| **Docs** | Repository setup, in-repo guidelines, CLI installation, and Agent Skill commands |
+| **Docs** | Repository setup, in-repo guidelines, CLI installation, MCP server, and Agent Skill commands |
 
 ## Repository Config (`.cucabot.json`)
 
