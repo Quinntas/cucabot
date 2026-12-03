@@ -12,6 +12,20 @@ export class NonRetryableError extends Schema.TaggedError<NonRetryableError>()(
   { message: Schema.String },
 ) {}
 
+/**
+ * This copy of the job no longer owns its claim: stale recovery requeued it or
+ * another worker claimed it. The worker stops the copy and leaves the row to
+ * the current owner.
+ */
+export class ClaimLostError extends Schema.TaggedError<ClaimLostError>()("ClaimLostError", {
+  message: Schema.String,
+}) {}
+
+/** The job ran past its time limit. It is retried with backoff like other failures. */
+export class JobTimeoutError extends Schema.TaggedError<JobTimeoutError>()("JobTimeoutError", {
+  message: Schema.String,
+}) {}
+
 export type JobHandlers<R> = {
   readonly [Tag in JobTag]: (job: JobOf<Tag>) => Effect.Effect<void, unknown, R>;
 };
@@ -25,35 +39,125 @@ export const dispatch =
 export interface WorkerOptions {
   readonly concurrency: number;
   readonly pollInterval: Duration.Input;
+  /** Requeue a running job whose heartbeat is older than this. */
   readonly staleAfter?: Duration.Input;
+  /** How often a running job refreshes its lock. Must be well below `staleAfter`. */
+  readonly heartbeatInterval?: Duration.Input;
+  /** Per-kind time limits, merged over `DEFAULT_JOB_TIMEOUTS`. */
+  readonly jobTimeouts?: Partial<Record<JobTag, Duration.Input>>;
 }
 
-const isNonRetryable = (cause: Cause.Cause<unknown>): boolean =>
+export const DEFAULT_STALE_AFTER = Duration.minutes(5);
+export const DEFAULT_HEARTBEAT_INTERVAL = Duration.seconds(30);
+export const DEFAULT_JOB_TIMEOUT = Duration.minutes(30);
+
+/** Normal reviews finish in 2–5 minutes, so 15 minutes leaves room without hanging for long. */
+export const DEFAULT_JOB_TIMEOUTS: Partial<Record<JobTag, Duration.Input>> = {
+  ReviewPullRequest: Duration.minutes(15),
+  IndexRepository: Duration.minutes(60),
+};
+
+/** Pure: time limit for one run of a job kind. */
+export const jobTimeoutFor = (
+  tag: JobTag,
+  overrides: Partial<Record<JobTag, Duration.Input>> = {},
+): Duration.Duration =>
+  Duration.fromInputUnsafe(overrides[tag] ?? DEFAULT_JOB_TIMEOUTS[tag] ?? DEFAULT_JOB_TIMEOUT);
+
+const hasFailure = (cause: Cause.Cause<unknown>, tag: string): boolean =>
   cause.reasons.some(
-    (reason) => Cause.isFailReason(reason) && reason.error instanceof NonRetryableError,
+    (reason) =>
+      Cause.isFailReason(reason) &&
+      typeof reason.error === "object" &&
+      reason.error !== null &&
+      "_tag" in reason.error &&
+      reason.error._tag === tag,
   );
 
-const runClaimed = <R>(
+const isNonRetryable = (cause: Cause.Cause<unknown>): boolean =>
+  hasFailure(cause, "NonRetryableError");
+
+/**
+ * Refreshes the claim until it is lost, then fails so the race interrupts the
+ * handler. A failed heartbeat query keeps the job running: if the database
+ * stays unreachable, stale recovery requeues the job and the next successful
+ * heartbeat reports the claim as lost.
+ */
+const keepClaim = (
+  queue: JobQueue["Service"],
+  claimed: ClaimedJob,
+  interval: Duration.Input,
+): Effect.Effect<never, ClaimLostError> =>
+  Effect.gen(function* () {
+    while (true) {
+      yield* Effect.sleep(interval);
+      const state = yield* queue
+        .heartbeat(claimed)
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Job heartbeat failed", Cause.pretty(cause)).pipe(
+              Effect.as("owned" as const),
+            ),
+          ),
+        );
+      if (state === "lost") {
+        return yield* new ClaimLostError({
+          message: `Job ${claimed.id} attempt ${claimed.attempts} lost its claim`,
+        });
+      }
+      // The handler finishes a cancelled review itself, within its time limit.
+      if (state === "cancelled") return yield* Effect.never;
+    }
+  });
+
+export interface RunJobOptions {
+  readonly heartbeatInterval?: Duration.Input;
+  readonly jobTimeouts?: Partial<Record<JobTag, Duration.Input>>;
+}
+
+/** Runs one claimed job to completion, failure, timeout or loss of its claim. */
+export const runClaimedJob = <R>(
   queue: JobQueue["Service"],
   handle: (job: Job) => Effect.Effect<void, unknown, R>,
   claimed: ClaimedJob,
+  options: RunJobOptions = {},
 ) =>
   decodeJob(claimed.payload).pipe(
     Effect.matchEffect({
       onFailure: (error) => queue.fail(claimed, `Invalid payload: ${error.message}`, false),
-      onSuccess: (job) =>
-        handle(job).pipe(
+      onSuccess: (job) => {
+        const timeout = jobTimeoutFor(job._tag, options.jobTimeouts);
+        return handle(job).pipe(
           Effect.provideService(CurrentJob, claimed),
+          Effect.timeoutOrElse({
+            duration: timeout,
+            orElse: () =>
+              Effect.fail(
+                new JobTimeoutError({
+                  message: `${job._tag} timed out after ${Duration.format(timeout)}`,
+                }),
+              ),
+          }),
+          (run) =>
+            Effect.raceFirst(
+              run,
+              keepClaim(queue, claimed, options.heartbeatInterval ?? DEFAULT_HEARTBEAT_INTERVAL),
+            ),
           Effect.withSpan(`job.${job._tag}`, { attributes: { jobId: claimed.id } }),
-          Effect.annotateLogs({ jobId: claimed.id, job: job._tag }),
+          Effect.annotateLogs({ jobId: claimed.id, job: job._tag, attempt: claimed.attempts }),
           Effect.matchCauseEffect({
             onSuccess: () => queue.complete(claimed),
             onFailure: (cause) =>
-              Effect.logWarning("Job failed", Cause.pretty(cause)).pipe(
-                Effect.andThen(queue.fail(claimed, Cause.pretty(cause), !isNonRetryable(cause))),
-              ),
+              hasFailure(cause, "ClaimLostError")
+                ? Effect.logWarning("Stopped a job copy that lost its claim")
+                : Effect.logWarning("Job failed", Cause.pretty(cause)).pipe(
+                    Effect.andThen(
+                      queue.fail(claimed, Cause.pretty(cause), !isNonRetryable(cause)),
+                    ),
+                  ),
           }),
-        ),
+        );
+      },
     }),
   );
 
@@ -77,6 +181,7 @@ const summarizeCause = (cause: Cause.Cause<unknown>): string => {
 const workerLoop = <R>(
   handle: (job: Job) => Effect.Effect<void, unknown, R>,
   pollInterval: Duration.Input,
+  options: RunJobOptions,
 ) =>
   Effect.suspend(() => {
     let consecutiveErrors = 0;
@@ -88,7 +193,7 @@ const workerLoop = <R>(
         yield* Effect.sleep(pollInterval);
         return;
       }
-      yield* runClaimed(queue, handle, claimed);
+      yield* runClaimedJob(queue, handle, claimed, options);
     }).pipe(
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) {
@@ -130,9 +235,9 @@ export const runWorker = <R>(
 ): Effect.Effect<never, never, JobQueue | R> =>
   Effect.all(
     [
-      staleRecovery(options.staleAfter ?? Duration.minutes(20)),
+      staleRecovery(options.staleAfter ?? DEFAULT_STALE_AFTER),
       ...Array.from({ length: Math.max(1, options.concurrency) }, () =>
-        workerLoop(handle, options.pollInterval),
+        workerLoop(handle, options.pollInterval, options),
       ),
     ],
     { concurrency: "unbounded", discard: true },

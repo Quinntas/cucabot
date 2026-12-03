@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ResolvedCredential } from "@cucabot/credentials";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
+import { LanguageModel } from "effect/ai";
 import {
   addUsage,
   chooseModel,
@@ -8,6 +9,8 @@ import {
   EMPTY_USAGE,
   endpointFor,
   estimateUsageCostUsd,
+  fromLanguageModel,
+  readLlmUsage,
   scriptedLlm,
   vertexUrl,
 } from "../src/index.ts";
@@ -105,4 +108,74 @@ describe("usage tracking & cost estimation", () => {
       estimatedCostUsd: 0.02,
     });
   });
+});
+
+const finish = (inputTokens: number, outputTokens: number) => ({
+  type: "finish" as const,
+  reason: "stop" as const,
+  usage: {
+    inputTokens: { total: inputTokens, cacheRead: 10, uncached: inputTokens - 10 },
+    outputTokens: { total: outputTokens },
+  },
+});
+
+describe("fromLanguageModel", () => {
+  test("adds up usage across every call and fails a hung call over to a retry", async () => {
+    let requests = 0;
+    const languageModel = await Effect.runPromise(
+      LanguageModel.make({
+        generateText: () =>
+          Effect.suspend(() => {
+            requests += 1;
+            // The second request hangs; the timeout must cut it and retry.
+            return requests === 2
+              ? Effect.never
+              : Effect.succeed([
+                  { type: "text" as const, text: `{"answer":"reply ${requests}"}` },
+                  finish(1000 * requests, 50),
+                ]);
+          }),
+        streamText: () => Stream.empty,
+      }),
+    );
+    const llm = fromLanguageModel(languageModel, "test", "claude-sonnet", {
+      callTimeout: "50 millis",
+    });
+    const first = await Effect.runPromise(llm.generateText({ system: "s", prompt: "one" }));
+    const second = await Effect.runPromise(
+      llm.generateObject({
+        name: "answer",
+        schema: Schema.Struct({ answer: Schema.String }),
+        system: "s",
+        prompt: "two",
+      }),
+    );
+
+    expect(first).toBe(`{"answer":"reply 1"}`);
+    expect(second).toEqual({ answer: "reply 3" });
+    expect(requests).toBe(3);
+    expect(readLlmUsage(llm)).toEqual({
+      inputTokens: 4000,
+      outputTokens: 100,
+      cachedInputTokens: 20,
+      cacheWriteTokens: 0,
+      calls: 2,
+      estimatedCostUsd: 0.01344,
+    });
+  }, 10_000);
+
+  test("fails with an LlmError once every attempt times out", async () => {
+    const languageModel = await Effect.runPromise(
+      LanguageModel.make({ generateText: () => Effect.never, streamText: () => Stream.empty }),
+    );
+    const llm = fromLanguageModel(languageModel, "test", "claude-sonnet", {
+      callTimeout: "20 millis",
+    });
+    const error = await Effect.runPromise(
+      Effect.flip(llm.generateText({ system: "s", prompt: "hang" })),
+    );
+    expect(error._tag).toBe("LlmError");
+    expect(error.message).toContain("timed out");
+    expect(readLlmUsage(llm).calls).toBe(0);
+  }, 10_000);
 });

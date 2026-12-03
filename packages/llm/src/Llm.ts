@@ -1,7 +1,7 @@
 import { AnthropicClient, AnthropicLanguageModel } from "@effect/ai-anthropic";
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai-compat";
 import type { ResolvedCredential } from "@cucabot/credentials";
-import { Effect, Option, Schedule, Schema } from "effect";
+import { Duration, Effect, Option, Schedule, Schema } from "effect";
 import type { AiError, LanguageModel } from "effect/ai";
 import type { HttpClient } from "effect/http";
 import { endpointFor } from "./endpoints.ts";
@@ -168,6 +168,21 @@ export const makeLanguageModel = (
 
 const retryPolicy = { schedule: Schedule.exponential("1 second"), times: 2 } as const;
 
+/**
+ * Time limit for one provider request. Review passes normally answer within a
+ * minute or two; a request that hangs past this fails and is retried instead
+ * of holding the job until its own time limit.
+ */
+export const DEFAULT_LLM_CALL_TIMEOUT = Duration.minutes(3);
+
+export interface LlmOptions {
+  readonly callTimeout?: Duration.Input;
+}
+
+class LlmCallTimeout extends Schema.TaggedError<LlmCallTimeout>()("LlmCallTimeout", {
+  message: Schema.String,
+}) {}
+
 const usageFromResponse = (
   model: string,
   usage: {
@@ -202,39 +217,64 @@ const usageFromResponse = (
   };
 };
 
-/** Wraps a `LanguageModel` with retries, usage tracking, error mapping and a simple prompt API. */
+/** Wraps a `LanguageModel` with timeouts, retries, usage tracking, error mapping and a simple prompt API. */
 export const fromLanguageModel = (
   languageModel: LanguageModel.LanguageModel,
   provider: string,
   model: string,
+  options: LlmOptions = {},
 ): Llm => {
-  const toLlmError = (error: AiError.AiError) => new LlmError({ model, message: error.message });
+  const callTimeout = Duration.fromInputUnsafe(options.callTimeout ?? DEFAULT_LLM_CALL_TIMEOUT);
+  const toLlmError = (error: AiError.AiError | LlmCallTimeout) =>
+    new LlmError({ model, message: error.message });
   let totals: LlmUsage = EMPTY_USAGE;
   const record = (delta: LlmUsage) => {
     totals = addUsage(totals, delta);
   };
-
-  const generateText = (input: PromptInput) =>
-    languageModel.generateText({ prompt: messages(input) }).pipe(
-      Effect.tap((response) => Effect.sync(() => record(usageFromResponse(model, response.usage)))),
-      Effect.map((response) => response.text),
+  // Usage is recorded per provider response, so every retried call that got a
+  // response counts toward the total.
+  const call = <A>(
+    request: Effect.Effect<A, AiError.AiError>,
+    usageOf: (response: A) => Parameters<typeof usageFromResponse>[1],
+  ) =>
+    request.pipe(
+      Effect.tap((response) =>
+        Effect.sync(() => record(usageFromResponse(model, usageOf(response)))),
+      ),
+      Effect.timeoutOrElse({
+        duration: callTimeout,
+        orElse: () =>
+          Effect.fail(
+            new LlmCallTimeout({
+              message: `LLM call timed out after ${Duration.format(callTimeout)}`,
+            }),
+          ),
+      }),
       Effect.retry(retryPolicy),
       Effect.mapError(toLlmError),
+    );
+
+  const generateText = (input: PromptInput) =>
+    call(
+      languageModel.generateText({ prompt: messages(input) }),
+      (response) => response.usage,
+    ).pipe(
+      Effect.map((response) => response.text),
       Effect.withSpan("Llm.generateText", { attributes: { model } }),
     );
 
   const generateObject = <A>(input: ObjectInput<A>) =>
-    languageModel
-      .generateObject({ prompt: messages(input), schema: input.schema, objectName: input.name })
-      .pipe(
-        Effect.tap((response) =>
-          Effect.sync(() => record(usageFromResponse(model, response.usage))),
-        ),
-        Effect.map((response) => response.value),
-        Effect.retry(retryPolicy),
-        Effect.mapError(toLlmError),
-        Effect.withSpan("Llm.generateObject", { attributes: { model, object: input.name } }),
-      );
+    call(
+      languageModel.generateObject({
+        prompt: messages(input),
+        schema: input.schema,
+        objectName: input.name,
+      }),
+      (response) => response.usage,
+    ).pipe(
+      Effect.map((response) => response.value),
+      Effect.withSpan("Llm.generateObject", { attributes: { model, object: input.name } }),
+    );
 
   return { provider, model, generateText, generateObject, usage: () => totals };
 };
