@@ -12,7 +12,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Activity, ArrowUpRight } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { StatusBadge } from "#components/badges";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { Page, PageHeader } from "#components/page";
@@ -33,9 +33,34 @@ export const Route = createFileRoute("/_app/$installationId/activity")({
   component: ActivityPage,
 });
 
+function RunningDuration({
+  baseMillis,
+  syncedAt,
+}: {
+  readonly baseMillis: number;
+  readonly syncedAt: number;
+}) {
+  const [now, setNow] = useState<number | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const elapsedMillis =
+    now !== null && syncedAt > 0 ? baseMillis + Math.max(0, now - syncedAt) : baseMillis;
+  return (
+    <span className="font-mono text-xs tabular-nums">{formatDuration(elapsedMillis / 1000)}</span>
+  );
+}
+
 const helper = createColumnHelper<DataTableFeatures, RunView>();
 
-const runColumns = (installationId: number, repositories: ReadonlyMap<number, RepositoryView>) =>
+const runColumns = (
+  installationId: number,
+  repositories: ReadonlyMap<number, RepositoryView>,
+  syncedAt: number,
+) =>
   helper.columns([
     helper.accessor("createdAt", {
       header: "When",
@@ -95,15 +120,20 @@ const runColumns = (installationId: number, repositories: ReadonlyMap<number, Re
     }),
     helper.accessor("durationMillis", {
       header: "Duration",
-      cell: ({ getValue }) => (
-        <span className="font-mono text-xs tabular-nums">{formatDuration(getValue() / 1000)}</span>
-      ),
+      cell: ({ getValue, row }) =>
+        row.original.status === "running" ? (
+          <RunningDuration baseMillis={getValue()} syncedAt={syncedAt} />
+        ) : (
+          <span className="font-mono text-xs tabular-nums">
+            {formatDuration(getValue() / 1000)}
+          </span>
+        ),
     }),
     helper.display({
       id: "details",
       header: "",
       cell: ({ row }) =>
-        row.original.kind === "review" ? (
+        row.original.kind === "review" && row.original.status !== "running" ? (
           <div className="flex justify-end">
             <Button size="xs" variant="ghost" asChild>
               <Link
@@ -126,16 +156,18 @@ function ActivityPage() {
   const { kind, repo } = Route.useSearch();
   const { queries } = Route.useRouteContext();
   const navigate = useNavigate({ from: Route.fullPath });
-  const { data: runs } = useSuspenseQuery(queries.runs(installationId, kind, repo));
+  const { data: runs, dataUpdatedAt } = useSuspenseQuery(queries.runs(installationId, kind, repo));
   const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
   const activeRepo = repositories.find((candidate) => candidate.id === repo);
+  const runningCount = runs.filter((run) => run.status === "running").length;
   const columns = useMemo(
     () =>
       runColumns(
         installationId,
         new Map(repositories.map((repository) => [repository.id, repository])),
+        dataUpdatedAt,
       ),
-    [installationId, repositories],
+    [installationId, repositories, dataUpdatedAt],
   );
 
   const kindFilter = (
@@ -165,19 +197,23 @@ function ActivityPage() {
     </Select>
   );
 
+  const scopeSummary =
+    activeRepo === undefined
+      ? "Everything cucabot is doing and did across all repositories."
+      : `Everything cucabot is doing and did in ${activeRepo.owner}/${activeRepo.name}.`;
+  const refreshSummary =
+    runningCount > 0
+      ? `${runningCount} running · refreshes every 5 seconds.`
+      : "Refreshes every 30 seconds.";
+
   return (
     <Page>
-      <PageHeader
-        title="Activity"
-        description={
-          activeRepo === undefined
-            ? "Everything cucabot did across all repositories. Refreshes every 30 seconds."
-            : `Everything cucabot did in ${activeRepo.owner}/${activeRepo.name}. Refreshes every 30 seconds.`
-        }
-      />
+      <PageHeader title="Activity" description={`${scopeSummary} ${refreshSummary}`} />
       <DataTable
         data={runs}
         columns={columns}
+        autoResetPageIndex={false}
+        resetPageKey={`${kind ?? ALL}:${repo ?? ALL}`}
         searchPlaceholder="Search activity"
         toolbar={kindFilter}
         empty={

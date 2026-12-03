@@ -81,7 +81,8 @@ export const createQueries = (api: Api) => ({
     queryOptions({
       queryKey: queryKeys.runs(id, kind, repoId),
       queryFn: () => api.runs(id, kind, 200, repoId),
-      refetchInterval: 30_000,
+      refetchInterval: (query) =>
+        query.state.data?.some((run) => run.status === "running") ? 5_000 : 30_000,
     }),
   reviewDetail: (id: number, reviewId: string) =>
     queryOptions({

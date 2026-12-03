@@ -24,8 +24,19 @@ export const AgentRunKind = Schema.Literals([
 ]);
 export type AgentRunKind = typeof AgentRunKind.Type;
 
+export const ActivityRunKind = Schema.Literals([
+  ...AgentRunKind.literals,
+  "sync_installation",
+  "cleanup_review",
+  "sync_shared_rules",
+]);
+export type ActivityRunKind = typeof ActivityRunKind.Type;
+
 export const AgentRunStatus = Schema.Literals(["succeeded", "failed", "skipped"]);
 export type AgentRunStatus = typeof AgentRunStatus.Type;
+
+export const ActivityRunStatus = Schema.Literals(["running", ...AgentRunStatus.literals]);
+export type ActivityRunStatus = typeof ActivityRunStatus.Type;
 
 export const MemoryState = Schema.Literals([
   "active",
@@ -249,8 +260,8 @@ export type OverviewView = typeof OverviewView.Type;
 
 export const RunView = Schema.Struct({
   id: Schema.String,
-  kind: AgentRunKind,
-  status: AgentRunStatus,
+  kind: ActivityRunKind,
+  status: ActivityRunStatus,
   repoId: Nullable(Schema.Number),
   prNumber: Nullable(Schema.Number),
   model: Nullable(Schema.String),

@@ -10,6 +10,7 @@ export * from "./auth.ts";
 export * from "./billing.ts";
 export * from "./cli.ts";
 export * from "./respond.ts";
+export * from "./runningJobs.ts";
 export * from "./webhooks.ts";
 
 /** Every HTTP route served by the API server. */

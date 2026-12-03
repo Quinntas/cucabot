@@ -55,6 +55,8 @@ describe.skipIf(databaseUrl === undefined)("JobQueue (Postgres)", () => {
         const job = { _tag: "SendDigest", installationId } as const;
         const inserted = yield* queue.enqueue(job, { dedupeKey: `digest:${installationId}` });
         const [first] = yield* queue.claim(5);
+        const runningDuringFirst = yield* queue.listRunning(installationId);
+        const runningForOther = yield* queue.listRunning(installationId + 1);
         const duplicate = yield* queue.enqueue(job, { dedupeKey: `digest:${installationId}` });
         const secondClaim = yield* queue.claim(5);
         if (first === undefined) {
@@ -72,6 +74,7 @@ describe.skipIf(databaseUrl === undefined)("JobQueue (Postgres)", () => {
           return yield* Effect.die("retry not claimed");
         }
         yield* queue.complete(retry);
+        const runningAfterComplete = yield* queue.listRunning(installationId);
         const once = yield* queue.enqueue(job, {
           dedupeKey: `digest:${installationId}`,
           once: true,
@@ -82,6 +85,9 @@ describe.skipIf(databaseUrl === undefined)("JobQueue (Postgres)", () => {
           duplicate,
           once,
           first,
+          runningDuringFirst,
+          runningForOther,
+          runningAfterComplete,
           secondClaim,
           afterFailure,
           claimWhileBackingOff,
@@ -92,6 +98,10 @@ describe.skipIf(databaseUrl === undefined)("JobQueue (Postgres)", () => {
     );
 
     expect(outcome.first.kind).toBe("SendDigest");
+    expect(outcome.runningDuringFirst.map((row) => row.id)).toEqual([outcome.first.id]);
+    expect(outcome.runningDuringFirst[0]?.startedAt).toBeInstanceOf(Date);
+    expect(outcome.runningForOther).toEqual([]);
+    expect(outcome.runningAfterComplete).toEqual([]);
     expect(outcome.inserted).toBe(true);
     expect(outcome.duplicate).toBe(false);
     expect(outcome.once).toBe(false);
