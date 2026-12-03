@@ -30,6 +30,7 @@ import {
   CreatedCliTokenView,
   CreateCliTokenInput,
   CreateGuidelineInput,
+  CreateMemoryInput,
   CredentialView,
   GuidelineView,
   InstallationBillingView,
@@ -53,6 +54,9 @@ import {
   SharedRuleModeInput,
   SharedRuleView,
   SyncResult,
+  TestGuidelineInput,
+  TestGuidelineResponse,
+  UpdateFindingStatusInput,
   UpdateGuidelineInput,
   UpdateMemberRoleInput,
 } from "@cucabot/contract";
@@ -212,6 +216,11 @@ export const createApi = (
 
     memories: (id: number, repoId?: number) =>
       request(Schema.Array(MemoryView), `${installation(id)}/memories`, { query: { repoId } }),
+    createMemory: (id: number, input: CreateMemoryInput) =>
+      request(Created, `${installation(id)}/memories`, {
+        method: "POST",
+        body: encode(CreateMemoryInput, input),
+      }),
     updateMemory: (id: number, memoryId: string, patch: MemoryPatch) =>
       request(Acknowledged, `${installation(id)}/memories/${memoryId}`, {
         method: "PATCH",
@@ -256,6 +265,11 @@ export const createApi = (
         method: "POST",
         body: encode(CopyBulkInput, { sourceRepoId, targetRepoId }),
       }),
+    testGuideline: (id: number, input: TestGuidelineInput) =>
+      request(TestGuidelineResponse, `${installation(id)}/guidelines/test`, {
+        method: "POST",
+        body: encode(TestGuidelineInput, input),
+      }),
 
     sharedRules: (id: number) =>
       request(Schema.Array(SharedRuleView), `${installation(id)}/shared-rules`),
@@ -293,6 +307,20 @@ export const createApi = (
       }),
     reviewDetail: (id: number, reviewId: string) =>
       request(ReviewDetailView, `${installation(id)}/reviews/${reviewId}`),
+    updateReviewFindingStatus: (
+      id: number,
+      reviewId: string,
+      fingerprint: string,
+      status: UpdateFindingStatusInput["status"],
+    ) =>
+      request(
+        Acknowledged,
+        `${installation(id)}/reviews/${reviewId}/findings/${encodeURIComponent(fingerprint)}`,
+        {
+          method: "PATCH",
+          body: encode(UpdateFindingStatusInput, { status }),
+        },
+      ),
 
     cliTokens: () => request(Schema.Array(CliTokenView), "/api/cli/tokens"),
     createCliToken: (input: CreateCliTokenInput) =>

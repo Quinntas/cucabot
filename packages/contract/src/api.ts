@@ -181,6 +181,34 @@ const Distribution = Schema.Struct({
 });
 export type Distribution = typeof Distribution.Type;
 
+export const LlmUsageView = Schema.Struct({
+  inputTokens: Schema.Number,
+  outputTokens: Schema.Number,
+  cachedInputTokens: Schema.Number,
+  cacheWriteTokens: Schema.optionalKey(Schema.Number),
+  calls: Schema.optionalKey(Schema.Number),
+  estimatedCostUsd: Schema.Number,
+});
+export type LlmUsageView = typeof LlmUsageView.Type;
+
+export const TrendBucketView = Schema.Struct({
+  bucket: Schema.String,
+  reviews: Schema.Number,
+  findings: Schema.Number,
+  actedOn: Schema.Number,
+  dismissed: Schema.Number,
+});
+export type TrendBucketView = typeof TrendBucketView.Type;
+
+export const CategoryAcceptanceView = Schema.Struct({
+  category: Schema.String,
+  total: Schema.Number,
+  actedOn: Schema.Number,
+  dismissed: Schema.Number,
+  acceptanceRate: Nullable(Schema.Number),
+});
+export type CategoryAcceptanceView = typeof CategoryAcceptanceView.Type;
+
 export const OverviewView = Schema.Struct({
   sinceDays: Schema.Number,
   pulls: Schema.Struct({ opened: Schema.Number, merged: Schema.Number, open: Schema.Number }),
@@ -213,6 +241,9 @@ export const OverviewView = Schema.Struct({
     }),
   ),
   models: Schema.Record(Schema.String, Schema.Number),
+  usage: Schema.optionalKey(LlmUsageView),
+  trends: Schema.optionalKey(Schema.Array(TrendBucketView)),
+  categoryAcceptance: Schema.optionalKey(Schema.Array(CategoryAcceptanceView)),
 });
 export type OverviewView = typeof OverviewView.Type;
 
@@ -270,6 +301,31 @@ export const MemoryPatch = Schema.Struct({
 });
 export type MemoryPatch = typeof MemoryPatch.Type;
 
+export const CreateMemoryInput = Schema.Struct({
+  repoId: Nullable(Schema.Number),
+  category: Schema.Literals(["bug", "security", "error-handling", "performance", "convention"]),
+  pattern: Schema.NonEmptyString,
+  rationale: Schema.String,
+  pathGlob: Schema.optionalKey(Nullable(Schema.String)),
+  pinned: Schema.optionalKey(Schema.Boolean),
+  source: Schema.optionalKey(Schema.String),
+});
+export type CreateMemoryInput = typeof CreateMemoryInput.Type;
+
+export const UpdateFindingStatusInput = Schema.Struct({
+  status: Schema.Literals(["open", "fixed", "resolved", "dismissed"]),
+});
+export type UpdateFindingStatusInput = typeof UpdateFindingStatusInput.Type;
+
+export const TestGuidelineInput = Schema.Struct({
+  repoId: Schema.optionalKey(Nullable(Schema.Number)),
+  title: Schema.NonEmptyString,
+  content: Schema.NonEmptyString,
+  diff: Schema.NonEmptyString,
+  sensitivity: Schema.optionalKey(Schema.Literals(["low", "medium", "high"])),
+});
+export type TestGuidelineInput = typeof TestGuidelineInput.Type;
+
 export const CopyTargetInput = Schema.Struct({
   targetRepoId: Nullable(Schema.Number),
 });
@@ -326,12 +382,24 @@ export const ReviewFindingDetail = Schema.Struct({
   confidence: Schema.Number,
   title: Schema.String,
   explanation: Schema.String,
+  impact: Schema.optionalKey(Schema.String),
   suggestion: Nullable(Schema.String),
+  diffSnippet: Schema.optionalKey(Nullable(Schema.String)),
+  agentPrompt: Schema.optionalKey(Nullable(Schema.String)),
   placement: Schema.Literals(["inline", "outside-diff", "suppressed", "overflow"]),
   status: Schema.Literals(["open", "fixed", "dismissed", "resolved"]),
   commentId: Nullable(Schema.Number),
 });
 export type ReviewFindingDetail = typeof ReviewFindingDetail.Type;
+
+export const TestGuidelineResponse = Schema.Struct({
+  verdict: Schema.Literals(["ready_to_merge", "needs_changes"]),
+  reviewedFiles: Schema.Number,
+  model: Schema.String,
+  durationMillis: Schema.Number,
+  findings: Schema.Array(ReviewFindingDetail),
+});
+export type TestGuidelineResponse = typeof TestGuidelineResponse.Type;
 
 export const ReviewSecretDetail = Schema.Struct({
   path: Schema.String,
@@ -400,6 +468,16 @@ export const ReviewDetailView = Schema.Struct({
   filePaths: Schema.Array(Schema.String),
   omittedFiles: Schema.Array(ReviewOmittedFile),
   guidelinesApplied: Schema.Array(Schema.String),
+  memoriesApplied: Schema.optionalKey(Schema.Array(Schema.String)),
+  contextSummary: Schema.optionalKey(
+    Schema.Struct({
+      changedSymbols: Schema.Number,
+      relatedItems: Schema.Number,
+      dependents: Schema.Number,
+      tests: Schema.Number,
+    }),
+  ),
+  usage: Schema.optionalKey(LlmUsageView),
   resolvedTitles: Schema.Array(Schema.String),
   secrets: Schema.Array(ReviewSecretDetail),
   findings: Schema.Array(ReviewFindingDetail),

@@ -1,7 +1,7 @@
 import { Auth } from "@cucabot/auth";
 import { Entitlements } from "@cucabot/billing";
 import { CodeGraph } from "@cucabot/code-graph";
-import { AppConfig, isSuperAdmin } from "@cucabot/config";
+import { AppConfig, isSuperAdmin, resolveRepoConfig } from "@cucabot/config";
 import {
   AccountCredentialInput,
   AddMemberInput,
@@ -10,6 +10,8 @@ import {
   CopyBulkInput,
   CopyTargetInput,
   CreateGuidelineInput,
+  CreateMemoryInput,
+  LlmUsageView,
   MemoryPatch,
   type PlanFeatureKey,
   ProviderId,
@@ -17,17 +19,20 @@ import {
   SecretInput,
   SetRepositoryEnabledInput,
   SharedRuleModeInput,
+  TestGuidelineInput,
+  UpdateFindingStatusInput,
   UpdateGuidelineInput,
   UpdateMemberRoleInput,
 } from "@cucabot/contract";
 import { InvalidInputError, NotFoundError } from "@cucabot/core";
 import { Credentials } from "@cucabot/credentials";
-import { GitHubApp } from "@cucabot/github";
+import { GitHubApp, parseUnifiedDiff } from "@cucabot/github";
 import { Guidelines } from "@cucabot/guidelines";
 import { Insights } from "@cucabot/insights";
 import { JobQueue } from "@cucabot/jobs";
+import { Models } from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
-import { ReviewStore } from "@cucabot/review";
+import { buildAgentPrompt, Reviewer, ReviewStore } from "@cucabot/review";
 import { InstallationSettings, SecretName, Tenancy } from "@cucabot/tenancy";
 import { Clock, Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
@@ -52,6 +57,11 @@ const ReviewParams = Schema.Struct({
   id: Schema.NumberFromString,
   reviewId: Schema.String,
 });
+const ReviewFindingParams = Schema.Struct({
+  id: Schema.NumberFromString,
+  reviewId: Schema.String,
+  fingerprint: Schema.String,
+});
 
 const StoredFindingDetail = Schema.Struct({
   fingerprint: Schema.optionalKey(Schema.String),
@@ -64,7 +74,10 @@ const StoredFindingDetail = Schema.Struct({
   confidence: Schema.Number,
   title: Schema.String,
   explanation: Schema.String,
+  impact: Schema.optionalKey(Schema.String),
   suggestion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  diffSnippet: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  agentPrompt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   placement: Schema.optionalKey(
     Schema.Literals(["inline", "outside-diff", "suppressed", "overflow"]),
   ),
@@ -96,6 +109,16 @@ const StoredReviewDetails = Schema.Struct({
   fixed: Schema.optionalKey(Schema.Number),
   resolvedTitles: Schema.optionalKey(Schema.Array(Schema.String)),
   guidelinesApplied: Schema.optionalKey(Schema.Array(Schema.String)),
+  memoriesApplied: Schema.optionalKey(Schema.Array(Schema.String)),
+  contextSummary: Schema.optionalKey(
+    Schema.Struct({
+      changedSymbols: Schema.Number,
+      relatedItems: Schema.Number,
+      dependents: Schema.Number,
+      tests: Schema.Number,
+    }),
+  ),
+  usage: Schema.optionalKey(LlmUsageView),
   secrets: Schema.optionalKey(Schema.Array(StoredSecretDetail)),
   findings: Schema.optionalKey(Schema.Array(StoredFindingDetail)),
 });
@@ -223,6 +246,8 @@ export const ApiRoutes = Layer.effectDiscard(
     const memories = yield* Memories;
     const guidelines = yield* Guidelines;
     const insights = yield* Insights;
+    const models = yield* Models;
+    const reviewer = yield* Reviewer;
     const store = yield* ReviewStore;
     const graph = yield* CodeGraph;
     const github = yield* GitHubApp;
@@ -666,6 +691,40 @@ export const ApiRoutes = Layer.effectDiscard(
     );
 
     yield* router.add(
+      "POST",
+      "/api/installations/:id/memories",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(CreateMemoryInput);
+          if (input.repoId === null) {
+            yield* entitlements.requireFeature(params.id, "orgMemoryNorms");
+          } else {
+            const repo = yield* tenancy.getRepository(input.repoId);
+            if (Option.isNone(repo) || repo.value.installationId !== params.id) {
+              return yield* new NotFoundError({ entity: "repository", id: String(input.repoId) });
+            }
+          }
+          if (memories.create === undefined) {
+            return yield* new InvalidInputError({ message: "Creating memories is unavailable" });
+          }
+          const id = yield* memories.create({
+            installationId: params.id,
+            repoId: input.repoId,
+            category: input.category,
+            pattern: input.pattern,
+            rationale: input.rationale,
+            ...(input.pathGlob === undefined ? {} : { pathGlob: input.pathGlob }),
+            ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
+            ...(input.source === undefined ? {} : { source: input.source }),
+          });
+          return { id };
+        }),
+        201,
+      ),
+    );
+
+    yield* router.add(
       "PATCH",
       "/api/installations/:id/memories/:memoryId",
       respond(
@@ -804,6 +863,100 @@ export const ApiRoutes = Layer.effectDiscard(
             input.targetRepoId,
           );
           return { copied };
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/guidelines/test",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(TestGuidelineInput);
+          yield* entitlements.checkQuota(params.id, "reviews");
+          const parsedFiles = parseUnifiedDiff(input.diff);
+          if (parsedFiles.length === 0) {
+            return yield* new InvalidInputError({
+              message: "Paste a unified git diff (starting with `diff --git ...`) to test.",
+            });
+          }
+          const repoId = input.repoId ?? undefined;
+          if (repoId !== undefined) {
+            const repo = yield* tenancy.getRepository(repoId);
+            if (Option.isNone(repo) || repo.value.installationId !== params.id) {
+              return yield* new NotFoundError({ entity: "repository", id: String(repoId) });
+            }
+          }
+          const settings = yield* tenancy.effectiveSettings(params.id, repoId);
+          const baseConfig = yield* resolveRepoConfig([settings.defaults ?? {}]);
+          const config = yield* entitlements.clampReviewConfig(
+            params.id,
+            input.sensitivity === undefined
+              ? baseConfig
+              : {
+                  ...baseConfig,
+                  reviews: { ...baseConfig.reviews, sensitivity: input.sensitivity },
+                },
+          );
+          const llm = yield* models.forInstallation(
+            params.id,
+            "review",
+            config.models.review,
+            repoId,
+          );
+          const outcome = yield* reviewer.reviewLocalDiff({
+            installationId: params.id,
+            ...(repoId === undefined ? {} : { repoId }),
+            files: parsedFiles,
+            fileContents: new Map(),
+            extraGuidelines: [{ title: input.title, content: input.content }],
+            title: `Guideline dry-run: ${input.title}`,
+            description: "",
+            config,
+            llm,
+          });
+          yield* store.recordRun({
+            installationId: params.id,
+            ...(repoId === undefined ? {} : { repoId }),
+            kind: "review",
+            status: "succeeded",
+            model: outcome.model,
+            summary: `guideline dry-run (${outcome.verdict}): ${outcome.findings.length} finding(s)`,
+            details: {
+              source: "cli",
+              title: `Guideline dry-run: ${input.title}`,
+              verdict: outcome.verdict,
+              reviewedFiles: outcome.reviewedFiles,
+              usage: outcome.usage,
+            },
+            durationMillis: outcome.durationMillis,
+          });
+          return {
+            verdict: outcome.verdict,
+            reviewedFiles: outcome.reviewedFiles,
+            model: outcome.model,
+            durationMillis: outcome.durationMillis,
+            findings: outcome.findings.map((finding) => ({
+              fingerprint: finding.fingerprint,
+              path: finding.path,
+              line: finding.line,
+              endLine: finding.endLine,
+              severity: finding.severity,
+              category: finding.category,
+              blocker: finding.blocker,
+              confidence: finding.confidence,
+              title: finding.title,
+              explanation: finding.explanation,
+              impact: finding.impact,
+              suggestion: finding.suggestion,
+              diffSnippet: finding.diffSnippet ?? null,
+              agentPrompt: buildAgentPrompt(finding),
+              placement: finding.placement,
+              status: "open" as const,
+              commentId: null,
+            })),
+          };
         }),
       ),
     );
@@ -1039,7 +1192,14 @@ export const ApiRoutes = Layer.effectDiscard(
                     confidence: finding.confidence,
                     title: finding.title,
                     explanation: finding.explanation,
+                    ...(finding.impact === undefined ? {} : { impact: finding.impact }),
                     suggestion: finding.suggestion ?? null,
+                    ...(finding.diffSnippet === undefined
+                      ? {}
+                      : { diffSnippet: finding.diffSnippet }),
+                    ...(finding.agentPrompt === undefined
+                      ? {}
+                      : { agentPrompt: finding.agentPrompt }),
                     placement: finding.placement ?? ("inline" as const),
                     status: statusByFingerprint.get(fp) ?? ("open" as const),
                     commentId: finding.commentId ?? commentByFingerprint.get(fp) ?? null,
@@ -1149,10 +1309,49 @@ export const ApiRoutes = Layer.effectDiscard(
             filePaths,
             omittedFiles: details.omittedFiles ?? [],
             guidelinesApplied: details.guidelinesApplied ?? [],
+            ...(details.memoriesApplied === undefined
+              ? {}
+              : { memoriesApplied: details.memoriesApplied }),
+            ...(details.contextSummary === undefined
+              ? {}
+              : { contextSummary: details.contextSummary }),
+            ...(details.usage === undefined ? {} : { usage: details.usage }),
             resolvedTitles: details.resolvedTitles ?? [],
             secrets,
             findings: normalizedFindings,
           };
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "PATCH",
+      "/api/installations/:id/reviews/:reviewId/findings/:fingerprint",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(ReviewFindingParams);
+          const input = yield* body(UpdateFindingStatusInput);
+          const runOption = yield* store.getRun(params.id, params.reviewId);
+          if (Option.isNone(runOption) || runOption.value.kind !== "review") {
+            return yield* new NotFoundError({ entity: "review", id: params.reviewId });
+          }
+          const run = runOption.value;
+          if (
+            run.repoId === null ||
+            run.prNumber === null ||
+            store.setStatusByFingerprint === undefined
+          ) {
+            return yield* new NotFoundError({ entity: "finding", id: params.fingerprint });
+          }
+          const updated = yield* store.setStatusByFingerprint(
+            { repoId: run.repoId, number: run.prNumber },
+            params.fingerprint,
+            input.status,
+          );
+          if (!updated) {
+            return yield* new NotFoundError({ entity: "finding", id: params.fingerprint });
+          }
+          return { updated: true, status: input.status };
         }),
       ),
     );

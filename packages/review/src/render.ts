@@ -1,4 +1,4 @@
-import { type DraftReviewComment, withMarker } from "@cucabot/github";
+import { type CheckRunAnnotation, type DraftReviewComment, withMarker } from "@cucabot/github";
 import type { SecretFinding } from "@cucabot/security";
 import type { PreparedFinding, Severity } from "./finding.ts";
 import type { OmitReason, OmittedFile } from "./plan.ts";
@@ -16,10 +16,61 @@ const REREVIEW_CHECKBOX = "- [ ] 🔁 re-review this PR";
 
 export interface RenderOptions {
   readonly codeSuggestions: boolean;
+  readonly reviewFixer?: boolean;
 }
 
-/** Pure: markdown body of an inline review comment (clean, scannable Optibot style). */
+const escapeTableCell = (text: string): string =>
+  text.replaceAll("|", "\\|").replaceAll("\n", " ").trim();
+
+const formatLocation = (
+  path: string,
+  line: number,
+  endLine: number | null,
+  repoUrl?: string,
+  headSha?: string,
+): string => {
+  const label =
+    endLine !== null && endLine > line ? `${path}:${line}-${endLine}` : `${path}:${line}`;
+  if (repoUrl === undefined || headSha === undefined) {
+    return `\`${label}\``;
+  }
+  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+  const anchor = endLine !== null && endLine > line ? `L${line}-L${endLine}` : `L${line}`;
+  return `[\`${label}\`](${repoUrl.replace(/\/+$/, "")}/blob/${headSha}/${encodedPath}#${anchor})`;
+};
+
+/** Pure: copy-pasteable prompt for AI coding agents (Cursor, Claude Code, Codex, T3 Code). */
+export const buildAgentPrompt = (finding: PreparedFinding): string => {
+  const span =
+    finding.endLine !== null && finding.endLine > finding.line
+      ? `lines ${finding.line}-${finding.endLine}`
+      : `line ${finding.line}`;
+  const lines = [
+    `Fix the following ${finding.severity} ${finding.category} issue in \`${finding.path}\` (${span}):`,
+    "",
+    `Issue: ${finding.title}`,
+    `Details: ${finding.explanation}`,
+    ...(finding.impact !== "" ? [`Impact: ${finding.impact}`] : []),
+    ...(finding.suggestion !== null && finding.suggestion.trim() !== ""
+      ? ["", "Suggested change:", "```", finding.suggestion, "```"]
+      : []),
+    "",
+    "Keep the fix minimal, preserve existing behavior and code style, and verify with tests.",
+  ];
+  return lines.join("\n");
+};
+
+/** Pure: markdown body of an inline review comment (scannable priority-first layout). */
 export const renderComment = (finding: PreparedFinding, options: RenderOptions): string => {
+  const headerTags = [
+    isBlocking(finding) ? "🔴 **Blocker**" : SEVERITY_LABEL[finding.severity],
+    `\`${finding.category}\``,
+  ].join(" · ");
+  const impact =
+    finding.impact.trim() !== "" &&
+    finding.impact.trim().toLowerCase() !== finding.explanation.trim().toLowerCase()
+      ? `\n\n**Why it matters:** ${finding.impact.trim()}`
+      : "";
   const location =
     finding.placement === "outside-diff"
       ? `\n\n📍 Location: \`${finding.path}:${finding.line}\``
@@ -28,14 +79,22 @@ export const renderComment = (finding: PreparedFinding, options: RenderOptions):
     options.codeSuggestions && finding.placement === "inline" && finding.suggestion !== null
       ? `\n\n\`\`\`suggestion\n${finding.suggestion}\n\`\`\``
       : "";
-  const tags = [
-    SEVERITY_LABEL[finding.severity],
-    finding.category,
-    ...(isBlocking(finding) ? ["**Blocker**"] : []),
+  const promptText = buildAgentPrompt(finding);
+  const promptFence = "`".repeat(
+    Array.from(promptText.matchAll(/`{3,}/g)).reduce(
+      (max, match) => Math.max(max, match[0].length + 1),
+      3,
+    ),
+  );
+  const agentPrompt = `\n\n<details>\n<summary>🤖 Prompt for AI agent</summary>\n\n${promptFence}text\n${promptText}\n${promptFence}\n</details>`;
+  const hints = [
+    ...(options.reviewFixer === false ? [] : ['Reply `"fix this"` to commit a fix']),
+    "👎 to dismiss",
+    "reply to discuss",
   ].join(" · ");
   return withMarker(
     `finding:${finding.fingerprint}`,
-    `**${finding.title}**\n\n${finding.explanation}${location}${suggestion}\n\n<sub>${tags}</sub>`,
+    `${headerTags}\n\n**${finding.title}**\n\n${finding.explanation}${impact}${location}${suggestion}${agentPrompt}\n\n<sub>${hints}</sub>`,
   );
 };
 
@@ -74,6 +133,7 @@ export interface ReviewBodyInput {
   readonly extraSections: ReadonlyArray<string>;
   readonly model: string;
   readonly headSha?: string;
+  readonly repoUrl?: string;
   readonly durationMillis?: number;
   readonly resolvedTitles?: ReadonlyArray<string>;
   readonly detailsUrl?: string;
@@ -114,10 +174,101 @@ const collapsible = (summary: string, lines: ReadonlyArray<string>) =>
     ? ""
     : `<details>\n<summary>${summary}</summary>\n\n${lines.join("\n")}\n</details>`;
 
-/** Pure: the top-level review body styled cleanly after Optibot. */
+const findingsTable = (
+  items: ReadonlyArray<PreparedFinding>,
+  repoUrl?: string,
+  headSha?: string,
+): string => {
+  if (items.length === 0) {
+    return "";
+  }
+  const rows = items.map(
+    (finding) =>
+      `| ${SEVERITY_LABEL[finding.severity]} | ${formatLocation(finding.path, finding.line, finding.endLine, repoUrl, headSha)} | **${escapeTableCell(finding.title)}** | \`${finding.category}\` |`,
+  );
+  return ["| Severity | Location | Issue | Category |", "| --- | --- | --- | --- |", ...rows].join(
+    "\n",
+  );
+};
+
+/** Pure: builds GitHub Check Run output (markdown summary + up to 50 annotations). */
+export const buildCheckRunOutput = (input: {
+  readonly verdict: Verdict;
+  readonly findings: ReadonlyArray<PreparedFinding>;
+  readonly secrets: ReadonlyArray<SecretFinding>;
+  readonly reviewedFiles: number;
+  readonly detailsUrl?: string;
+}): {
+  readonly title: string;
+  readonly summary: string;
+  readonly text: string;
+  readonly annotations: ReadonlyArray<CheckRunAnnotation>;
+} => {
+  const visible = input.findings.filter((finding) => finding.placement !== "suppressed");
+  const blockers = visible.filter(isBlocking);
+  const title =
+    input.verdict === "ready_to_merge"
+      ? "Ready to merge"
+      : blockers.length > 0
+        ? `Needs changes (${blockers.length} blocker${blockers.length === 1 ? "" : "s"})`
+        : `Needs changes (${input.secrets.length} secret${input.secrets.length === 1 ? "" : "s"})`;
+  const summaryParts = [
+    `Reviewed ${input.reviewedFiles} file${input.reviewedFiles === 1 ? "" : "s"}`,
+    `${visible.length} finding${visible.length === 1 ? "" : "s"}`,
+    ...(input.secrets.length > 0 ? [`${input.secrets.length} potential secret(s)`] : []),
+    ...(input.detailsUrl === undefined ? [] : [`[View details](${input.detailsUrl})`]),
+  ];
+  const textParts = [
+    blockers.length > 0 ? `### Blocking issues\n${findingsTable(blockers)}` : "",
+    visible.length > blockers.length
+      ? `### Other findings\n${findingsTable(visible.filter((f) => !isBlocking(f)))}`
+      : "",
+    input.secrets.length > 0
+      ? `### Possible secrets\n${input.secrets.map((s) => `- \`${s.path}:${s.line}\` — ${s.title} (\`${s.preview}\`)`).join("\n")}`
+      : "",
+  ].filter((part) => part !== "");
+
+  const secretAnnotations: ReadonlyArray<CheckRunAnnotation> = input.secrets.map((secret) => ({
+    path: secret.path,
+    startLine: Math.max(1, secret.line),
+    endLine: Math.max(1, secret.line),
+    level: "failure",
+    title: `Secret detected: ${secret.title}`,
+    message: `Potential credential detected (${secret.preview}). Remove and rotate immediately.`,
+  }));
+
+  const findingAnnotations: ReadonlyArray<CheckRunAnnotation> = visible.map((finding) => ({
+    path: finding.path,
+    startLine: Math.max(1, finding.line),
+    endLine: Math.max(1, finding.line, finding.endLine ?? finding.line),
+    level: isBlocking(finding)
+      ? "failure"
+      : finding.severity === "high" || finding.severity === "medium"
+        ? "warning"
+        : "notice",
+    title: `${finding.category}: ${finding.title}`,
+    message:
+      finding.impact !== ""
+        ? `${finding.explanation}\n\nWhy it matters: ${finding.impact}`
+        : finding.explanation,
+  }));
+
+  return {
+    title,
+    summary: summaryParts.join(" · "),
+    text: textParts.join("\n\n"),
+    annotations: [...secretAnnotations, ...findingAnnotations].slice(0, 50),
+  };
+};
+
+/** Pure: the top-level review body styled for instant scannability. */
 export const renderReviewBody = (input: ReviewBodyInput): string => {
   const visible = input.findings.filter((finding) => finding.placement !== "suppressed");
   const blockers = visible.filter(isBlocking);
+  const nonBlockersInline = visible.filter(
+    (finding) =>
+      !isBlocking(finding) && (finding.placement === "inline" || finding.anchorLine !== undefined),
+  );
   const outside = input.findings.filter(
     (finding) => finding.placement === "outside-diff" && finding.anchorLine === undefined,
   );
@@ -148,6 +299,16 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
           .filter((part) => part !== "")
           .join(" ");
 
+  const blockersTableSection =
+    blockers.length === 0
+      ? ""
+      : `### 🚨 Must fix before merge (${blockers.length})\n${findingsTable(blockers, input.repoUrl, input.headSha)}`;
+
+  const otherFindingsSection =
+    nonBlockersInline.length === 0
+      ? ""
+      : `<details>\n<summary>💡 Findings at a glance (${nonBlockersInline.length})</summary>\n\n${findingsTable(nonBlockersInline, input.repoUrl, input.headSha)}\n</details>`;
+
   const shortSha = input.headSha?.slice(0, 7);
   const commitScope = input.incremental
     ? `Reviewed ${input.reviewedFiles} file${input.reviewedFiles === 1 ? "" : "s"} (changes since the last review${shortSha ? `, up to \`${shortSha}\`` : ""})`
@@ -164,6 +325,8 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
   const sections = [
     statusLine,
     summaryLine,
+    blockersTableSection,
+    otherFindingsSection,
     collapsible(
       `✅ Resolved since last review (${resolved.length})`,
       resolved.map((title) => `- ${title}`),

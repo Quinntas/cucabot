@@ -119,3 +119,37 @@ export function AgentRunsChart({ agents }: { readonly agents: OverviewView["agen
     </ChartContainer>
   );
 }
+
+const trendsConfig = {
+  actedOn: { label: "Acted on", color: "var(--chart-1)" },
+  dismissed: { label: "Dismissed", color: "var(--muted-foreground)" },
+  findings: { label: "Total findings", color: "var(--chart-2)" },
+} satisfies ChartConfig;
+
+/** Time-series bars of findings vs acted-on vs dismissed per day/week. */
+export function FindingsTrendChart({
+  trends,
+}: {
+  readonly trends: NonNullable<OverviewView["trends"]>;
+}) {
+  const data = trends.map((point) => ({
+    bucket: point.bucket.slice(5),
+    findings: point.findings,
+    actedOn: point.actedOn,
+    dismissed: point.dismissed,
+  }));
+  return (
+    <ChartContainer config={trendsConfig} className="h-56 w-full">
+      <BarChart data={data} margin={{ top: 8 }}>
+        <CartesianGrid vertical={false} strokeDasharray="3 3" />
+        <XAxis dataKey="bucket" {...axisProps} />
+        <YAxis {...axisProps} allowDecimals={false} width={32} />
+        <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
+        <ChartLegend content={<ChartLegendContent />} />
+        <Bar dataKey="findings" fill="var(--color-findings)" radius={[4, 4, 0, 0]} />
+        <Bar dataKey="actedOn" fill="var(--color-actedOn)" radius={[4, 4, 0, 0]} />
+        <Bar dataKey="dismissed" fill="var(--color-dismissed)" radius={[4, 4, 0, 0]} />
+      </BarChart>
+    </ChartContainer>
+  );
+}

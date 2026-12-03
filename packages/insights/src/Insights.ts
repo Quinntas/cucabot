@@ -8,7 +8,7 @@ import {
   pullRequests,
   repositories,
 } from "@cucabot/db";
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { Clock, Context, Effect, Layer } from "effect";
 import { type Overview, overview } from "./metrics.ts";
 
@@ -81,6 +81,7 @@ export class Insights extends Context.Service<
             severity: findings.severity,
             category: findings.category,
             status: findings.status,
+            createdAt: findings.createdAt,
           })
           .from(findings)
           .innerJoin(repositories, eq(repositories.id, findings.repoId))
@@ -99,6 +100,8 @@ export class Insights extends Context.Service<
             status: agentRuns.status,
             model: agentRuns.model,
             durationMillis: agentRuns.durationMillis,
+            usage: sql<unknown>`${agentRuns.details} -> 'usage'`,
+            createdAt: agentRuns.createdAt,
           })
           .from(agentRuns)
           .where(

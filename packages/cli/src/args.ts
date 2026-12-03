@@ -104,6 +104,7 @@ export const cliHelpText = (): string => {
     `  ${cmd} security [--staged | --branch <ref> | --file <patch>] [--json]`,
     `  ${cmd} ask "<question>" [--staged | --branch <ref>] [--json]`,
     `  ${cmd} graph [files...] [--branch <ref>] [--json]`,
+    `  ${cmd} mcp                                     Start stdio MCP server for AI coding tools`,
     "",
     "Remote GitHub PRs & repositories:",
     `  ${cmd} pr <review|summary|release-notes|compliance> <number> [--full] [--json]`,

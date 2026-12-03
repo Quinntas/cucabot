@@ -14,6 +14,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   CheckCheck,
   Clock3,
+  Coins,
   GitMerge,
   GitPullRequestArrow,
   Lock,
@@ -25,6 +26,7 @@ import {
   AgentRunsChart,
   FindingsByCategoryChart,
   FindingsBySeverityChart,
+  FindingsTrendChart,
 } from "#components/charts";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { KpiCard } from "#components/kpi-card";
@@ -186,9 +188,21 @@ function OverviewPage() {
         <KpiCard
           label="Acted on"
           value={formatPercent(findings.acceptanceRate)}
-          hint="fixed ÷ (fixed + dismissed)"
+          hint="(fixed + resolved) ÷ closed"
           icon={CheckCheck}
         />
+        {data.usage !== undefined && data.usage.inputTokens + data.usage.outputTokens > 0 ? (
+          <KpiCard
+            label="Estimated LLM spend"
+            value={`$${data.usage.estimatedCostUsd.toFixed(2)}`}
+            hint={`${formatNumber(data.usage.inputTokens + data.usage.outputTokens)} tokens${
+              data.usage.inputTokens > 0 && data.usage.cachedInputTokens > 0
+                ? ` · ${Math.round((data.usage.cachedInputTokens / data.usage.inputTokens) * 100)}% cached`
+                : ""
+            }`}
+            icon={Coins}
+          />
+        ) : null}
       </div>
 
       {hasActivity(data) ? (
@@ -201,6 +215,44 @@ function OverviewPage() {
               <FindingsByCategoryChart byCategory={findings.byCategory} />
             </ChartCard>
           </div>
+          {(data.trends !== undefined && data.trends.length > 0) ||
+          (data.categoryAcceptance !== undefined && data.categoryAcceptance.length > 0) ? (
+            <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
+              {data.trends !== undefined && data.trends.length > 0 ? (
+                <ChartCard
+                  title="Findings & signal trend"
+                  description="Findings raised, acted on, and dismissed over time."
+                >
+                  <FindingsTrendChart trends={data.trends} />
+                </ChartCard>
+              ) : null}
+              {data.categoryAcceptance !== undefined && data.categoryAcceptance.length > 0 ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base">Signal by category</CardTitle>
+                    <CardDescription>
+                      Acceptance rate per category to spot noisy rules.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="flex flex-col gap-2.5">
+                    {data.categoryAcceptance.slice(0, 8).map((item) => (
+                      <div
+                        key={item.category}
+                        className="flex items-center justify-between gap-2 text-sm"
+                      >
+                        <span className="capitalize">{item.category}</span>
+                        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                          {item.acceptanceRate === null
+                            ? `${item.total} open`
+                            : `${Math.round(item.acceptanceRate * 100)}% (${item.actedOn}/${item.actedOn + item.dismissed})`}
+                        </span>
+                      </div>
+                    ))}
+                  </CardContent>
+                </Card>
+              ) : null}
+            </div>
+          ) : null}
           <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
             <ChartCard title="Agent runs" description="Reviews, summaries, fixes and indexing.">
               <AgentRunsChart agents={data.agents} />

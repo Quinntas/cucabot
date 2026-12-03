@@ -23,8 +23,10 @@ import {
   diffFilePaths,
   gitRoot,
   readFileSnapshots,
+  readLocalInstructionFiles,
 } from "./git.ts";
 import { runBrowserLogin } from "./login.ts";
+import { runMcpServer } from "./mcp.ts";
 
 const print = (text: string) => process.stdout.write(`${text}\n`);
 const printJson = (value: unknown) => process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
@@ -329,10 +331,13 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
         return 0;
       }
       const root = await gitRoot();
+      const changedPaths = diffFilePaths(diff);
       const files =
         root !== undefined && (boolFlag(parsed, "agent") || scope.repoId !== undefined)
-          ? readFileSnapshots(root, diffFilePaths(diff))
+          ? readFileSnapshots(root, changedPaths)
           : [];
+      const instructionFiles =
+        root !== undefined ? readLocalInstructionFiles(root, changedPaths) : [];
       const current = await currentBranch();
       const sensitivity = parseSensitivity(stringFlag(parsed, "sensitivity"));
       const result = await api.cliReview({
@@ -340,6 +345,7 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
         ...(scope.repoId === undefined ? {} : { repoId: scope.repoId }),
         diff,
         ...(files.length === 0 ? {} : { files }),
+        ...(instructionFiles.length === 0 ? {} : { instructionFiles }),
         title:
           stringFlag(parsed, "title") ?? (current ? `Local branch ${current} (${label})` : label),
         ...(sensitivity === undefined ? {} : { sensitivity }),
@@ -605,6 +611,9 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
       }
       throw new Error(`Unknown repos action "${sub}". Use list, enable, disable, or reindex.`);
     }
+
+    case "mcp":
+      return runMcpServer(serverOverride);
 
     default:
       throw new Error(`Unknown command "${parsed.command}". Run \`${BRAND.cliCommand} --help\`.`);

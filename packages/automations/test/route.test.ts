@@ -413,7 +413,7 @@ describe("routeWebhook", () => {
     ).toEqual([]);
   });
 
-  test("resolved threads dismiss findings and extract memories when replied to", () => {
+  test("resolved threads mark findings resolved and extract memories when replied to", () => {
     const single = routeWebhook(
       {
         _tag: "ReviewThread",
@@ -428,7 +428,7 @@ describe("routeWebhook", () => {
       context,
       "help",
     );
-    expect(single).toEqual([{ _tag: "SetFindingStatus", commentIds: [5], status: "dismissed" }]);
+    expect(single).toEqual([{ _tag: "SetFindingStatus", commentIds: [5], status: "resolved" }]);
 
     const replied = routeWebhook(
       {

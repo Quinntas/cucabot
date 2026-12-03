@@ -24,6 +24,10 @@ export interface CiFixInput {
   readonly headSha: string;
   readonly changedPaths: ReadonlyArray<string>;
   readonly llm: Llm;
+  /** Optional PR diff so the fixer understands the PR's intent before patching. */
+  readonly diff?: string;
+  /** Optional syntax validator (returns false when an edited file has syntax errors). */
+  readonly checkSyntax?: (path: string, content: string) => Effect.Effect<boolean>;
 }
 
 export type CiFixOutcome =
@@ -83,7 +87,16 @@ export const fixCi = Effect.fn("fixCi")(function* (input: CiFixInput) {
     name: "ci_fix",
     schema: CiFix,
     system: SYSTEM,
-    prompt: `# Failing CI on pull request #${input.prNumber}\n\n${logText}\n\n# Implicated files (current content)\n${renderFiles(originals)}`,
+    prompt: [
+      `# Failing CI on pull request #${input.prNumber}`,
+      logText,
+      input.diff === undefined || input.diff.trim() === ""
+        ? ""
+        : `# PR diff (preserve this PR's intent)\n${input.diff.slice(0, 40_000)}`,
+      `# Implicated files (current content)\n${renderFiles(originals)}`,
+    ]
+      .filter((section) => section !== "")
+      .join("\n\n"),
   });
 
   if (!fix.fixable || fix.files.length === 0) {
@@ -106,6 +119,20 @@ export const fixCi = Effect.fn("fixCi")(function* (input: CiFixInput) {
       `### 🔧 CI analysis\n**Root cause:** ${fix.rootCause}\n\n${fix.explanation}\n\n_The generated patch could not be applied safely (${reason})._`,
     );
     return { _tag: "Unfixable", rootCause: fix.rootCause } satisfies CiFixOutcome;
+  }
+
+  if (input.checkSyntax !== undefined) {
+    for (const change of applied.success) {
+      const valid = yield* input.checkSyntax(change.path, change.content);
+      if (!valid) {
+        yield* input.client.createIssueComment(
+          input.coordinates,
+          input.prNumber,
+          `### 🔧 CI analysis\n**Root cause:** ${fix.rootCause}\n\n${fix.explanation}\n\n_The generated patch introduced a syntax error in \`${change.path}\` and was not committed._`,
+        );
+        return { _tag: "Unfixable", rootCause: fix.rootCause } satisfies CiFixOutcome;
+      }
+    }
   }
 
   const sha = yield* input.client.commitFiles(input.coordinates, {

@@ -68,13 +68,25 @@ export type CommentKind = "issue" | "review";
 
 export type ReactionContent = "+1" | "-1" | "eyes" | "rocket" | "confused" | "heart";
 
+export interface CheckRunAnnotation {
+  readonly path: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly level: "notice" | "warning" | "failure";
+  readonly title: string;
+  readonly message: string;
+}
+
 export interface CheckRunInput {
   readonly name: string;
   readonly headSha: string;
   readonly status: "queued" | "in_progress" | "completed";
   readonly conclusion?: "success" | "failure" | "neutral" | "action_required" | "skipped";
+  readonly detailsUrl?: string;
   readonly title?: string;
   readonly summary?: string;
+  readonly text?: string;
+  readonly annotations?: ReadonlyArray<CheckRunAnnotation>;
 }
 
 const repoPath = ({ owner, repo }: RepoCoordinates) =>
@@ -92,9 +104,28 @@ const checkRunBody = (input: CheckRunInput) => ({
   head_sha: input.headSha,
   status: input.status,
   ...(input.conclusion === undefined ? {} : { conclusion: input.conclusion }),
+  ...(input.detailsUrl === undefined ? {} : { details_url: input.detailsUrl }),
   ...(input.title === undefined
     ? {}
-    : { output: { title: input.title, summary: input.summary ?? "" } }),
+    : {
+        output: {
+          title: input.title,
+          summary: input.summary ?? "",
+          ...(input.text === undefined ? {} : { text: input.text }),
+          ...(input.annotations === undefined || input.annotations.length === 0
+            ? {}
+            : {
+                annotations: input.annotations.slice(0, 50).map((annotation) => ({
+                  path: annotation.path,
+                  start_line: annotation.startLine,
+                  end_line: Math.max(annotation.startLine, annotation.endLine),
+                  annotation_level: annotation.level,
+                  title: annotation.title.slice(0, 255),
+                  message: annotation.message.slice(0, 64_000),
+                })),
+              }),
+        },
+      }),
 });
 
 /** Typed GitHub REST operations used by cucabot, built on a `Rest` transport. */
@@ -184,8 +215,15 @@ export const makeGitHubClient = (rest: Rest) => {
       path: `${repoPath(coordinates)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
     });
 
-  const getFileContent = (coordinates: RepoCoordinates, path: string, ref: string) =>
-    rest
+  const getFileContent = (coordinates: RepoCoordinates, path: string, ref: string) => {
+    if (
+      path.includes("\\") ||
+      path.includes("\0") ||
+      path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
+    ) {
+      return Effect.succeed(Option.none<string>());
+    }
+    return rest
       .json(FileContent, {
         path: `${repoPath(coordinates)}/contents/${encodePath(path)}`,
         query: { ref },
@@ -201,6 +239,7 @@ export const makeGitHubClient = (rest: Rest) => {
           () => Effect.succeed(Option.none<string>()),
         ),
       );
+  };
 
   const getTree = (coordinates: RepoCoordinates, sha: string) =>
     rest.json(Tree, {
@@ -410,6 +449,144 @@ export const makeGitHubClient = (rest: Rest) => {
       body: input,
     });
 
+  /** Best-effort GraphQL helper to resolve the PR review thread containing a given review comment id. */
+  const ResolveThreadMutationResponse = Schema.Struct({
+    data: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Struct({
+          resolveReviewThread: Schema.NullOr(
+            Schema.Struct({
+              thread: Schema.NullOr(Schema.Struct({ isResolved: Schema.Boolean })),
+            }),
+          ),
+        }),
+      ),
+    ),
+    errors: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+  });
+
+  const resolveReviewThreadsByCommentIds = (
+    coordinates: RepoCoordinates,
+    number: number,
+    commentIds: ReadonlyArray<number>,
+  ): Effect.Effect<ReadonlyArray<number>, GitHubError> => {
+    const targetIds = new Set(commentIds);
+    if (targetIds.size === 0) {
+      return Effect.succeed([]);
+    }
+    return rest
+      .json(
+        Schema.Struct({
+          data: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({
+                repository: Schema.NullOr(
+                  Schema.Struct({
+                    pullRequest: Schema.NullOr(
+                      Schema.Struct({
+                        reviewThreads: Schema.Struct({
+                          nodes: Schema.Array(
+                            Schema.Struct({
+                              id: Schema.String,
+                              isResolved: Schema.Boolean,
+                              comments: Schema.Struct({
+                                nodes: Schema.Array(
+                                  Schema.Struct({
+                                    databaseId: Schema.NullOr(Schema.Number),
+                                  }),
+                                ),
+                              }),
+                            }),
+                          ),
+                        }),
+                      }),
+                    ),
+                  }),
+                ),
+              }),
+            ),
+          ),
+          errors: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+        }),
+        {
+          method: "POST",
+          path: "/graphql",
+          body: {
+            query: `query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  reviewThreads(first: 100) {
+                    nodes {
+                      id
+                      isResolved
+                      comments(first: 10) {
+                        nodes { databaseId }
+                      }
+                    }
+                  }
+                }
+              }
+            }`,
+            variables: { owner: coordinates.owner, repo: coordinates.repo, number },
+          },
+        },
+      )
+      .pipe(
+        Effect.flatMap((response) => {
+          if (response.errors !== undefined && response.errors.length > 0) {
+            return Effect.succeed<ReadonlyArray<number>>([]);
+          }
+          const threads = response.data?.repository?.pullRequest?.reviewThreads.nodes ?? [];
+          const matches = threads.flatMap((thread) => {
+            if (thread.isResolved) {
+              return [];
+            }
+            const matched = thread.comments.nodes.find(
+              (comment) => comment.databaseId !== null && targetIds.has(comment.databaseId),
+            );
+            return matched?.databaseId !== null && matched?.databaseId !== undefined
+              ? [{ threadId: thread.id, commentId: matched.databaseId }]
+              : [];
+          });
+          return Effect.forEach(
+            matches,
+            ({ threadId, commentId }) =>
+              rest
+                .json(ResolveThreadMutationResponse, {
+                  method: "POST",
+                  path: "/graphql",
+                  body: {
+                    query: `mutation($threadId: ID!) {
+                      resolveReviewThread(input: { threadId: $threadId }) {
+                        thread { isResolved }
+                      }
+                    }`,
+                    variables: { threadId },
+                  },
+                })
+                .pipe(
+                  Effect.map((result) =>
+                    (result.errors === undefined || result.errors.length === 0) &&
+                    result.data?.resolveReviewThread?.thread?.isResolved === true
+                      ? [commentId]
+                      : [],
+                  ),
+                ),
+            { concurrency: 4 },
+          ).pipe(Effect.map((nested) => nested.flat()));
+        }),
+      );
+  };
+
+  const resolveReviewThreadByCommentId = (
+    coordinates: RepoCoordinates,
+    number: number,
+    commentId: number,
+  ): Effect.Effect<boolean, GitHubError> =>
+    resolveReviewThreadsByCommentIds(coordinates, number, [commentId]).pipe(
+      Effect.map((resolved) => resolved.includes(commentId)),
+    );
+
   return {
     getInstallation,
     listInstallationRepositories,
@@ -429,6 +606,8 @@ export const makeGitHubClient = (rest: Rest) => {
     listReviewCommentsForReview,
     getReviewComment,
     replyToReviewComment,
+    resolveReviewThreadByCommentId,
+    resolveReviewThreadsByCommentIds,
     listIssueComments,
     getIssueComment,
     createIssueComment,
