@@ -7,12 +7,14 @@ import {
   makeGitHubClient,
   type PullRequest,
   type WebhookEvent,
+  withMarker,
 } from "@cucabot/github";
-import { JobQueue } from "@cucabot/jobs";
+import { type JobOf, JobQueue } from "@cucabot/jobs";
 import { ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Effect, Layer, Option, Redacted } from "effect";
 import { createHmac } from "node:crypto";
+import { cleanupReview } from "../src/cleanupReview.ts";
 import {
   Automations,
   clearStatusComment,
@@ -70,12 +72,122 @@ const jobs = (event: WebhookEvent) =>
 
 const unexpectedRequest = () => Effect.die("Unexpected GitHub request");
 
-test("a deduplicated delivery removes its acknowledgment after the running job cleared its own", async () => {
+test("merge cleanup retries comment lookup and finds checks whose creation response was lost", async () => {
+  const ref = { installationId: 1, repoId: 10, owner: "acme", repo: "app", number: 7 };
+  const botUser = { login: context.botLogin, id: 2, type: "Bot" };
+  const working = renderWorkingStatus("rereview_full");
+  const comments = [
+    withMarker("review-status", withMarker("review-status:owned", working)),
+    renderWorkingStatus("summary"),
+    withMarker("review-status", withMarker("review-status:other", working)),
+  ];
+  const deleted: number[] = [];
+  const completed = new Set([778]);
+  let lookupAttempts = 0;
+  const client = {
+    ...makeGitHubClient({
+      request: unexpectedRequest,
+      json: unexpectedRequest,
+      text: unexpectedRequest,
+      noContent: unexpectedRequest,
+      paginate: unexpectedRequest,
+    }),
+    listIssueComments: () =>
+      Effect.gen(function* () {
+        lookupAttempts += 1;
+        if (lookupAttempts === 1) {
+          return yield* new GitHubError({
+            method: "GET",
+            path: "/repos/acme/app/issues/7/comments",
+            status: 503,
+            message: "Temporarily unavailable",
+          });
+        }
+        return comments.map((body, id) => ({
+          id,
+          body,
+          user: botUser,
+          created_at: pull.created_at,
+          html_url: `https://example.com/${id}`,
+        }));
+      }),
+    deleteIssueComment: (_coordinates: unknown, id: number) =>
+      Effect.sync(() => {
+        deleted.push(id);
+      }),
+    listInProgressChecks: () =>
+      Effect.sync(() =>
+        [
+          { id: 777, external_id: "owned-check" },
+          { id: 778, external_id: "completed-check" },
+          { id: 779, external_id: "another-job" },
+        ].filter((check) => !completed.has(check.id)),
+      ),
+    updateCheckRun: (
+      ...[, id, input]: Parameters<ReturnType<typeof makeGitHubClient>["updateCheckRun"]>
+    ) =>
+      Effect.sync(() => {
+        expect(id).toBe(777);
+        expect(input).toMatchObject({ status: "completed", conclusion: "cancelled" });
+        completed.add(id);
+      }),
+  };
+  const layer = Layer.mock(JobQueue, {
+    reviewArtifactsForClosure: () =>
+      Effect.succeed([
+        {
+          cancelled: true,
+          payload: {
+            _tag: "ReviewPullRequest",
+            ...ref,
+            mode: "full",
+            trigger: "command",
+            statusKey: "owned",
+          },
+        },
+        {
+          cancelled: false,
+          payload: {
+            _tag: "ReviewPullRequest",
+            ...ref,
+            mode: "full",
+            trigger: "command",
+            statusKey: "other",
+            reviewChecks: [
+              { externalId: "owned-check", headSha: "abc" },
+              { externalId: "completed-check", headSha: "abc" },
+            ],
+          },
+        },
+      ]),
+  });
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const queue = yield* JobQueue;
+      const cleanup = cleanupReview(
+        queue,
+        { _tag: "CleanupReview", ...ref },
+        client,
+        context.botLogin,
+      );
+      expect((yield* Effect.result(cleanup))._tag).toBe("Failure");
+      expect(completed).toEqual(new Set([778, 777]));
+      yield* cleanup;
+      expect(deleted).toEqual([0]);
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+test("webhook acknowledgments are cleaned up when dedupe or a racing merge rejects their review", async () => {
   const botUser = { login: context.botLogin, id: 2, type: "Bot" };
   const coordinates = { owner: "acme", repo: "app" };
   const comments = new Map<number, string>();
   let nextId = 100;
   let configUnavailable = false;
+  let mergeAfterPost = false;
+  let merged = false;
+  let deleteUnavailable = false;
+  const pendingCleanup: Array<JobOf<"CleanupReview">> = [];
   const date = new Date(pull.created_at);
   const secret = "test-webhook";
   const client = {
@@ -86,6 +198,7 @@ test("a deduplicated delivery removes its acknowledgment after the running job c
       noContent: unexpectedRequest,
       paginate: unexpectedRequest,
     }),
+    getPull: () => Effect.sync(() => (merged ? { ...pull, merged: true } : pull)),
     getFileContent: () =>
       configUnavailable
         ? Effect.fail(
@@ -114,7 +227,15 @@ test("a deduplicated delivery removes its acknowledgment after the running job c
         return { id, html_url: `https://example.com/${id}` };
       }),
     deleteIssueComment: (_coordinates: typeof coordinates, id: number) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        if (deleteUnavailable) {
+          return yield* new GitHubError({
+            method: "DELETE",
+            path: "/repos/acme/app/issues/comments/102",
+            status: 503,
+            message: "Temporarily unavailable",
+          });
+        }
         comments.delete(id);
       }),
   };
@@ -182,8 +303,22 @@ test("a deduplicated delivery removes its acknowledgment after the running job c
             }),
         }),
         Layer.mock(JobQueue, {
+          isPullClosed: () => Effect.sync(() => merged),
+          withReviewLock: (_scope, effect) =>
+            effect.pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (mergeAfterPost) merged = true;
+                }),
+              ),
+            ),
           enqueue: (job, options) =>
             Effect.sync(() => {
+              if (job._tag === "CleanupReview") {
+                pendingCleanup.push(job);
+                return true;
+              }
+              if (merged && job._tag === "ReviewPullRequest") return false;
               if (job._tag === "ReviewPullRequest" && job.needsEligibilityCheck) {
                 unverified.push({ statusKey: job.statusKey, dedupeKey: options?.dedupeKey });
                 return true;
@@ -229,6 +364,15 @@ test("a deduplicated delivery removes its acknowledgment after the running job c
         { statusKey: null, dedupeKey: "review:10:7:abc:unverified:synchronize" },
       ]);
       expect(comments.size).toBe(0);
+      configUnavailable = false;
+      mergeAfterPost = true;
+      deleteUnavailable = true;
+      yield* automations.ingest({ event: "pull_request", deliveryId: "racing", body, signature });
+      expect(comments.size).toBe(1);
+      expect(pendingCleanup).toHaveLength(1);
+      expect(pendingCleanup[0]?.orphanedStatusKey).toBeDefined();
+      yield* automations.ingest({ event: "pull_request", deliveryId: "merged", body, signature });
+      expect(nextId).toBe(103);
     }).pipe(Effect.provide(layer)),
   );
 });

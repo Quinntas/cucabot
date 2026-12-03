@@ -515,7 +515,14 @@ describe("planning", () => {
         exclusionReason(pull, settings({ onDraft: true, excludedLabels: ["wontfix"] }), false),
       ),
     ).toBe('excluded label "wontfix"');
-    expect(Option.isNone(exclusionReason(pull, settings(), true))).toBe(true);
+    expect(Option.getOrNull(exclusionReason(pull, settings(), true))).toBe(
+      "draft pull requests are skipped",
+    );
+    expect(
+      Option.isNone(
+        exclusionReason(pull, settings({ onDraft: true, excludedLabels: ["wontfix"] }), true),
+      ),
+    ).toBe(true);
   });
 
   test("sanitizedFailureSummary hides internal DB/provider details in check runs", () => {
@@ -566,6 +573,8 @@ const makeHarness = (
     comparisonFiles,
     rejectInlineReview = false,
     rejectMultiLineReview = false,
+    rejectStartCheck = false,
+    onDraft = false,
     concurrentReviewedSha,
     previousFindings = [],
     llmResponder,
@@ -591,6 +600,8 @@ const makeHarness = (
     }>;
     readonly rejectInlineReview?: boolean;
     readonly rejectMultiLineReview?: boolean;
+    readonly rejectStartCheck?: boolean;
+    readonly onDraft?: boolean;
     readonly concurrentReviewedSha?: string;
     readonly previousFindings?: ReadonlyArray<FindingRow>;
     readonly llmResponder?: (name: string, prompt: string) => unknown;
@@ -670,8 +681,16 @@ const makeHarness = (
         files: comparisonFiles ?? [],
       }),
     createCheckRun: (_coords, input: CheckRunInput) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         createdChecks.push(input);
+        if (rejectStartCheck && input.status === "in_progress") {
+          return yield* new GitHubError({
+            method: "POST",
+            path: "/repos/acme/app/check-runs",
+            status: 503,
+            message: "Temporarily unavailable",
+          });
+        }
         return 777;
       }),
     updateCheckRun: (_coords, id: number, input: CheckRunInput) =>
@@ -802,7 +821,7 @@ const makeHarness = (
   );
 
   return {
-    run: (expectedHeadSha?: string) =>
+    run: (expectedHeadSha?: string, manual = false) =>
       Effect.runPromise(
         Effect.gen(function* () {
           const reviewer = yield* Reviewer;
@@ -811,10 +830,10 @@ const makeHarness = (
             repoId: 10,
             coordinates: { owner: "acme", repo: "app" },
             number: 42,
-            mode: "auto",
-            manual: false,
+            mode: manual ? "full" : "auto",
+            manual,
             client,
-            config: defaultRepoConfig,
+            config: { ...defaultRepoConfig, reviews: { ...defaultRepoConfig.reviews, onDraft } },
             llm,
             ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
           });
@@ -839,10 +858,65 @@ const makeHarness = (
 
 describe("Reviewer superseded commits", () => {
   const oldSha = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+  test("cancels a manual full review when its PR merges without changing head SHA", async () => {
+    const open = makePull(oldSha);
+    const merged = { ...open, state: "closed", merged: true } as const;
+    const running = makeHarness([open, open, merged]);
+    expect((await running.run(undefined, true))._tag).toBe("Cancelled");
+    expect(running.counts()).toMatchObject({ createReviewCalls: 0, saveFindingsCalls: 0 });
+    expect(running.updatedChecks).toMatchObject([
+      { id: 777, input: { status: "completed", conclusion: "cancelled" } },
+    ]);
+
+    const beforeCheck = makeHarness([open, merged]);
+    expect((await beforeCheck.run(undefined, true))._tag).toBe("Cancelled");
+    expect(beforeCheck.createdChecks).toEqual([]);
+    expect(beforeCheck.counts().llmCalls).toBe(0);
+
+    const reclaimed = makeHarness([merged]);
+    expect((await reclaimed.run(undefined, true))._tag).toBe("Cancelled");
+    expect(reclaimed.counts()).toMatchObject({ llmCalls: 0, createReviewCalls: 0 });
+    expect(reclaimed.createdChecks).toEqual([]);
+  });
+
+  test("applies open and draft eligibility to manual re-reviews", async () => {
+    const open = makePull(oldSha);
+    const closed = makeHarness([{ ...open, state: "closed" }]);
+    expect((await closed.run(undefined, true))._tag).toBe("Cancelled");
+    expect(closed.counts()).toMatchObject({
+      listPullFilesCalls: 0,
+      llmCalls: 0,
+      createReviewCalls: 0,
+    });
+
+    const draft = { ...open, draft: true };
+    const disabled = makeHarness([draft]);
+    expect((await disabled.run(undefined, true))._tag).toBe("Cancelled");
+    expect(disabled.createdChecks).toEqual([]);
+
+    const enabled = makeHarness([draft, draft, draft, draft], { onDraft: true });
+    expect((await enabled.run(undefined, true))._tag).toBe("Reviewed");
+    expect(enabled.counts().createReviewCalls).toBe(1);
+
+    const converted = makeHarness([open, open, draft]);
+    expect((await converted.run(undefined, true))._tag).toBe("Cancelled");
+    expect(converted.counts().createReviewCalls).toBe(0);
+    expect(converted.updatedChecks[0]?.input.conclusion).toBe("cancelled");
+  });
+
+  test("rechecks eligibility immediately before a fallback completed check POST", async () => {
+    const open = makePull(oldSha);
+    const closed = { ...open, state: "closed" } as const;
+    const harness = makeHarness([open, open, open, open, closed], { rejectStartCheck: true });
+    expect((await harness.run())._tag).toBe("Cancelled");
+    expect(harness.counts().createReviewCalls).toBe(1);
+    expect(harness.createdChecks.map((check) => check.status)).toEqual(["in_progress"]);
+  });
   const newSha = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
   test("aborts publishing and finalizes check run neutrally when head SHA moves mid-review", async () => {
-    const harness = makeHarness([makePull(oldSha), makePull(newSha)]);
+    const harness = makeHarness([makePull(oldSha), makePull(oldSha), makePull(newSha)]);
 
     expect(await harness.run()).toEqual({
       _tag: "Superseded",
@@ -851,7 +925,7 @@ describe("Reviewer superseded commits", () => {
       reason: "superseded by newer commit",
     });
     expect(harness.counts()).toEqual({
-      pullCalls: 2,
+      pullCalls: 3,
       listPullFilesCalls: 1,
       llmCalls: 2,
       createReviewCalls: 0,
@@ -899,13 +973,16 @@ describe("Reviewer superseded commits", () => {
   });
 
   test("does not retry a rejected inline review after the head changes", async () => {
-    const harness = makeHarness([makePull(oldSha), makePull(oldSha), makePull(newSha)], {
-      rejectInlineReview: true,
-    });
+    const harness = makeHarness(
+      [makePull(oldSha), makePull(oldSha), makePull(oldSha), makePull(newSha)],
+      {
+        rejectInlineReview: true,
+      },
+    );
 
     expect((await harness.run())._tag).toBe("Superseded");
     expect(harness.counts()).toMatchObject({
-      pullCalls: 3,
+      pullCalls: 4,
       createReviewCalls: 1,
       saveFindingsCalls: 0,
       markReviewedCalls: 0,
@@ -915,11 +992,13 @@ describe("Reviewer superseded commits", () => {
 
   test("retries a concurrent review-state update only if the reviewed head is still current", async () => {
     const old = makePull(oldSha);
-    const current = makeHarness([old, old, old], { concurrentReviewedSha: "prior-sha" });
+    const current = makeHarness([old, old, old, old, old], { concurrentReviewedSha: "prior-sha" });
     expect((await current.run())._tag).toBe("Reviewed");
     expect(current.counts().markReviewedCalls).toBe(2);
 
-    const moved = makeHarness([old, old, makePull(newSha)], { concurrentReviewedSha: newSha });
+    const moved = makeHarness([old, old, old, old, makePull(newSha)], {
+      concurrentReviewedSha: newSha,
+    });
     expect((await moved.run())._tag).toBe("Reviewed");
     expect(moved.counts().markReviewedCalls).toBe(1);
   });
@@ -965,7 +1044,7 @@ describe("Reviewer superseded commits", () => {
       updatedAt: timestamp,
     };
     const pull = makePull(newSha);
-    const harness = makeHarness([pull, pull], {
+    const harness = makeHarness([pull, pull, pull, pull, pull], {
       previousFindings: [priorUnfixed, priorFixed],
       llmResponder: (name) => {
         if (name === "review_verify_fixed") {
@@ -999,7 +1078,7 @@ describe("Reviewer superseded commits", () => {
       title: "Single-line perf issue",
       suggestion: "const fixedSingle = 4;",
     });
-    const harness = makeHarness([pull, pull, pull], {
+    const harness = makeHarness([pull, pull, pull, pull, pull], {
       rejectMultiLineReview: true,
       llmResponder: () => ({ findings: [multiLine, singleLine] }),
     });

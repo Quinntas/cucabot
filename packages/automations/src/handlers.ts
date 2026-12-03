@@ -24,20 +24,35 @@ import type { AgentRunKind, AgentRunStatus, DbError } from "@cucabot/db";
 import {
   Checkout,
   GitHubApp,
+  type GitHubError,
   hasMarker,
+  type PullRequest,
   type RepoCoordinates,
   renderNumberedDiff,
 } from "@cucabot/github";
 import { Guidelines } from "@cucabot/guidelines";
 import { Integrations } from "@cucabot/integrations";
 import { Insights, digestText } from "@cucabot/insights";
-import { type JobHandlers, type JobOf, JobQueue, NonRetryableError } from "@cucabot/jobs";
+import {
+  CurrentJob,
+  type JobHandlers,
+  type JobOf,
+  JobQueue,
+  NonRetryableError,
+} from "@cucabot/jobs";
 import { Models, type ModelTier, readLlmUsage } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
-import { generateSummary, renderSummary, Reviewer, ReviewStore } from "@cucabot/review";
+import {
+  generateSummary,
+  renderSummary,
+  reviewAvailabilityReason,
+  Reviewer,
+  ReviewStore,
+} from "@cucabot/review";
 import { renderComplianceReport, runComplianceScan } from "@cucabot/security";
 import { Tenancy } from "@cucabot/tenancy";
-import { Clock, Effect, Option } from "effect";
+import { Clock, Effect, Option, Schedule } from "effect";
+import { cleanupReview, syncReviewState } from "./cleanupReview.ts";
 import { loadRepoConfig } from "./repoConfig.ts";
 import { pullReviewDedupeKey } from "./route.ts";
 import {
@@ -279,13 +294,28 @@ export const makeJobHandlers = Effect.gen(function* () {
     details: { planGate: toPlanErrorPayload(error, appConfig.publicUrl) },
   });
 
-  const ReviewPullRequest = (job: JobOf<"ReviewPullRequest">) =>
+  const runReview = (
+    job: JobOf<"ReviewPullRequest">,
+    isCancelled: Effect.Effect<boolean, DbError>,
+  ) =>
     Effect.gen(function* () {
+      const cancel = (pull?: PullRequest) =>
+        pull === undefined
+          ? queue.cancelReviews(job, Effect.void)
+          : syncReviewState(queue, store, job, github.forInstallation(job.installationId), pull);
+      if (yield* isCancelled) {
+        yield* cancel();
+        return;
+      }
       const context = yield* repoContext(job);
       if (!context.enabled) {
         return;
       }
       const pull = yield* context.client.getPull(context.coordinates, job.number);
+      if (pull.state !== "open" || pull.merged) {
+        yield* cancel(pull);
+        return;
+      }
       const rawConfig = yield* loadRepoConfig(
         context.client,
         context.coordinates,
@@ -293,6 +323,35 @@ export const makeJobHandlers = Effect.gen(function* () {
         context.settings,
         "retry",
       );
+      const publishNotice = (post: Effect.Effect<unknown, GitHubError>) =>
+        Effect.gen(function* () {
+          const result = yield* queue.withReviewLock(
+            job,
+            Effect.gen(function* () {
+              if (yield* isCancelled) return false;
+              const latest = yield* context.client.getPull(context.coordinates, job.number);
+              if (latest.state !== "open" || latest.merged) return latest;
+              if (Option.isSome(reviewAvailabilityReason(latest, rawConfig.reviews.onDraft)))
+                return false;
+              yield* post;
+              return true;
+            }),
+          );
+          if (result !== true) {
+            yield* cancel(result === false ? undefined : result);
+          }
+        }).pipe(
+          Effect.retry({
+            while: (error) =>
+              error._tag === "GitHubError" &&
+              (error.status === undefined || error.status === 429 || error.status >= 500),
+            schedule: Schedule.exponential("500 millis"),
+            times: 3,
+          }),
+          Effect.catchTag("GitHubError", (error) =>
+            Effect.logWarning("Review notice failed", error),
+          ),
+        );
       const dbConfig = yield* resolveRepoConfig([
         defaultRepoConfig,
         context.settings.defaults,
@@ -312,6 +371,10 @@ export const makeJobHandlers = Effect.gen(function* () {
               statusKey,
             )
           : Effect.void;
+      if (Option.isSome(reviewAvailabilityReason(pull, rawConfig.reviews.onDraft))) {
+        yield* clearStatus();
+        return;
+      }
       if (job.headSha !== undefined && pull.head.sha !== job.headSha) {
         yield* Effect.logInfo(
           `Review skipped: superseded by newer commit (${job.headSha.slice(0, 7)} -> ${pull.head.sha.slice(0, 7)})`,
@@ -349,37 +412,44 @@ export const makeJobHandlers = Effect.gen(function* () {
           details: { planGate: toPlanErrorPayload(gate.value, appConfig.publicUrl) },
           durationMillis: 0,
         });
-        if (job.trigger === "command") {
-          yield* context.client
-            .createIssueComment(context.coordinates, job.number, notice)
-            .pipe(Effect.ignore);
-        } else {
-          yield* context.client
-            .createCheckRun(context.coordinates, {
-              name: BRAND.displayName,
-              headSha: pull.head.sha,
-              status: "completed",
-              conclusion: "neutral",
-              title: "Review skipped (plan limit)",
-              summary: notice,
-            })
-            .pipe(Effect.ignore);
-        }
+        yield* publishNotice(
+          job.trigger === "command"
+            ? context.client.createIssueComment(context.coordinates, job.number, notice, {
+                retry: false,
+              })
+            : context.client.createCheckRun(
+                context.coordinates,
+                {
+                  name: BRAND.displayName,
+                  headSha: pull.head.sha,
+                  status: "completed",
+                  conclusion: "neutral",
+                  title: "Review skipped (plan limit)",
+                  summary: notice,
+                },
+                { retry: false },
+              ),
+        );
         yield* clearStatus();
         return;
       }
       const config = yield* entitlements.clampReviewConfig(job.installationId, rawConfig);
       const llm = yield* llmFor(job.installationId, "review", config, job.repoId).pipe(
-        ownsStatus
-          ? reportNonRetryableStatus(
-              context.client,
-              context.coordinates,
-              job.number,
-              "review this PR",
-              ownBotLogin,
-              statusKey,
-            )
-          : (effect) => effect,
+        Effect.tapError((error) =>
+          ownsStatus && error instanceof NonRetryableError
+            ? publishNotice(
+                (statusKey === undefined ? upsertStatusComment : updateReviewStatus)(
+                  context.client,
+                  context.coordinates,
+                  job.number,
+                  renderStatusNotice(`⚠️ Could not review this PR: ${error.message}`),
+                  ownBotLogin,
+                  statusKey,
+                  { retry: false },
+                ),
+              )
+            : Effect.void,
+        ),
       );
       const [allowJira, allowClickup, allowNotion] = yield* Effect.all([
         entitlements.hasFeature(job.installationId, "jiraIntegration"),
@@ -404,6 +474,7 @@ export const makeJobHandlers = Effect.gen(function* () {
         config.integrations.notionSync && allowNotion
           ? yield* integrations.notionCheck(job.installationId, pull.body ?? "", job.repoId)
           : Option.none<string>();
+      const claim = yield* CurrentJob;
       const outcome = yield* reviewer.review({
         installationId: job.installationId,
         repoId: job.repoId,
@@ -412,6 +483,18 @@ export const makeJobHandlers = Effect.gen(function* () {
         mode: job.mode,
         manual: job.trigger === "command",
         expectedHeadSha: pull.head.sha,
+        isCancelled,
+        withPublishLock: (effect) => queue.withReviewLock(job, effect),
+        ...(claim === undefined
+          ? {}
+          : {
+              prepareCheck: (headSha) => {
+                const externalId = `cucabot-review:${claim.id}:${claim.attempts}`;
+                return queue
+                  .recordReviewCheck(claim, { externalId, headSha })
+                  .pipe(Effect.as(externalId));
+              },
+            }),
         client: context.client,
         config,
         llm,
@@ -423,6 +506,11 @@ export const makeJobHandlers = Effect.gen(function* () {
           ...Option.toArray(notion),
         ],
       });
+      if (outcome._tag === "Cancelled") {
+        yield* cancel(outcome.pull);
+        yield* clearStatus();
+        return;
+      }
       if (outcome._tag !== "Reviewed") {
         yield* Effect.logInfo(`Review skipped: ${outcome.reason}`);
         if (job.trigger === "command" && ownsStatus) {
@@ -430,14 +518,17 @@ export const makeJobHandlers = Effect.gen(function* () {
             outcome._tag === "Superseded" || job.statusKey !== undefined
               ? updateReviewStatus
               : upsertStatusComment;
-          yield* postNotice(
-            context.client,
-            context.coordinates,
-            job.number,
-            renderStatusNotice(`⏭️ Skipped this review: ${outcome.reason}.`),
-            ownBotLogin,
-            statusKey,
-          ).pipe(Effect.ignore);
+          yield* publishNotice(
+            postNotice(
+              context.client,
+              context.coordinates,
+              job.number,
+              renderStatusNotice(`⏭️ Skipped this review: ${outcome.reason}.`),
+              ownBotLogin,
+              statusKey,
+              { retry: false },
+            ),
+          );
         } else {
           yield* clearStatus();
         }
@@ -445,6 +536,33 @@ export const makeJobHandlers = Effect.gen(function* () {
       }
       yield* clearStatus();
     });
+
+  const ReviewPullRequest = (job: JobOf<"ReviewPullRequest">) =>
+    Effect.gen(function* () {
+      const claim = yield* CurrentJob;
+      const isCancelled = queue
+        .isPullClosed(job)
+        .pipe(
+          Effect.flatMap((closed) =>
+            closed || claim === undefined ? Effect.succeed(closed) : queue.isReviewCancelled(claim),
+          ),
+        );
+      const awaitCancellation = Effect.gen(function* () {
+        while (true) {
+          yield* Effect.sleep("1 second");
+          // A transient database error should leave the review running. The
+          // publication guard still requires a successful state read.
+          if (yield* isCancelled.pipe(Effect.orElseSucceed(() => false))) {
+            yield* queue.cancelReviews(job, Effect.void);
+            return;
+          }
+        }
+      });
+      yield* Effect.raceFirst(runReview(job, isCancelled), awaitCancellation);
+    });
+
+  const CleanupReview = (job: JobOf<"CleanupReview">) =>
+    cleanupReview(queue, job, github.forInstallation(job.installationId), ownBotLogin);
 
   const SummarizePullRequest = (job: JobOf<"SummarizePullRequest">) =>
     Effect.gen(function* () {
@@ -540,7 +658,11 @@ export const makeJobHandlers = Effect.gen(function* () {
           const comment = Option.isSome(existing)
             ? yield* context.client.updateIssueComment(context.coordinates, existing.value, body)
             : yield* context.client.createIssueComment(context.coordinates, job.number, body);
-          yield* store.upsertPull(job.installationId, job.repoId, pull);
+          if (pull.state !== "open" || pull.merged) {
+            yield* syncReviewState(queue, store, job, context.client, pull);
+          } else {
+            yield* store.upsertPull(job.installationId, job.repoId, pull);
+          }
           yield* store.setSummaryComment(key, comment.id);
           if (ownsStatus) {
             yield* clearStatusComment(context.client, context.coordinates, job.number, ownBotLogin);
@@ -1153,6 +1275,7 @@ export const makeJobHandlers = Effect.gen(function* () {
     SyncInstallation,
     IndexRepository,
     ReviewPullRequest,
+    CleanupReview,
     SummarizePullRequest,
     AnswerQuestion,
     ApplyReviewFix,

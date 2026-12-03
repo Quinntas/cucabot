@@ -1,6 +1,10 @@
-import { Cause, Clock, Cron, Duration, Effect, Match, Result, Schema } from "effect";
+import { Cause, Clock, Context, Cron, Duration, Effect, Match, Result, Schema } from "effect";
 import { decodeJob, type Job, type JobOf, type JobTag } from "./Job.ts";
 import { type ClaimedJob, JobQueue } from "./JobQueue.ts";
+
+export const CurrentJob = Context.Reference<ClaimedJob | undefined>("@cucabot/jobs/CurrentJob", {
+  defaultValue: () => undefined,
+});
 
 /** Fail a job with this error to mark it as permanently failed (no retries). */
 export class NonRetryableError extends Schema.TaggedError<NonRetryableError>()(
@@ -39,10 +43,11 @@ const runClaimed = <R>(
       onFailure: (error) => queue.fail(claimed, `Invalid payload: ${error.message}`, false),
       onSuccess: (job) =>
         handle(job).pipe(
+          Effect.provideService(CurrentJob, claimed),
           Effect.withSpan(`job.${job._tag}`, { attributes: { jobId: claimed.id } }),
           Effect.annotateLogs({ jobId: claimed.id, job: job._tag }),
           Effect.matchCauseEffect({
-            onSuccess: () => queue.complete(claimed.id),
+            onSuccess: () => queue.complete(claimed),
             onFailure: (cause) =>
               Effect.logWarning("Job failed", Cause.pretty(cause)).pipe(
                 Effect.andThen(queue.fail(claimed, Cause.pretty(cause), !isNonRetryable(cause))),
