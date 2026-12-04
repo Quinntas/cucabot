@@ -1,7 +1,8 @@
 import { BRAND } from "@cucabot/contract";
 import { Toaster } from "@cucabot/ui/components/sonner";
 import { TooltipProvider } from "@cucabot/ui/components/tooltip";
-import appCss from "@cucabot/ui/globals.css?url";
+// oxlint-disable-next-line import/no-unassigned-import -- Start renders this stylesheet from the client manifest.
+import "@cucabot/ui/globals.css";
 import { themeScript } from "@cucabot/ui/hooks/use-theme";
 import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, HeadContent, Scripts } from "@tanstack/react-router";
@@ -22,10 +23,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
       { name: "description", content: BRAND.tagline },
       { name: "theme-color", content: "#0B0D0B" },
     ],
-    links: [
-      { rel: "stylesheet", href: appCss },
-      { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
-    ],
+    links: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
     scripts: [{ children: themeScript }],
   }),
   notFoundComponent: NotFound,

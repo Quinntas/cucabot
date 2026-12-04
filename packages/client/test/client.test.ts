@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { createAuthClient } from "better-auth/react";
+import { Schema } from "effect";
+import { signInWith } from "../src/auth.ts";
 import {
   ApiError,
   createApi,
@@ -20,6 +23,30 @@ const settle = <A>(promise: Promise<A>) =>
     (value) => ({ ok: true as const, value }),
     (error: unknown) => ({ ok: false as const, error }),
   );
+
+test("GitHub sign-in reserves the error parameter for the OAuth callback", async () => {
+  const callbackURL = "/42/repositories?repo=9";
+  const origin = "http://localhost:3001";
+  const client = createAuthClient({
+    baseURL: origin,
+    fetchOptions: {
+      customFetchImpl: async (input, init) => {
+        const request = new Request(input, init);
+        const { errorCallbackURL } = Schema.decodeUnknownSync(
+          Schema.Struct({ errorCallbackURL: Schema.String }),
+        )(await request.json());
+        const errorURL = new URL(errorCallbackURL, origin);
+        errorURL.searchParams.append("error", "access_denied");
+        expect(errorURL.pathname).toBe("/login");
+        expect(errorURL.searchParams.get("redirect")).toBe(callbackURL);
+        expect(errorURL.searchParams.getAll("error")).toEqual(["access_denied"]);
+        return Response.json({ url: "https://github.com/login/oauth/authorize", redirect: true });
+      },
+    },
+  });
+
+  expect((await signInWith(client, "github", callbackURL)).error).toBeNull();
+});
 
 describe("createApi", () => {
   test("decodes responses with the contract", async () => {
