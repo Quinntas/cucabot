@@ -13,7 +13,12 @@ export type AuthClient = ReturnType<typeof createCucabotAuthClient>;
 
 /** Starts the OAuth redirect for signing in. */
 export const signInWith = (client: AuthClient, provider: SocialProvider, callbackURL: string) =>
-  client.signIn.social({ provider, callbackURL, errorCallbackURL: "/login?error=oauth" });
+  client.signIn.social({
+    provider,
+    callbackURL,
+    // Better Auth appends its own error query parameter on a failed callback.
+    errorCallbackURL: `/login?${new URLSearchParams({ redirect: callbackURL })}`,
+  });
 
 /** Links an additional provider to the signed-in user (e.g. Google for Vertex AI). */
 export const linkAccount = (client: AuthClient, provider: SocialProvider, callbackURL: string) =>

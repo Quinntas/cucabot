@@ -41,7 +41,8 @@ export const MemorySearch = Schema.toStandardSchemaV1(
 export const LoginSearch = Schema.toStandardSchemaV1(
   Schema.Struct({
     redirect: Schema.optionalKey(Schema.String),
-    error: Schema.optionalKey(Schema.String),
+    // A callback started before the fix can contain both the old marker and the provider error.
+    error: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
   }),
 );
 
