@@ -170,8 +170,13 @@ In GitHub → **Settings → Developer settings → GitHub Apps → New GitHub A
 - **Webhook URL:** `<PUBLIC_URL>/webhooks/github` (for local testing, you can forward webhooks with `smee.io`)
 - **Repository permissions:** Contents **RW**, Pull requests **RW**, Issues **RW**, Checks **RW**, Actions **R**, Commit statuses **R**, Metadata **R**
 - **Organization permissions:** Members **R**
-- **Account permissions:** Models **R** *(optional, for GitHub Models sign-in)*
+- **Account permissions:** Email addresses **R** (required for GitHub sign-in with a private email), Models **R** *(optional, for GitHub Models sign-in)*
 - **Subscribe to events:** Pull request, Pull request review, Pull request review comment, Pull request review thread, Issue comment, Workflow run, Push
+
+For an existing GitHub App, open **Permissions & events** and set **Email addresses** to
+**Read-only** under **Account permissions**. Users who already authorized cucabot should sign
+in with GitHub again and approve the updated permission when prompted. Their email can stay
+private on GitHub. [GitHub App reauthorization](https://docs.github.com/en/apps/using-github-apps/approving-updated-permissions-for-a-github-app)
 
 *(Optional)* For Google / Vertex AI sign-in, create a Google OAuth client with redirect `<PUBLIC_URL>/api/auth/callback/google` and enable the Vertex AI API.
 
