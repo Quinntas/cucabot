@@ -4,6 +4,7 @@ import {
   ConnectDisconnectInput,
   ConnectStartInput,
   ConnectStartView,
+  CredentialPatch,
   Disconnected,
   AddMemberInput,
   AdminInstallationBillingView,
@@ -230,6 +231,11 @@ export const createApi = (
     setDefaultCredential: (id: number, credentialId: string) =>
       request(Acknowledged, `${installation(id)}/credentials/${credentialId}/default`, {
         method: "POST",
+      }),
+    updateCredential: (id: number, credentialId: string, patch: CredentialPatch) =>
+      request(Acknowledged, `${installation(id)}/credentials/${credentialId}`, {
+        method: "PATCH",
+        body: encode(CredentialPatch, patch),
       }),
     removeCredential: (id: number, credentialId: string) =>
       request(Acknowledged, `${installation(id)}/credentials/${credentialId}`, {

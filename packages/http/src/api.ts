@@ -15,6 +15,7 @@ import {
   CopyTargetInput,
   CreateGuidelineInput,
   CreateMemoryInput,
+  CredentialPatch,
   LlmUsageView,
   MemoryPatch,
   type PlanFeatureKey,
@@ -885,6 +886,19 @@ export const ApiRoutes = Layer.effectDiscard(
           Effect.flatMap(({ params }) => credentials.setDefault(params.id, params.credentialId)),
           Effect.as({ default: true }),
         ),
+      ),
+    );
+
+    yield* router.add(
+      "PATCH",
+      "/api/installations/:id/credentials/:credentialId",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(CredentialParams, "admin");
+          const patch = yield* body(CredentialPatch);
+          yield* credentials.update(params.id, params.credentialId, patch);
+          return { updated: true };
+        }),
       ),
     );
 

@@ -303,6 +303,17 @@ export const AccountCredentialInput = Schema.Struct({
 });
 export type AccountCredentialInput = typeof AccountCredentialInput.Type;
 
+/**
+ * Edits a stored credential's label and models. `fastModel: null` clears the
+ * fast model so jobs fall back to the review model.
+ */
+export const CredentialPatch = Schema.Struct({
+  label: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(100))),
+  reviewModel: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(200))),
+  fastModel: Schema.optionalKey(Nullable(Schema.String.check(Schema.isMaxLength(200)))),
+});
+export type CredentialPatch = typeof CredentialPatch.Type;
+
 const BoundedString = (max: number) => Schema.String.check(Schema.isMaxLength(max));
 
 /**

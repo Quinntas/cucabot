@@ -1,6 +1,6 @@
 import { Auth, type AuthError, Vault, type VaultError } from "@cucabot/auth";
 import { AppConfig } from "@cucabot/config";
-import { BRAND } from "@cucabot/contract";
+import { BRAND, type CredentialPatch } from "@cucabot/contract";
 import { Db, dbError, type DbError, modelCredentials } from "@cucabot/db";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { Clock, Context, Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
@@ -166,6 +166,12 @@ export class Credentials extends Context.Service<
     ): Effect.Effect<ReadonlyArray<CredentialSummary>, DbError>;
     remove(installationId: number, id: string): Effect.Effect<void, DbError | VaultError>;
     setDefault(installationId: number, id: string): Effect.Effect<void, DbError>;
+    /** Changes a credential's label or models. A null or empty `fastModel` clears it. */
+    update(
+      installationId: number,
+      id: string,
+      patch: CredentialPatch,
+    ): Effect.Effect<void, DbError>;
     /**
      * Resolves the credential to use: repo-scoped credentials first (when `repoId` is given),
      * then org-wide credentials, then the env fallback (when `allowFallback` is true).
@@ -554,6 +560,27 @@ export class Credentials extends Context.Service<
             );
         }).pipe(Effect.asVoid, Effect.mapError(dbError));
 
+      const update = (installationId: number, id: string, patch: CredentialPatch) => {
+        const fastModel = patch.fastModel === undefined ? undefined : patch.fastModel || null;
+        const changes = {
+          ...(patch.label === undefined ? {} : { label: patch.label }),
+          ...(patch.reviewModel === undefined ? {} : { reviewModel: patch.reviewModel }),
+          ...(fastModel === undefined ? {} : { fastModel }),
+        };
+        return Object.keys(changes).length === 0
+          ? Effect.void
+          : db
+              .update(modelCredentials)
+              .set(changes)
+              .where(
+                and(
+                  eq(modelCredentials.installationId, installationId),
+                  eq(modelCredentials.id, id),
+                ),
+              )
+              .pipe(Effect.asVoid, Effect.mapError(dbError));
+      };
+
       const fallback = (): Effect.Effect<ResolvedCredential, CredentialError> =>
         Option.match(config.fallbackModel, {
           onNone: () =>
@@ -667,6 +694,7 @@ export class Credentials extends Context.Service<
         list,
         remove,
         setDefault,
+        update,
         resolve,
       });
     }),
