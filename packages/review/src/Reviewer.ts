@@ -89,6 +89,11 @@ export interface ReviewRequest {
   readonly isCancelled?: Effect.Effect<boolean, DbError>;
   readonly withPublishLock?: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E | DbError>;
   readonly prepareCheck?: (headSha: string) => Effect.Effect<string, DbError>;
+  /**
+   * Runs right after the review's run is recorded, before a pending interrupt
+   * can fire, so the caller knows not to record its usage again.
+   */
+  readonly onRecorded?: Effect.Effect<void>;
   readonly client: GitHubClient;
   readonly config: RepoConfig;
   readonly llm: Llm;
@@ -1207,154 +1212,160 @@ export class Reviewer extends Context.Service<
             ...(detailsUrl === undefined ? {} : { detailsUrl }),
           });
 
-          const published = yield* Effect.result(
-            postReview(request, pull, body, prepared, verdict),
-          );
-          if (Result.isFailure(published)) {
-            const outcome = published.failure;
-            if (outcome._tag === "GitHubError" || outcome._tag === "DbError") {
-              return yield* outcome;
-            }
-            yield* (
-              outcome._tag === "Cancelled"
-                ? cancelCheck(request, pull, checkRunId, outcome.reason)
-                : supersedeCheck(request, pull, checkRunId, outcome.latestSha)
-            ).pipe(Effect.uninterruptible);
-            checkCompleted = true;
-            return outcome;
-          }
+          // Once GitHub has the review, finish saving and recording it even if a
+          // newer push or a close cancels the job meanwhile. An interruption here
+          // would leave its findings unsaved, and the next review would repost them.
+          return yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              const published = yield* Effect.result(
+                postReview(request, pull, body, prepared, verdict),
+              );
+              if (Result.isFailure(published)) {
+                const outcome = published.failure;
+                if (outcome._tag === "GitHubError" || outcome._tag === "DbError") {
+                  return yield* outcome;
+                }
+                yield* (
+                  outcome._tag === "Cancelled"
+                    ? cancelCheck(request, pull, checkRunId, outcome.reason)
+                    : supersedeCheck(request, pull, checkRunId, outcome.latestSha)
+                ).pipe(Effect.uninterruptible);
+                checkCompleted = true;
+                return outcome;
+              }
 
-          const saved = published.success;
-          const fresh = saved.filter(({ finding }) => finding.placement !== "suppressed");
-          yield* store.saveFindings(key, pull.head.sha, fresh);
+              const saved = published.success;
+              const fresh = saved.filter(({ finding }) => finding.placement !== "suppressed");
+              yield* store.saveFindings(key, pull.head.sha, fresh);
 
-          const updated = yield* store.markFixed(fixed.map((item) => item.id));
-          const completion = yield* Effect.result(
-            withPublishLock(
-              request,
-              checkReviewTarget(request, pull.head.sha).pipe(
-                Effect.andThen(resolveFixedThreads(request, updated, pull.head.sha)),
-                Effect.andThen(
-                  Option.isNone(checkRunId) || updated.some((finding) => finding.commentId !== null)
-                    ? checkReviewTarget(request, pull.head.sha)
-                    : Effect.void,
-                ),
-                Effect.andThen(
-                  publishCheck(
-                    request,
-                    pull,
-                    verdict,
-                    prepared,
-                    secrets,
-                    files.length,
-                    checkRunId,
-                    detailsUrl,
+              const updated = yield* store.markFixed(fixed.map((item) => item.id));
+              const completion = yield* Effect.result(
+                withPublishLock(
+                  request,
+                  checkReviewTarget(request, pull.head.sha).pipe(
+                    Effect.andThen(resolveFixedThreads(request, updated, pull.head.sha)),
+                    Effect.andThen(
+                      Option.isNone(checkRunId) ||
+                        updated.some((finding) => finding.commentId !== null)
+                        ? checkReviewTarget(request, pull.head.sha)
+                        : Effect.void,
+                    ),
+                    Effect.andThen(
+                      publishCheck(
+                        request,
+                        pull,
+                        verdict,
+                        prepared,
+                        secrets,
+                        files.length,
+                        checkRunId,
+                        detailsUrl,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-          );
-          if (Result.isFailure(completion)) {
-            if (completion.failure._tag === "Cancelled") {
-              yield* cancelCheck(request, pull, checkRunId, completion.failure.reason).pipe(
-                Effect.uninterruptible,
               );
+              if (Result.isFailure(completion)) {
+                if (completion.failure._tag === "Cancelled") {
+                  // The review is already posted, so it is still recorded below.
+                  yield* cancelCheck(request, pull, checkRunId, completion.failure.reason);
+                } else if (completion.failure._tag === "Superseded") {
+                  yield* supersedeCheck(request, pull, checkRunId, completion.failure.latestSha);
+                } else {
+                  yield* failCheck(
+                    request,
+                    pull,
+                    checkRunId,
+                    "The final check update could not be verified.",
+                  );
+                }
+              }
               checkCompleted = true;
-              return completion.failure;
-            } else if (completion.failure._tag === "Superseded") {
-              yield* supersedeCheck(request, pull, checkRunId, completion.failure.latestSha);
-            } else {
-              yield* failCheck(
-                request,
-                pull,
-                checkRunId,
-                "The final check update could not be verified.",
-              );
-            }
-          }
-          checkCompleted = true;
-          yield* markReviewed;
+              yield* markReviewed;
 
-          const finishedAt = yield* Clock.currentTimeMillis;
-          const usage = diffUsage(usageBefore, readLlmUsage(request.llm));
-          const commentByFingerprint = new Map(
-            saved
-              .filter((entry) => entry.commentId !== null)
-              .map((entry) => [entry.finding.fingerprint, entry.commentId]),
+              const finishedAt = yield* Clock.currentTimeMillis;
+              const usage = diffUsage(usageBefore, readLlmUsage(request.llm));
+              const commentByFingerprint = new Map(
+                saved
+                  .filter((entry) => entry.commentId !== null)
+                  .map((entry) => [entry.finding.fingerprint, entry.commentId]),
+              );
+              yield* store.recordRun({
+                id: reviewId,
+                installationId: request.installationId,
+                repoId: request.repoId,
+                prNumber: request.number,
+                kind: "review",
+                status: "succeeded",
+                model: request.llm.model,
+                summary: `${verdict}: ${prepared.length} finding(s)`,
+                details: {
+                  source: "pr",
+                  title: pull.title,
+                  author: pull.user.login,
+                  headSha: pull.head.sha,
+                  headRef: pull.head.ref,
+                  baseRef: pull.base.ref,
+                  verdict,
+                  incremental: scope.success.incremental,
+                  sensitivity: request.config.reviews.sensitivity,
+                  reviewedFiles: files.length,
+                  filePaths: files.map((file) => file.path),
+                  omittedFiles: omitted,
+                  additions: files.reduce((sum, file) => sum + file.additions, 0),
+                  deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+                  fixed: updated.length,
+                  resolvedTitles: updated.map((item) => item.title),
+                  guidelinesApplied: bundle.footer,
+                  memoriesApplied: learned.map(
+                    (memory) =>
+                      `[${memory.category}${memory.repoId === null ? ", org norm" : ""}] ${memory.pattern}`,
+                  ),
+                  contextSummary: {
+                    changedSymbols: reviewContext.changedSymbols.length,
+                    relatedItems: reviewContext.items.length,
+                    dependents: reviewContext.dependents.length,
+                    tests: reviewContext.tests.length,
+                  },
+                  usage,
+                  secrets: secrets.map((secret) => ({
+                    path: secret.path,
+                    line: secret.line,
+                    title: secret.title,
+                    preview: secret.preview,
+                  })),
+                  findings: prepared.map((item) => ({
+                    fingerprint: item.fingerprint,
+                    path: item.path,
+                    line: item.line,
+                    endLine: item.endLine,
+                    severity: item.severity,
+                    category: item.category,
+                    blocker: item.blocker,
+                    confidence: item.confidence,
+                    title: item.title,
+                    explanation: item.explanation,
+                    impact: item.impact,
+                    suggestion: item.suggestion,
+                    diffSnippet: item.diffSnippet ?? null,
+                    agentPrompt: buildAgentPrompt(item),
+                    placement: item.placement,
+                    commentId: commentByFingerprint.get(item.fingerprint) ?? null,
+                  })),
+                },
+                durationMillis: finishedAt - startedAt,
+              });
+              yield* request.onRecorded ?? Effect.void;
+              return {
+                _tag: "Reviewed",
+                reviewId,
+                verdict,
+                findings: prepared.length,
+                incremental: scope.success.incremental,
+                files: files.length,
+              } satisfies ReviewOutcome;
+            }),
           );
-          yield* store.recordRun({
-            id: reviewId,
-            installationId: request.installationId,
-            repoId: request.repoId,
-            prNumber: request.number,
-            kind: "review",
-            status: "succeeded",
-            model: request.llm.model,
-            summary: `${verdict}: ${prepared.length} finding(s)`,
-            details: {
-              source: "pr",
-              title: pull.title,
-              author: pull.user.login,
-              headSha: pull.head.sha,
-              headRef: pull.head.ref,
-              baseRef: pull.base.ref,
-              verdict,
-              incremental: scope.success.incremental,
-              sensitivity: request.config.reviews.sensitivity,
-              reviewedFiles: files.length,
-              filePaths: files.map((file) => file.path),
-              omittedFiles: omitted,
-              additions: files.reduce((sum, file) => sum + file.additions, 0),
-              deletions: files.reduce((sum, file) => sum + file.deletions, 0),
-              fixed: updated.length,
-              resolvedTitles: updated.map((item) => item.title),
-              guidelinesApplied: bundle.footer,
-              memoriesApplied: learned.map(
-                (memory) =>
-                  `[${memory.category}${memory.repoId === null ? ", org norm" : ""}] ${memory.pattern}`,
-              ),
-              contextSummary: {
-                changedSymbols: reviewContext.changedSymbols.length,
-                relatedItems: reviewContext.items.length,
-                dependents: reviewContext.dependents.length,
-                tests: reviewContext.tests.length,
-              },
-              usage,
-              secrets: secrets.map((secret) => ({
-                path: secret.path,
-                line: secret.line,
-                title: secret.title,
-                preview: secret.preview,
-              })),
-              findings: prepared.map((item) => ({
-                fingerprint: item.fingerprint,
-                path: item.path,
-                line: item.line,
-                endLine: item.endLine,
-                severity: item.severity,
-                category: item.category,
-                blocker: item.blocker,
-                confidence: item.confidence,
-                title: item.title,
-                explanation: item.explanation,
-                impact: item.impact,
-                suggestion: item.suggestion,
-                diffSnippet: item.diffSnippet ?? null,
-                agentPrompt: buildAgentPrompt(item),
-                placement: item.placement,
-                commentId: commentByFingerprint.get(item.fingerprint) ?? null,
-              })),
-            },
-            durationMillis: finishedAt - startedAt,
-          });
-          return {
-            _tag: "Reviewed",
-            reviewId,
-            verdict,
-            findings: prepared.length,
-            incremental: scope.success.incremental,
-            files: files.length,
-          } satisfies ReviewOutcome;
         }).pipe(
           Effect.onExit((exit) =>
             !checkCompleted && Exit.isFailure(exit)

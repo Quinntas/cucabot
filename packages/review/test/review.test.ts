@@ -12,7 +12,7 @@ import {
 import { emptyBundle, Guidelines } from "@cucabot/guidelines";
 import { scriptedLlm } from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
-import { Cause, Effect, Layer, Option } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect";
 import {
   applyReviewLimits,
   batchFiles,
@@ -614,6 +614,7 @@ const makeHarness = (
   let saveFindingsCalls = 0;
   let markReviewedCalls = 0;
   let recordRunCalls = 0;
+  let afterCreateReview: Effect.Effect<void> = Effect.void;
   const createdChecks: Array<CheckRunInput> = [];
   const updatedChecks: Array<{ readonly id: number; readonly input: CheckRunInput }> = [];
   const reviewPayloads: Array<Parameters<GitHubClient["createReview"]>[2]> = [];
@@ -717,6 +718,7 @@ const makeHarness = (
             message: "Multi-line range rejected",
           });
         }
+        yield* afterCreateReview;
         return 999;
       }),
     replyToReviewComment: () =>
@@ -820,23 +822,38 @@ const makeHarness = (
     ),
   );
 
+  const review = (expectedHeadSha?: string, manual = false) =>
+    Effect.gen(function* () {
+      const reviewer = yield* Reviewer;
+      return yield* reviewer.review({
+        installationId: 1,
+        repoId: 10,
+        coordinates: { owner: "acme", repo: "app" },
+        number: 42,
+        mode: manual ? "full" : "auto",
+        manual,
+        client,
+        config: { ...defaultRepoConfig, reviews: { ...defaultRepoConfig.reviews, onDraft } },
+        llm,
+        ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
+      });
+    });
+
   return {
     run: (expectedHeadSha?: string, manual = false) =>
+      Effect.runPromise(review(expectedHeadSha, manual).pipe(Effect.provide(layer))),
+    /** Interrupts the review the moment GitHub accepts it, as a newer push does. */
+    runInterruptedAfterPublish: () =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const reviewer = yield* Reviewer;
-          return yield* reviewer.review({
-            installationId: 1,
-            repoId: 10,
-            coordinates: { owner: "acme", repo: "app" },
-            number: 42,
-            mode: manual ? "full" : "auto",
-            manual,
-            client,
-            config: { ...defaultRepoConfig, reviews: { ...defaultRepoConfig.reviews, onDraft } },
-            llm,
-            ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
-          });
+          const posted = yield* Deferred.make<void>();
+          afterCreateReview = Deferred.succeed(posted, undefined).pipe(
+            Effect.andThen(Effect.sleep("10 millis")),
+          );
+          const fiber = yield* Effect.forkChild(review());
+          yield* Deferred.await(posted);
+          yield* Fiber.interrupt(fiber);
+          return yield* Fiber.await(fiber);
         }).pipe(Effect.provide(layer)),
       ),
     counts: () => ({
@@ -905,12 +922,30 @@ describe("Reviewer superseded commits", () => {
     expect(converted.updatedChecks[0]?.input.conclusion).toBe("cancelled");
   });
 
+  test("a review interrupted after GitHub accepts it still saves and records it", async () => {
+    const harness = makeHarness([
+      makePull(oldSha),
+      makePull(oldSha),
+      makePull(oldSha),
+      makePull(oldSha),
+    ]);
+    const exit = await harness.runInterruptedAfterPublish();
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+    expect(harness.counts()).toMatchObject({
+      createReviewCalls: 1,
+      saveFindingsCalls: 1,
+      markReviewedCalls: 1,
+      recordRunCalls: 1,
+    });
+  });
+
   test("rechecks eligibility immediately before a fallback completed check POST", async () => {
     const open = makePull(oldSha);
     const closed = { ...open, state: "closed" } as const;
     const harness = makeHarness([open, open, open, open, closed], { rejectStartCheck: true });
-    expect((await harness.run())._tag).toBe("Cancelled");
-    expect(harness.counts().createReviewCalls).toBe(1);
+    // The review was already posted when the PR closed, so it is still recorded.
+    expect((await harness.run())._tag).toBe("Reviewed");
+    expect(harness.counts()).toMatchObject({ createReviewCalls: 1, recordRunCalls: 1 });
     expect(harness.createdChecks.map((check) => check.status)).toEqual(["in_progress"]);
   });
   const newSha = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

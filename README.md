@@ -279,7 +279,7 @@ Read from the repository's base branch. Overrides org defaults and per-repo dash
 {
   "reviews": {
     "auto": true,
-    "onPush": false,
+    "onPush": false, // reviews start 30s after the last push; a newer push cancels the pending or running review
     "onDraft": false,
     "afterWorkflow": false,
     "allowApprove": false,

@@ -9,7 +9,12 @@ import {
 import type { EnqueueOptions, Job } from "@cucabot/jobs";
 import type { InstallationInput, RepositoryInput } from "@cucabot/tenancy";
 import { Data, Option } from "effect";
-import { type AutoPullTrigger, renderWorkingStatus, type WorkingStatusKind } from "./status.ts";
+import {
+  type AutoPullTrigger,
+  PUSH_REVIEW_DELAY,
+  renderWorkingStatus,
+  type WorkingStatusKind,
+} from "./status.ts";
 
 export interface RepoRef {
   readonly installationId: number;
@@ -276,7 +281,11 @@ export const routeWebhook = (
                 trigger: "synchronize",
                 headSha: pull.head.sha,
               },
-              { dedupeKey: pullReviewDedupeKey(ref.repoId, pull.number, pull.head.sha) },
+              {
+                dedupeKey: pullReviewDedupeKey(ref.repoId, pull.number, pull.head.sha),
+                // Wait so a burst of pushes ends in one review of the last commit.
+                delay: PUSH_REVIEW_DELAY,
+              },
             ),
           ];
         case "closed":

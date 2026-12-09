@@ -433,4 +433,97 @@ describe.skipIf(databaseUrl === undefined)("JobQueue (Postgres)", () => {
       }).pipe(Effect.provide(layer)),
     );
   }, 30_000);
+
+  test("a push cancels older automatic reviews and leaves manual ones", async () => {
+    const layer = JobQueue.layer.pipe(
+      Layer.provideMerge(Db.layer),
+      Layer.provide(AppConfig.layerFrom(config(databaseUrl ?? ""))),
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runMigrations;
+        const db = yield* Db;
+        const queue = yield* JobQueue;
+        yield* db.delete(jobs);
+        const installationId = Math.floor(Math.random() * 1_000_000_000);
+        const base = {
+          _tag: "ReviewPullRequest",
+          installationId,
+          repoId: installationId,
+          owner: "acme",
+          repo: `pushes-${installationId}`,
+          number: 5,
+          mode: "auto",
+        } as const;
+        const dedupeKey = (sha: string) => `review:${installationId}:5:${sha}`;
+        const options = (sha: string) => ({
+          dedupeKey: dedupeKey(sha),
+          delay: "30 seconds" as const,
+        });
+        const push = (sha: string) => ({ ...base, trigger: "synchronize", headSha: sha });
+        const idOf = (sha: string) =>
+          db
+            .select({ id: jobs.id })
+            .from(jobs)
+            .where(eq(jobs.dedupeKey, dedupeKey(sha)))
+            .pipe(Effect.map(([row]) => row?.id));
+
+        yield* queue.enqueue(
+          { ...base, trigger: "opened", headSha: "aaa" },
+          { dedupeKey: dedupeKey("aaa") },
+        );
+        const [running] = yield* queue.claim(1);
+        if (running === undefined) return yield* Effect.die("Expected a running review");
+        yield* queue.enqueue({ ...base, mode: "full", trigger: "command" }, { delay: "1 hour" });
+
+        const second = yield* queue.replaceReviews(push("bbb"), options("bbb"));
+        expect(second).toEqual({
+          inserted: true,
+          superseded: [{ id: running.id, headSha: "aaa", running: true }],
+        });
+        expect(yield* queue.heartbeat(running)).toBe("cancelled");
+        // The new review waits out its delay; the cleanup job is ready now.
+        const [cleanup, ...rest] = yield* queue.claim(5);
+        expect(cleanup?.kind).toBe("CleanupReview");
+        expect(rest).toEqual([]);
+
+        // A redelivery of the same push keeps the waiting review.
+        expect(yield* queue.replaceReviews(push("bbb"), options("bbb"))).toEqual({
+          inserted: false,
+          superseded: [],
+        });
+
+        const waiting = yield* idOf("bbb");
+        expect(yield* queue.replaceReviews(push("ccc"), options("ccc"))).toEqual({
+          inserted: true,
+          superseded: [{ id: waiting ?? -1, headSha: "bbb", running: false }],
+        });
+
+        const rows = yield* db
+          .select({ status: jobs.status, payload: jobs.payload })
+          .from(jobs)
+          .where(sql`${jobs.payload}->>'installationId' = ${String(installationId)}`)
+          .orderBy(jobs.id);
+        const summary = yield* Effect.forEach(rows, (row) =>
+          decodeJob(row.payload).pipe(
+            Effect.map((job) =>
+              job._tag === "ReviewPullRequest"
+                ? `${row.status} review ${job.trigger} ${job.headSha ?? "-"}`
+                : job._tag === "CleanupReview"
+                  ? `${row.status} cleanup ${job.reason ?? "-"}`
+                  : `${row.status} ${job._tag}`,
+            ),
+          ),
+        );
+        expect(summary).toEqual([
+          "cancelled review opened aaa",
+          "queued review command -",
+          "running cleanup superseded",
+          "cancelled review synchronize bbb",
+          "queued cleanup superseded",
+          "queued review synchronize ccc",
+        ]);
+      }).pipe(Effect.provide(layer)),
+    );
+  });
 });

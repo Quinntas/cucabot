@@ -52,7 +52,7 @@ import {
 } from "@cucabot/review";
 import { renderComplianceReport, runComplianceScan } from "@cucabot/security";
 import { Tenancy } from "@cucabot/tenancy";
-import { Clock, Effect, Exit, Option, Schedule } from "effect";
+import { Cause, Clock, Effect, Exit, Option, Schedule } from "effect";
 import { cleanupReview, syncReviewState } from "./cleanupReview.ts";
 import { loadRepoConfig } from "./repoConfig.ts";
 import { pullReviewDedupeKey } from "./route.ts";
@@ -60,6 +60,7 @@ import {
   clearStatusComment,
   isAutoPullTrigger,
   planPrStatus,
+  PUSH_REVIEW_DELAY,
   renderStatusNotice,
   renderWorkingStatus,
   reviewOwnsStatus,
@@ -392,6 +393,30 @@ export const makeJobHandlers = Effect.gen(function* () {
           `Review skipped: superseded by newer commit (${job.headSha.slice(0, 7)} -> ${pull.head.sha.slice(0, 7)})`,
         );
         yield* clearStatus();
+        // A newer push normally cancels this job before it runs. Getting here
+        // means that push's webhook is late or arrived before this one, and may
+        // have been cancelled by it. Queue the current head; the dedupe key
+        // makes this a no-op when its review is already waiting or running.
+        if (job.trigger === "synchronize" && shouldAutoReview(job.trigger, rawConfig)) {
+          yield* queue.enqueue(
+            {
+              _tag: "ReviewPullRequest",
+              installationId: job.installationId,
+              repoId: job.repoId,
+              owner: job.owner,
+              repo: job.repo,
+              number: job.number,
+              mode: job.mode,
+              trigger: job.trigger,
+              headSha: pull.head.sha,
+              statusKey: null,
+            },
+            {
+              dedupeKey: pullReviewDedupeKey(job.repoId, job.number, pull.head.sha),
+              delay: PUSH_REVIEW_DELAY,
+            },
+          );
+        }
         return;
       }
       if (!shouldAutoReview(job.trigger, rawConfig)) {
@@ -400,10 +425,11 @@ export const makeJobHandlers = Effect.gen(function* () {
       }
       if (job.needsEligibilityCheck && isAutoPullTrigger(job.trigger)) {
         if (planPrStatus(pull, job.trigger, rawConfig).willReview) {
-          yield* queue.enqueue(
-            { ...job, headSha: pull.head.sha, needsEligibilityCheck: false },
-            { dedupeKey: pullReviewDedupeKey(job.repoId, job.number, pull.head.sha) },
-          );
+          const verified = { ...job, headSha: pull.head.sha, needsEligibilityCheck: false };
+          const options = { dedupeKey: pullReviewDedupeKey(job.repoId, job.number, pull.head.sha) };
+          yield* job.trigger === "synchronize"
+            ? queue.replaceReviews(verified, options)
+            : queue.enqueue(verified, options);
         }
         return;
       }
@@ -529,6 +555,11 @@ export const makeJobHandlers = Effect.gen(function* () {
           expectedHeadSha: pull.head.sha,
           isCancelled,
           withPublishLock: (effect) => queue.withReviewLock(job, effect),
+          // A push can interrupt this job once the review is posted, before the
+          // outcome arrives here; the flag keeps its usage from being recorded twice.
+          onRecorded: Effect.sync(() => {
+            reviewRecorded = true;
+          }),
           ...(claim === undefined
             ? {}
             : {
@@ -550,7 +581,7 @@ export const makeJobHandlers = Effect.gen(function* () {
             ...Option.toArray(notion),
           ],
         });
-        reviewRecorded = outcome._tag === "Reviewed";
+        if (outcome._tag === "Reviewed") reviewRecorded = true;
         if (outcome._tag === "Cancelled") {
           yield* cancel(outcome.pull);
           yield* clearStatus();
@@ -580,7 +611,18 @@ export const makeJobHandlers = Effect.gen(function* () {
           return;
         }
         yield* clearStatus();
-      }).pipe(Effect.onExit((exit) => recordUnpublishedUsage(Exit.isFailure(exit))));
+      }).pipe(
+        Effect.onExit((exit) =>
+          // A newer push or a close cancels the job and interrupts the review.
+          // That attempt was stopped, not failed.
+          Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) && claim !== undefined
+            ? queue.isReviewCancelled(claim).pipe(
+                Effect.orElseSucceed(() => false),
+                Effect.flatMap((stopped) => recordUnpublishedUsage(!stopped)),
+              )
+            : recordUnpublishedUsage(Exit.isFailure(exit)),
+        ),
+      );
     });
 
   const ReviewPullRequest = (job: JobOf<"ReviewPullRequest">) =>
