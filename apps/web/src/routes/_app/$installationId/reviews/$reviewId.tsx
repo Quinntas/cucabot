@@ -61,6 +61,7 @@ import { SeverityLabel } from "#components/badges";
 import { useAppForm } from "#components/form";
 import { KpiCard } from "#components/kpi-card";
 import { Page, PageHeader } from "#components/page";
+import { RerunReviewButton } from "#components/rerun-review-button";
 import { EmptyState, PageSkeleton, RouteError } from "#components/states";
 
 export const Route = createFileRoute("/_app/$installationId/reviews/$reviewId")({
@@ -409,15 +410,24 @@ function ReviewDetailPage() {
             Back to Activity
           </Link>
         </Button>
-        {review.prUrl !== null ? (
-          <Button variant="outline" size="sm" asChild>
-            <a href={review.prUrl} target="_blank" rel="noreferrer">
-              <GitPullRequest className="size-3.5" />
-              Open PR #{review.prNumber} on GitHub
-              <ExternalLink className="size-3.5" />
-            </a>
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {review.source === "pr" && review.prNumber !== null ? (
+            <RerunReviewButton
+              installationId={installationId}
+              reviewId={review.id}
+              prNumber={review.prNumber}
+            />
+          ) : null}
+          {review.prUrl !== null ? (
+            <Button variant="outline" size="sm" asChild>
+              <a href={review.prUrl} target="_blank" rel="noreferrer">
+                <GitPullRequest className="size-3.5" />
+                Open PR #{review.prNumber} on GitHub
+                <ExternalLink className="size-3.5" />
+              </a>
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <PageHeader
