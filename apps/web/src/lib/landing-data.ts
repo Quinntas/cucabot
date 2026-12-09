@@ -1,4 +1,10 @@
-import { BRAND, cliInstallCommand, type PlanLimits, type PlanTier } from "@cucabot/contract";
+import {
+  BRAND,
+  cliInstallCommand,
+  type PlanLimits,
+  type PlanTier,
+  type ProviderId,
+} from "@cucabot/contract";
 
 export interface LandingPlan {
   readonly tier: PlanTier;
@@ -124,17 +130,21 @@ export const SUPPORTED_LANGUAGES = [
 ] as const;
 
 export const SUPPORTED_PROVIDERS = [
-  { name: "Anthropic", auth: "BYOK API key" },
-  { name: "OpenAI", auth: "BYOK API key" },
-  { name: "Google Gemini", auth: "BYOK API key" },
-  { name: "GitHub Models", auth: "Sign in with GitHub" },
-  { name: "Google Vertex AI", auth: "Sign in with Google" },
-  { name: "ChatGPT plan", auth: "Connect ChatGPT Plus/Pro" },
-  { name: "OpenRouter", auth: "Connect or BYOK API key" },
-  { name: "OpenCode Go", auth: "BYOK API key" },
-  { name: "Ollama", auth: "Local, no key" },
-  { name: "OpenAI-compatible", auth: "Custom base URL" },
-] as const;
+  { provider: "anthropic", name: "Anthropic", auth: "BYOK API key" },
+  { provider: "openai", name: "OpenAI", auth: "BYOK API key" },
+  { provider: "gemini", name: "Google Gemini", auth: "BYOK API key" },
+  { provider: "github-models", name: "GitHub Models", auth: "Sign in with GitHub" },
+  { provider: "vertex", name: "Google Vertex AI", auth: "Sign in with Google" },
+  { provider: "chatgpt", name: "ChatGPT plan", auth: "Connect ChatGPT Plus/Pro" },
+  { provider: "openrouter", name: "OpenRouter", auth: "Connect or BYOK API key" },
+  { provider: "opencode-go", name: "OpenCode Go", auth: "BYOK API key" },
+  { provider: "ollama", name: "Ollama", auth: "Local, no key" },
+  { provider: "openai-compatible", name: "OpenAI-compatible", auth: "Custom base URL" },
+] as const satisfies ReadonlyArray<{
+  readonly provider: ProviderId;
+  readonly name: string;
+  readonly auth: string;
+}>;
 
 export const PR_COMMANDS = [
   { command: `@${BRAND.botAlias} review`, effect: "Review changes since the last review" },

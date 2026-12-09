@@ -8,6 +8,8 @@ import {
   AgentRunKind,
   ApiKeyCredentialInput,
   ConnectCompleteInput,
+  ConnectDisconnectInput,
+  ConnectProviderId,
   ConnectStartInput,
   CopyBulkInput,
   CopyTargetInput,
@@ -27,7 +29,7 @@ import {
   UpdateMemberRoleInput,
 } from "@cucabot/contract";
 import { InvalidInputError, NotFoundError } from "@cucabot/core";
-import { Credentials } from "@cucabot/credentials";
+import { connectCookieName, Credentials } from "@cucabot/credentials";
 import { GitHubApp, parseUnifiedDiff } from "@cucabot/github";
 import { Guidelines } from "@cucabot/guidelines";
 import { Insights } from "@cucabot/insights";
@@ -36,10 +38,10 @@ import { Models } from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
 import { buildAgentPrompt, Reviewer, ReviewStore } from "@cucabot/review";
 import { InstallationSettings, SecretName, Tenancy } from "@cucabot/tenancy";
-import { Clock, Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
-import { HttpRouter, HttpServerRequest } from "effect/http";
+import { Clock, Duration, Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { currentUser } from "./auth.ts";
-import { respond } from "./respond.ts";
+import { publicMessage, respond, respondWith } from "./respond.ts";
 import { runningJobsToActivity } from "./runningJobs.ts";
 
 const InstallationParams = Schema.Struct({ id: Schema.NumberFromString });
@@ -47,6 +49,48 @@ const CredentialParams = Schema.Struct({
   id: Schema.NumberFromString,
   credentialId: Schema.String,
 });
+const ConnectCallbackParams = Schema.Struct({ provider: ConnectProviderId });
+const LinkedAccountParams = Schema.Struct({ provider: Schema.Literals(["github", "google"]) });
+
+/** Connect-flow cookies are only ever read by the callback routes below `/api/connect`. */
+const CONNECT_COOKIE_PATH = "/api/connect";
+
+const clearConnectCookie = (provider: ConnectProviderId) =>
+  HttpServerResponse.expireCookieUnsafe(connectCookieName(provider), {
+    path: CONNECT_COOKIE_PATH,
+  });
+
+const escapeHtml = (value: string): string =>
+  value.replace(
+    /[&<>"']/g,
+    (char) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char,
+  );
+
+/** Pure: a minimal page for connect callbacks that can't be tied to an installation. */
+export const connectErrorPage = (message: string, homeUrl: string): string =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connection failed</title><style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5;color:#111;background:#fff}@media (prefers-color-scheme:dark){body{color:#eee;background:#111}a{color:#8ab4ff}}</style></head><body><h1>Connection failed</h1><p>${escapeHtml(message)}</p><p><a href="${escapeHtml(homeUrl)}">Back to the dashboard</a></p></body></html>`;
+
+const htmlPage = (body: string, status: number) =>
+  HttpServerResponse.text(body, { status, contentType: "text/html; charset=utf-8" });
+
+/** Pure: the Models page URL a connect callback returns to, with its outcome. */
+export const modelsReturnUrl = (
+  publicUrl: string,
+  installationId: number,
+  repoId: number | null,
+  outcome: { readonly connected: string } | { readonly connect_error: string },
+): string => {
+  const params = new URLSearchParams();
+  if (repoId !== null) {
+    params.set("repo", String(repoId));
+  }
+  for (const [key, value] of Object.entries(outcome)) {
+    params.set(key, value);
+  }
+  return `${publicUrl}/${installationId}/models?${params.toString()}`;
+};
+
 const MemoryParams = Schema.Struct({ id: Schema.NumberFromString, memoryId: Schema.String });
 const GuidelineParams = Schema.Struct({ id: Schema.NumberFromString, guidelineId: Schema.String });
 const MemberParams = Schema.Struct({ id: Schema.NumberFromString, userId: Schema.String });
@@ -653,45 +697,183 @@ export const ApiRoutes = Layer.effectDiscard(
       ),
     );
 
+    const connectCookie = (provider: ConnectProviderId, value: string, maxAgeSeconds: number) =>
+      HttpServerResponse.setCookieUnsafe(connectCookieName(provider), value, {
+        httpOnly: true,
+        secure: appConfig.publicUrl.startsWith("https://"),
+        sameSite: "lax",
+        path: CONNECT_COOKIE_PATH,
+        maxAge: Duration.seconds(maxAgeSeconds),
+      });
+
     yield* router.add(
       "POST",
       "/api/installations/:id/credentials/connect/start",
-      respond(
+      respondWith(
         Effect.gen(function* () {
           const { params, session } = yield* authorize(InstallationParams, "admin");
           const input = yield* body(ConnectStartInput);
-          return yield* credentials.beginConnect({
+          const started = yield* credentials.beginConnect({
             provider: input.provider,
             installationId: params.id,
             userId: session.userId,
-            ...(input.callbackUrl === undefined ? {} : { callbackUrl: input.callbackUrl }),
+            target: {
+              label: input.label,
+              reviewModel: input.reviewModel,
+              ...(input.repoId === undefined || input.repoId === null
+                ? {}
+                : { repoId: input.repoId }),
+              ...(input.fastModel === undefined || input.fastModel === ""
+                ? {}
+                : { fastModel: input.fastModel }),
+              ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
+            },
           });
+          return HttpServerResponse.jsonUnsafe({
+            authorizeUrl: started.authorizeUrl,
+            session: started.session,
+            returnsToApp: started.returnsToApp,
+          }).pipe(connectCookie(input.provider, started.session, started.maxAgeSeconds));
         }),
+      ),
+    );
+
+    /** Paste fallback: ChatGPT without the loopback relay. */
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/credentials/connect/complete",
+      respondWith(
+        Effect.gen(function* () {
+          const { params, session } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(ConnectCompleteInput);
+          const pending = yield* credentials.openConnect(input.provider, input.session);
+          if (pending.installationId !== params.id) {
+            return yield* new InvalidInputError({
+              message: "Invalid connect session. Start again.",
+            });
+          }
+          const id = yield* credentials.connect({
+            provider: input.provider,
+            userId: session.userId,
+            session: input.session,
+            redirectUrl: input.redirectUrl,
+          });
+          return HttpServerResponse.jsonUnsafe({ id }, { status: 201 }).pipe(
+            clearConnectCookie(input.provider),
+          );
+        }),
+      ),
+    );
+
+    /**
+     * Where OpenRouter (and the ChatGPT loopback relay) send the browser back.
+     * Stores the credential and redirects to the Models page with the outcome.
+     */
+    yield* router.add(
+      "GET",
+      "/api/connect/callback/:provider",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const homeUrl = `${appConfig.publicUrl}/app`;
+        const errorPage = (message: string) => htmlPage(connectErrorPage(message, homeUrl), 400);
+        const params = yield* HttpRouter.schemaPathParams(ConnectCallbackParams).pipe(
+          Effect.option,
+        );
+        if (Option.isNone(params)) {
+          return errorPage("Unknown provider.");
+        }
+        const provider = params.value.provider;
+        const sealed = request.cookies[connectCookieName(provider)];
+        if (sealed === undefined || sealed === "") {
+          return errorPage(
+            "This sign-in can't be matched to one you started in this browser. It may have expired. Start again from the Models page.",
+          ).pipe(clearConnectCookie(provider));
+        }
+        const pending = yield* credentials.openConnect(provider, sealed).pipe(Effect.option);
+        if (Option.isNone(pending)) {
+          return errorPage("This sign-in expired. Start again from the Models page.").pipe(
+            clearConnectCookie(provider),
+          );
+        }
+        const { installationId } = pending.value;
+        const repoId = pending.value.target.repoId ?? null;
+        const outcome = yield* Effect.gen(function* () {
+          const session = yield* user;
+          yield* tenancy.requireMember(session.userId, installationId, "admin");
+          yield* credentials.connect({
+            provider,
+            userId: session.userId,
+            session: sealed,
+            redirectUrl: request.url,
+          });
+          return { connected: provider } as const;
+        }).pipe(
+          Effect.catch((error) => {
+            const message = publicMessage(error);
+            return message === undefined
+              ? Effect.logError("Connect callback failed", error).pipe(
+                  Effect.as({ connect_error: "Could not finish connecting. Try again." }),
+                )
+              : Effect.succeed({ connect_error: message });
+          }),
+        );
+        return HttpServerResponse.redirect(
+          modelsReturnUrl(appConfig.publicUrl, installationId, repoId, outcome),
+          { status: 302 },
+        ).pipe(clearConnectCookie(provider));
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Connect callback defect", cause).pipe(
+            Effect.as(
+              htmlPage(
+                connectErrorPage(
+                  "Something went wrong. Start again from the Models page.",
+                  `${appConfig.publicUrl}/app`,
+                ),
+                500,
+              ),
+            ),
+          ),
+        ),
       ),
     );
 
     yield* router.add(
       "POST",
-      "/api/installations/:id/credentials/connect/complete",
+      "/api/installations/:id/credentials/disconnect",
       respond(
         Effect.gen(function* () {
-          const { params, session } = yield* authorize(InstallationParams, "admin");
-          const input = yield* body(ConnectCompleteInput);
-          const id = yield* credentials.connect({
-            installationId: params.id,
-            provider: input.provider,
-            userId: session.userId,
-            session: input.session,
-            redirectUrl: input.redirectUrl,
-            label: input.label,
-            reviewModel: input.reviewModel,
-            ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
-            ...(input.fastModel === undefined ? {} : { fastModel: input.fastModel }),
-            ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
-          });
-          return { id };
+          const { params } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(ConnectDisconnectInput);
+          const removed = yield* credentials.disconnect(
+            params.id,
+            input.provider,
+            input.repoId ?? null,
+          );
+          return { removed };
         }),
-        201,
+      ),
+    );
+
+    yield* router.add(
+      "DELETE",
+      "/api/me/accounts/:provider",
+      respond(
+        Effect.gen(function* () {
+          const session = yield* user;
+          const { provider } = yield* HttpRouter.schemaPathParams(LinkedAccountParams);
+          const result = yield* auth.unlinkAccount(session.userId, provider);
+          if (result === "not_linked") {
+            return yield* new InvalidInputError({ message: "That account isn't connected" });
+          }
+          if (result === "last_account") {
+            return yield* new InvalidInputError({
+              message:
+                "This is your only sign-in account. Connect another one before disconnecting it.",
+            });
+          }
+          return { disconnected: true };
+        }),
       ),
     );
 

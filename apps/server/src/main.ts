@@ -1,10 +1,15 @@
 import { makeJobHandlers, makeSchedules } from "@cucabot/automations";
 import { AppConfig } from "@cucabot/config";
+import {
+  CHATGPT_LOOPBACK_HOST,
+  CHATGPT_LOOPBACK_PORT,
+  chatGptRelayLocation,
+} from "@cucabot/credentials";
 import { runMigrations } from "@cucabot/db";
 import { HttpRoutes } from "@cucabot/http";
 import { dispatch, runSchedules, runWorker } from "@cucabot/jobs";
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun";
-import { Duration, Effect, Layer } from "effect";
+import { Duration, Effect, Layer, Option } from "effect";
 import { HttpRouter } from "effect/http";
 import { AppLayer } from "./layers.ts";
 
@@ -38,6 +43,42 @@ const ServerLive = HttpRouter.serve(HttpRoutes).pipe(
   ),
 );
 
+/**
+ * ChatGPT plan sign-in always redirects to 127.0.0.1:1455. When the browser
+ * runs on this machine, listening there and forwarding to the connect callback
+ * brings the user straight back to the dashboard (no paste step).
+ */
+const ChatGptRelayLive = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const config = yield* AppConfig;
+    if (config.chatgptCallbackRelay !== true) {
+      return;
+    }
+    const started = yield* Effect.acquireRelease(
+      Effect.try(() =>
+        Bun.serve({
+          hostname: CHATGPT_LOOPBACK_HOST,
+          port: CHATGPT_LOOPBACK_PORT,
+          fetch(request) {
+            const location = chatGptRelayLocation(request.url, config.publicUrl);
+            return location === undefined
+              ? new Response("Not found", { status: 404 })
+              : Response.redirect(location, 302);
+          },
+        }),
+      ),
+      (server) => Effect.sync(() => void server.stop(true)),
+    ).pipe(Effect.option);
+    yield* Option.isSome(started)
+      ? Effect.logInfo(
+          `ChatGPT sign-in relay listening on ${CHATGPT_LOOPBACK_HOST}:${CHATGPT_LOOPBACK_PORT}`,
+        )
+      : Effect.logWarning(
+          `ChatGPT sign-in relay could not listen on ${CHATGPT_LOOPBACK_HOST}:${CHATGPT_LOOPBACK_PORT} (port in use?). Connecting ChatGPT falls back to pasting the redirected URL.`,
+        );
+  }),
+);
+
 const WorkerLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const config = yield* AppConfig;
@@ -60,6 +101,7 @@ const RolesLive = Layer.unwrap(
     const { role } = yield* AppConfig;
     return Layer.mergeAll(
       role === "worker" ? Layer.empty : ServerLive,
+      role === "worker" ? Layer.empty : ChatGptRelayLive,
       role === "server" ? Layer.empty : WorkerLive,
     );
   }),

@@ -13,6 +13,15 @@ export const ScopeSearch = Schema.toStandardSchemaV1(
   Schema.Struct({ repo: Schema.optionalKey(Schema.Number) }),
 );
 
+/** Models page: scope plus the outcome a connect callback redirects back with. */
+export const ModelsSearch = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    repo: Schema.optionalKey(Schema.Number),
+    connected: Schema.optionalKey(Schema.String),
+    connect_error: Schema.optionalKey(Schema.String),
+  }),
+);
+
 /** `?days=` on analytics pages (Optibot-style global period filter). */
 export const OverviewSearch = Schema.toStandardSchemaV1(
   Schema.Struct({

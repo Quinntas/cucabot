@@ -82,6 +82,27 @@ export const respond = <A, E, R>(
     ),
   );
 
+/** Like `respond`, for handlers that build their own response (cookies, redirects). */
+export const respondWith = <E, R>(
+  effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+): Effect.Effect<HttpServerResponse.HttpServerResponse, never, R> =>
+  effect.pipe(
+    Effect.catch(errorResponse),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : Effect.logError("Unhandled defect", Cause.pretty(cause)).pipe(
+            Effect.as(
+              HttpServerResponse.jsonUnsafe({ error: "Internal server error" }, { status: 500 }),
+            ),
+          ),
+    ),
+  );
+
+/** Pure: the user-facing message of a failure, or `undefined` for unexpected ones (500s). */
+export const publicMessage = (error: unknown): string | undefined =>
+  statusFor(error) === 500 ? undefined : messageOf(error);
+
 /** Converts the current request headers into Web `Headers`. */
 export const webHeaders = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;

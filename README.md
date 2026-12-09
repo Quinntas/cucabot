@@ -121,14 +121,24 @@ agent-readable docs without authentication from:
 | `github-models` | Sign in with GitHub | User token of the GitHub App → `models.github.ai` |
 | `vertex` | Sign in with Google | `cloud-platform` scope (offline) → Vertex AI OpenAI-compatible endpoint (`options.project`, optional `location`) |
 
-**ChatGPT plan.** OpenAI's open-source plan-usage flow only redirects to `http://127.0.0.1:1455/auth/callback`,
-which a self-hosted server cannot receive. On **Models → ChatGPT plan → Connect**, sign in, then paste
-the URL your browser lands on (an error page is expected). The PKCE verifier stays on the server. Tokens
-are encrypted at rest and refreshed under a per-credential Postgres advisory lock, because refresh tokens
-rotate. Requests use `store: false`. Plan limits apply: users can cap the app's weekly share in ChatGPT
-Settings → Usage, and a reached limit fails the job with a clear message. OpenAI's docs cover a user's
-plan on their own machine or server. Check OpenAI's terms before you let one person's plan serve a whole
-organization's reviews.
+**Connecting accounts.** OpenRouter sends the browser back to `PUBLIC_URL/api/connect/callback/openrouter`,
+which stores the key and returns to the Models page. The started flow is sealed in an HttpOnly cookie, so the
+callback only works in the browser that started it. **Disconnect** on each card removes what the connect
+flow created in that scope (and revokes ChatGPT tokens); disconnecting a GitHub or Google account unlinks it
+and removes the model credentials bound to it.
+
+**ChatGPT plan.** OpenAI's open-source plan-usage flow only redirects to `http://127.0.0.1:1455/auth/callback`.
+When the browser runs on the same machine as the server, cucabot listens there and forwards the sign-in to
+`PUBLIC_URL/api/connect/callback/chatgpt`, so you land back on the Models page with the plan connected. This
+relay is on by default when `PUBLIC_URL` is `localhost` or `127.x`; set `CHATGPT_CALLBACK_RELAY=true|false` to
+override. The relay binds the server's own loopback, so it doesn't reach a browser outside a Docker
+container. On a hosted server the browser shows an error page
+at `127.0.0.1:1455` instead: paste that URL into the dialog (it connects as soon as you paste). The PKCE
+verifier stays on the server. Tokens are encrypted at rest and refreshed under a per-credential Postgres
+advisory lock, because refresh tokens rotate. Requests use `store: false`. Plan limits apply: users can cap
+the app's weekly share in ChatGPT Settings → Usage, and a reached limit fails the job with a clear message.
+OpenAI's docs cover a user's plan on their own machine or server. Check OpenAI's terms before you let one
+person's plan serve a whole organization's reviews.
 
 Each credential stores a `reviewModel` and an optional `fastModel` (summaries, release notes, memory).
 Credentials can be scoped org-wide or per-repository; `.cucabot.json` can also override `models.review` and `models.fast`.
