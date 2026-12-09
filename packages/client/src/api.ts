@@ -1,8 +1,10 @@
 import {
   AccountCredentialInput,
   ConnectCompleteInput,
+  ConnectDisconnectInput,
   ConnectStartInput,
   ConnectStartView,
+  Disconnected,
   AddMemberInput,
   AdminInstallationBillingView,
   ApiError as ApiErrorBody,
@@ -218,6 +220,13 @@ export const createApi = (
         method: "POST",
         body: encode(ConnectCompleteInput, input),
       }),
+    disconnectProvider: (id: number, input: ConnectDisconnectInput) =>
+      request(Disconnected, `${installation(id)}/credentials/disconnect`, {
+        method: "POST",
+        body: encode(ConnectDisconnectInput, input),
+      }),
+    unlinkAccount: (provider: "github" | "google") =>
+      request(Acknowledged, `/api/me/accounts/${provider}`, { method: "DELETE" }),
     setDefaultCredential: (id: number, credentialId: string) =>
       request(Acknowledged, `${installation(id)}/credentials/${credentialId}/default`, {
         method: "POST",

@@ -2,7 +2,8 @@ import { formatTimestamp, linkAccount, queryKeys, type SocialProvider } from "@c
 import {
   AccountProviderId,
   ApiKeyProviderId,
-  type ConnectProviderId,
+  ConnectProviderId,
+  type ConnectStartView,
   type CredentialView,
   defaultRepoConfig,
   oauthProviderFor,
@@ -52,31 +53,37 @@ import {
 import { FieldGroup } from "@cucabot/ui/components/field";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { Option, Schema } from "effect";
 import {
+  ClipboardPaste,
   Cpu,
   ExternalLink,
   KeyRound,
   MoreHorizontal,
-  Network,
-  Sparkles,
   Star,
   Trash2,
+  Unplug,
   UserRound,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { useAppForm } from "#components/form";
 import { Page, PageHeader } from "#components/page";
-import { GitHubIcon, GoogleIcon } from "#components/provider-icons";
+import {
+  GitHubIcon,
+  GoogleCloudIcon,
+  OpenAIIcon,
+  OpenRouterIcon,
+  ProviderIcon,
+} from "#components/provider-icons";
 import { EmptyState } from "#components/states";
-import { ScopeSearch } from "#lib/search";
+import { ModelsSearch } from "#lib/search";
 
 export const Route = createFileRoute("/_app/$installationId/models")({
-  validateSearch: ScopeSearch,
+  validateSearch: ModelsSearch,
   loaderDeps: ({ search }) => ({ repo: search.repo }),
   loader: ({ context, params, deps }) =>
     Promise.all([
@@ -106,11 +113,14 @@ const defaultModelFor = (provider: ProviderId, tier: "review" | "fast"): string 
 function useInvalidateModels() {
   const { installationId } = Route.useParams();
   const queryClient = useQueryClient();
-  return () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.credentialsAll(installationId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.settingsAll(installationId) }),
-    ]);
+  return useCallback(
+    () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.credentialsAll(installationId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.settingsAll(installationId) }),
+      ]),
+    [installationId, queryClient],
+  );
 }
 
 const ApiKeyForm = Schema.Struct({
@@ -461,105 +471,88 @@ const ConnectForm = Schema.Struct({
   label: Schema.NonEmptyString,
   reviewModel: Schema.NonEmptyString,
   fastModel: Schema.String,
-  redirectUrl: Schema.String,
   makeDefault: Schema.Boolean,
 });
 const ConnectSchema = Schema.toStandardSchemaV1(ConnectForm);
 
+const CONNECT_LABELS: Readonly<Record<ConnectProviderId, string>> = {
+  chatgpt: "ChatGPT plan",
+  openrouter: "OpenRouter",
+};
+
 const connectDefaults = (provider: ConnectProviderId): typeof ConnectForm.Encoded => ({
-  label: provider === "chatgpt" ? "ChatGPT plan" : "OpenRouter",
+  label: CONNECT_LABELS[provider],
   reviewModel: defaultModelFor(provider, "review"),
   fastModel: defaultModelFor(provider, "fast"),
-  redirectUrl: "",
   makeDefault: true,
 });
 
 const errorMessage = (error: unknown, fallback: string) =>
   error instanceof Error && error.message !== "" ? error.message : fallback;
 
-/** Session storage key holding an OpenRouter connect flow across the redirect. */
-const OPENROUTER_PENDING_KEY = "cucabot.connect.openrouter";
+/** Lets the tab a connect callback lands in tell the tab that started it. */
+const CONNECT_CHANNEL = "cucabot.connect";
+const isConnectProvider = Schema.is(ConnectProviderId);
 
-const PendingOpenRouter = Schema.Struct({
-  installationId: Schema.Number,
-  session: Schema.String,
-  repoId: Schema.optionalKey(Schema.Number),
-  label: Schema.String,
-  reviewModel: Schema.String,
-  fastModel: Schema.optionalKey(Schema.String),
-  makeDefault: Schema.Boolean,
-});
-type PendingOpenRouter = typeof PendingOpenRouter.Type;
-const decodePendingOpenRouter = Schema.decodeUnknownOption(
-  Schema.fromJsonString(PendingOpenRouter),
-);
-
-const readPendingOpenRouter = (): PendingOpenRouter | undefined => {
+const broadcastConnected = (provider: ConnectProviderId) => {
   try {
-    const raw = window.sessionStorage.getItem(OPENROUTER_PENDING_KEY);
-    return raw === null ? undefined : Option.getOrUndefined(decodePendingOpenRouter(raw));
+    const channel = new BroadcastChannel(CONNECT_CHANNEL);
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel is same-origin and takes no target origin.
+    channel.postMessage({ provider });
+    channel.close();
   } catch {
-    return undefined;
+    // BroadcastChannel is unavailable in some embedded browsers; the tab still updates itself.
   }
 };
 
-const writePendingOpenRouter = (pending: PendingOpenRouter | undefined) => {
-  try {
-    if (pending === undefined) {
-      window.sessionStorage.removeItem(OPENROUTER_PENDING_KEY);
-    } else {
-      window.sessionStorage.setItem(OPENROUTER_PENDING_KEY, JSON.stringify(pending));
-    }
-  } catch {
-    // Storage can be unavailable (private windows); the flow then needs a retry.
-  }
-};
-
-const CONNECT_CALLBACK_PARAMS = ["code", "cucabot_state", "connect"] as const;
-
-/** Finishes an OpenRouter connect flow when the browser lands back on this page. */
-function useCompleteOpenRouterConnect() {
-  const { installationId } = Route.useParams();
-  const { api } = Route.useRouteContext();
-  const invalidate = useInvalidateModels();
-  const started = useRef(false);
+/** Calls `onConnected` when another tab finishes a connect flow. */
+function useConnectedElsewhere(onConnected: (provider: ConnectProviderId) => void) {
+  const callback = useRef(onConnected);
   useEffect(() => {
-    const url = new URL(window.location.href);
-    if (started.current || url.searchParams.get("connect") !== "openrouter") {
+    callback.current = onConnected;
+  });
+  useEffect(() => {
+    let channel: BroadcastChannel;
+    try {
+      channel = new BroadcastChannel(CONNECT_CHANNEL);
+    } catch {
       return;
     }
-    started.current = true;
-    const pending = readPendingOpenRouter();
-    writePendingOpenRouter(undefined);
-    const redirectUrl = url.toString();
-    for (const param of CONNECT_CALLBACK_PARAMS) {
-      url.searchParams.delete(param);
-    }
-    window.history.replaceState(window.history.state, "", url.toString());
-    if (pending === undefined || pending.installationId !== installationId) {
-      toast.error("OpenRouter sign-in expired. Start again from Connect OpenRouter.");
-      return;
-    }
-    const complete = async () => {
-      try {
-        await api.completeConnect(installationId, {
-          provider: "openrouter",
-          session: pending.session,
-          redirectUrl,
-          label: pending.label,
-          reviewModel: pending.reviewModel,
-          makeDefault: pending.makeDefault,
-          ...(pending.repoId === undefined ? {} : { repoId: pending.repoId }),
-          ...(pending.fastModel === undefined ? {} : { fastModel: pending.fastModel }),
-        });
-        await invalidate();
-        toast.success("OpenRouter connected");
-      } catch (error) {
-        toast.error(errorMessage(error, "Could not connect OpenRouter"));
+    channel.addEventListener("message", (event: MessageEvent<unknown>) => {
+      const data = event.data;
+      if (typeof data === "object" && data !== null && "provider" in data) {
+        const provider = data.provider;
+        if (isConnectProvider(provider)) {
+          callback.current(provider);
+        }
       }
-    };
-    void complete();
-  }, [api, installationId, invalidate]);
+    });
+    return () => channel.close();
+  }, []);
+}
+
+/** Shows the outcome a connect callback redirected back with, then clears it from the URL. */
+function useConnectOutcome() {
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const invalidate = useInvalidateModels();
+  const { connected, connect_error: connectError } = search;
+  useEffect(() => {
+    if (connected === undefined && connectError === undefined) {
+      return;
+    }
+    if (connected !== undefined && isConnectProvider(connected)) {
+      toast.success(`${CONNECT_LABELS[connected]} connected`);
+      void invalidate();
+      broadcastConnected(connected);
+    } else if (connectError !== undefined) {
+      toast.error(connectError);
+    }
+    void navigate({
+      search: (previous) => (previous.repo === undefined ? {} : { repo: previous.repo }),
+      replace: true,
+    });
+  }, [connected, connectError, invalidate, navigate]);
 }
 
 function ConnectModelFields({
@@ -613,6 +606,25 @@ function useConnectForm(
   });
 }
 
+/** Starts a connect flow for the credential described by the form. */
+function useStartConnect(provider: ConnectProviderId, repoId: number | undefined) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  return (value: typeof ConnectForm.Type) =>
+    api.startConnect(installationId, {
+      provider,
+      label: value.label,
+      reviewModel: value.reviewModel,
+      makeDefault: value.makeDefault,
+      ...(repoId === undefined ? {} : { repoId }),
+      ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
+    });
+}
+
+/** Pure: whether pasted text looks like the ChatGPT redirect (so it can submit itself). */
+const looksLikeChatGptRedirect = (text: string): boolean =>
+  /[?&]code=/.test(text) && /[?&]state=/.test(text);
+
 function ChatGptDialog({
   repoId,
   repoName,
@@ -625,63 +637,110 @@ function ChatGptDialog({
   const { installationId } = Route.useParams();
   const { api } = Route.useRouteContext();
   const invalidate = useInvalidateModels();
-  const [session, setSession] = useState<string | null>(null);
-  const [opening, setOpening] = useState(false);
+  const startConnect = useStartConnect("chatgpt", repoId);
+  const [started, setStarted] = useState<ConnectStartView | null>(null);
+  const [redirectUrl, setRedirectUrl] = useState("");
+  const [completing, setCompleting] = useState(false);
+  const pendingTab = useRef<Window | null>(null);
+
+  useConnectedElsewhere((provider) => {
+    if (provider === "chatgpt") {
+      toast.success("ChatGPT plan connected");
+      onClose();
+    }
+  });
 
   const form = useConnectForm("chatgpt", async (value) => {
-    if (session === null) {
-      toast.error("Sign in with ChatGPT first");
+    const tab = pendingTab.current;
+    pendingTab.current = null;
+    try {
+      const next = await startConnect(value);
+      setStarted(next);
+      if (tab === null) {
+        window.location.assign(next.authorizeUrl);
+      } else {
+        tab.opener = null;
+        tab.location.href = next.authorizeUrl;
+      }
+    } catch (error) {
+      tab?.close();
+      toast.error(errorMessage(error, "Could not start ChatGPT sign-in"));
+    }
+  });
+
+  const complete = async (url: string) => {
+    if (started === null || url.trim() === "" || completing) {
       return;
     }
-    if (value.redirectUrl.trim() === "") {
-      toast.error("Paste the URL your browser was redirected to");
-      return;
-    }
+    setCompleting(true);
     try {
       await api.completeConnect(installationId, {
         provider: "chatgpt",
-        session,
-        redirectUrl: value.redirectUrl.trim(),
-        label: value.label,
-        reviewModel: value.reviewModel,
-        makeDefault: value.makeDefault,
-        ...(repoId === undefined ? {} : { repoId }),
-        ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
+        session: started.session,
+        redirectUrl: url.trim(),
       });
       await invalidate();
       toast.success("ChatGPT plan connected");
       onClose();
     } catch (error) {
       toast.error(errorMessage(error, "Could not connect ChatGPT"));
-    }
-  });
-
-  const openSignIn = async () => {
-    // Open the tab synchronously so popup blockers allow it, then navigate it.
-    const tab = window.open("about:blank", "_blank");
-    setOpening(true);
-    try {
-      const started = await api.startConnect(installationId, { provider: "chatgpt" });
-      setSession(started.session);
-      if (tab === null) {
-        window.location.assign(started.authorizeUrl);
-      } else {
-        tab.opener = null;
-        tab.location.href = started.authorizeUrl;
-      }
-    } catch (error) {
-      tab?.close();
-      toast.error(errorMessage(error, "Could not start ChatGPT sign-in"));
     } finally {
-      setOpening(false);
+      setCompleting(false);
     }
   };
+
+  const pasteFromClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      setRedirectUrl(text);
+      if (looksLikeChatGptRedirect(text)) {
+        await complete(text);
+      }
+    } catch {
+      toast.error("Clipboard access was blocked. Paste the URL into the field instead.");
+    }
+  };
+
+  const pasteStep = (
+    <div className="flex flex-col gap-2">
+      <label htmlFor="chatgpt-redirect" className="text-sm font-medium">
+        Redirected URL
+      </label>
+      <div className="flex gap-2">
+        <input
+          id="chatgpt-redirect"
+          className="flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 font-mono text-xs shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          placeholder="http://127.0.0.1:1455/auth/callback?code=…"
+          value={redirectUrl}
+          onChange={(event) => setRedirectUrl(event.target.value)}
+          onPaste={(event) => {
+            const text = event.clipboardData.getData("text");
+            if (looksLikeChatGptRedirect(text)) {
+              event.preventDefault();
+              setRedirectUrl(text);
+              void complete(text);
+            }
+          }}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          aria-label="Paste from clipboard"
+          onClick={() => void pasteFromClipboard()}
+        >
+          <ClipboardPaste />
+        </Button>
+      </div>
+    </div>
+  );
 
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            <OpenAIIcon className="size-4" />
             Connect ChatGPT plan {repoName === undefined ? "(All repositories)" : `(${repoName})`}
           </DialogTitle>
           <DialogDescription>
@@ -690,52 +749,86 @@ function ChatGptDialog({
             in ChatGPT Settings → Usage.
           </DialogDescription>
         </DialogHeader>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void form.handleSubmit();
-          }}
-        >
-          <FieldGroup>
-            <ol className="flex list-decimal flex-col gap-2 pl-5 text-sm text-muted-foreground">
-              <li>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={opening}
-                  onClick={() => void openSignIn()}
-                >
-                  <ExternalLink />
-                  {session === null ? "Sign in with ChatGPT" : "Open sign-in again"}
-                </Button>
-              </li>
-              <li>
-                Approve access. Your browser then opens{" "}
-                <code className="font-mono text-xs">http://127.0.0.1:1455/auth/callback…</code> and
-                shows an error page. That is expected.
-              </li>
-              <li>Copy the full URL from the address bar and paste it below.</li>
-            </ol>
-            <form.AppField name="redirectUrl">
-              {(field) => (
-                <field.TextField
-                  label="Redirected URL"
-                  placeholder="http://127.0.0.1:1455/auth/callback?code=…"
-                />
+        {started === null ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              // Open the tab inside the submit gesture so popup blockers allow it.
+              pendingTab.current = window.open("about:blank", "_blank");
+              void form.handleSubmit().finally(() => {
+                pendingTab.current?.close();
+                pendingTab.current = null;
+              });
+            }}
+          >
+            <FieldGroup>
+              <ConnectModelFields form={form} provider="chatgpt" />
+            </FieldGroup>
+            <DialogFooter className="mt-6">
+              <Button type="button" variant="ghost" onClick={onClose}>
+                Cancel
+              </Button>
+              <form.AppForm>
+                <form.SubmitButton label="Sign in with ChatGPT" pendingLabel="Opening…" />
+              </form.AppForm>
+            </DialogFooter>
+          </form>
+        ) : (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void complete(redirectUrl);
+            }}
+          >
+            <FieldGroup>
+              {started.returnsToApp ? (
+                <p className="text-sm text-muted-foreground">
+                  Approve access in the new tab. You&apos;ll land back on cucabot and this dialog
+                  closes by itself.
+                </p>
+              ) : (
+                <ol className="flex list-decimal flex-col gap-2 pl-5 text-sm text-muted-foreground">
+                  <li>Approve access in the new tab.</li>
+                  <li>
+                    ChatGPT then sends your browser to{" "}
+                    <code className="font-mono text-xs">127.0.0.1:1455</code>, which shows an error
+                    page because cucabot runs on another machine. That is expected.
+                  </li>
+                  <li>Copy that page&apos;s address and paste it here. It connects right away.</li>
+                </ol>
               )}
-            </form.AppField>
-            <ConnectModelFields form={form} provider="chatgpt" />
-          </FieldGroup>
-          <DialogFooter className="mt-6">
-            <Button type="button" variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-            <form.AppForm>
-              <form.SubmitButton label="Connect" pendingLabel="Connecting…" />
-            </form.AppForm>
-          </DialogFooter>
-        </form>
+              {started.returnsToApp ? (
+                <p className="text-sm text-muted-foreground">
+                  Landed on an error page instead? Paste its address here.
+                </p>
+              ) : null}
+              {pasteStep}
+            </FieldGroup>
+            <DialogFooter className="mt-6">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setStarted(null);
+                  setRedirectUrl("");
+                }}
+              >
+                Start over
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => window.open(started.authorizeUrl, "_blank", "noopener")}
+              >
+                <ExternalLink />
+                Open sign-in again
+              </Button>
+              <Button type="submit" disabled={completing || redirectUrl.trim() === ""}>
+                {completing ? "Connecting…" : "Connect"}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -750,25 +843,10 @@ function OpenRouterDialog({
   readonly repoName: string | undefined;
   readonly onClose: () => void;
 }) {
-  const { installationId } = Route.useParams();
-  const { api } = Route.useRouteContext();
+  const startConnect = useStartConnect("openrouter", repoId);
   const form = useConnectForm("openrouter", async (value) => {
     try {
-      const callback = new URL(window.location.href);
-      callback.searchParams.set("connect", "openrouter");
-      const started = await api.startConnect(installationId, {
-        provider: "openrouter",
-        callbackUrl: callback.toString(),
-      });
-      writePendingOpenRouter({
-        installationId,
-        session: started.session,
-        label: value.label,
-        reviewModel: value.reviewModel,
-        makeDefault: value.makeDefault,
-        ...(repoId === undefined ? {} : { repoId }),
-        ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
-      });
+      const started = await startConnect(value);
       window.location.assign(started.authorizeUrl);
     } catch (error) {
       toast.error(errorMessage(error, "Could not start OpenRouter sign-in"));
@@ -779,12 +857,14 @@ function OpenRouterDialog({
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            <OpenRouterIcon className="size-4" />
             Connect OpenRouter {repoName === undefined ? "(All repositories)" : `(${repoName})`}
           </DialogTitle>
           <DialogDescription>
-            Sign in to OpenRouter and approve cucabot. OpenRouter issues an API key billed to your
-            OpenRouter account; it is encrypted at rest and never shown again.
+            Sign in to OpenRouter and approve cucabot; you come straight back here. OpenRouter
+            issues an API key billed to your OpenRouter account. It is encrypted at rest and never
+            shown again.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -810,19 +890,94 @@ function OpenRouterDialog({
   );
 }
 
+function ConfirmDisconnect({
+  open,
+  title,
+  description,
+  pending,
+  onConfirm,
+  onCancel,
+}: {
+  readonly open: boolean;
+  readonly title: string;
+  readonly description: string;
+  readonly pending: boolean;
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
+}) {
+  return (
+    <AlertDialog open={open} onOpenChange={(next) => (next ? undefined : onCancel())}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            disabled={pending}
+            onClick={(event) => {
+              event.preventDefault();
+              onConfirm();
+            }}
+          >
+            {pending ? "Disconnecting…" : "Disconnect"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+function ConnectedBadge({ children = "Connected" }: { readonly children?: ReactNode }) {
+  return (
+    <Badge variant="outline" className="border-transparent bg-success/15 text-success">
+      {children}
+    </Badge>
+  );
+}
+
 function ConnectCard({
+  provider,
   title,
   description,
   icon,
   isAdmin,
+  connected,
+  inherited,
+  repoId,
   onConnect,
 }: {
+  readonly provider: ConnectProviderId;
   readonly title: string;
   readonly description: string;
   readonly icon: ReactNode;
   readonly isAdmin: boolean;
+  /** Credentials this provider's connect flow created in the current scope. */
+  readonly connected: number;
+  /** Org credentials visible from a repository scope. */
+  readonly inherited: number;
+  readonly repoId: number | undefined;
   readonly onConnect: () => void;
 }) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const invalidate = useInvalidateModels();
+  const [confirming, setConfirming] = useState(false);
+  const disconnect = useMutation({
+    mutationFn: () =>
+      api.disconnectProvider(installationId, {
+        provider,
+        ...(repoId === undefined ? {} : { repoId }),
+      }),
+    onSuccess: async () => {
+      await invalidate();
+      toast.success(`${title} disconnected`);
+      setConfirming(false);
+    },
+    onError: (error) => toast.error(error.message),
+  });
   return (
     <Card>
       <CardHeader className="flex flex-row items-center gap-3 space-y-0">
@@ -830,13 +985,45 @@ function ConnectCard({
           {icon}
         </div>
         <div className="flex-1">
-          <CardTitle className="text-sm">{title}</CardTitle>
+          <CardTitle className="flex items-center gap-2 text-sm">
+            {title}
+            {connected > 0 ? (
+              <ConnectedBadge />
+            ) : inherited > 0 ? (
+              <ConnectedBadge>Inherited from org</ConnectedBadge>
+            ) : null}
+          </CardTitle>
           <CardDescription className="text-xs">{description}</CardDescription>
         </div>
-        <AdminButton isAdmin={isAdmin} size="sm" variant="outline" onClick={onConnect}>
-          Connect
-        </AdminButton>
+        <div className="flex items-center gap-2">
+          {connected > 0 ? (
+            <AdminButton
+              isAdmin={isAdmin}
+              size="sm"
+              variant="ghost"
+              onClick={() => setConfirming(true)}
+            >
+              <Unplug />
+              Disconnect
+            </AdminButton>
+          ) : null}
+          <AdminButton isAdmin={isAdmin} size="sm" variant="outline" onClick={onConnect}>
+            {connected > 0 ? "Add another" : "Connect"}
+          </AdminButton>
+        </div>
       </CardHeader>
+      <ConfirmDisconnect
+        open={confirming}
+        title={`Disconnect ${title}?`}
+        description={
+          provider === "chatgpt"
+            ? `Removes ${connected === 1 ? "the ChatGPT credential" : `all ${connected} ChatGPT credentials`} in this scope and revokes cucabot's access to your ChatGPT plan.`
+            : `Removes ${connected === 1 ? "the OpenRouter key" : `all ${connected} OpenRouter keys`} created by signing in, in this scope. You can also delete the key in your OpenRouter settings.`
+        }
+        pending={disconnect.isPending}
+        onConfirm={() => disconnect.mutate()}
+        onCancel={() => setConfirming(false)}
+      />
     </Card>
   );
 }
@@ -854,8 +1041,12 @@ function ConnectedAccountCard({
   readonly icon: ReactNode;
   readonly connected: boolean;
 }) {
-  const { authClient } = Route.useRouteContext();
+  const { authClient, api } = Route.useRouteContext();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const invalidate = useInvalidateModels();
   const [connecting, setConnecting] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const connect = async () => {
     setConnecting(true);
     try {
@@ -865,6 +1056,18 @@ function ConnectedAccountCard({
       setConnecting(false);
     }
   };
+  const disconnect = useMutation({
+    mutationFn: () => api.unlinkAccount(provider),
+    onSuccess: async () => {
+      // `me` has no observer (the layout loader reads it), so refetch it explicitly.
+      await queryClient.invalidateQueries({ queryKey: queryKeys.me, refetchType: "all" });
+      await Promise.all([invalidate(), router.invalidate()]);
+      toast.success(`${provider === "github" ? "GitHub" : "Google"} account disconnected`);
+      setConfirming(false);
+    },
+    onError: (error) => toast.error(error.message),
+  });
+  const accountName = provider === "github" ? "GitHub" : "Google";
   return (
     <Card>
       <CardHeader className="flex flex-row items-center gap-3 space-y-0">
@@ -874,18 +1077,34 @@ function ConnectedAccountCard({
         <div className="flex-1">
           <CardTitle className="flex items-center gap-2 text-sm">
             {title}
-            {connected ? (
-              <Badge variant="outline" className="border-transparent bg-success/15 text-success">
-                Connected
-              </Badge>
-            ) : null}
+            {connected ? <ConnectedBadge /> : null}
           </CardTitle>
           <CardDescription className="text-xs">{description}</CardDescription>
         </div>
-        <Button size="sm" variant="outline" disabled={connecting} onClick={() => void connect()}>
-          {connected ? "Reconnect" : "Connect"}
-        </Button>
+        <div className="flex items-center gap-2">
+          {connected ? (
+            <Button size="sm" variant="ghost" onClick={() => setConfirming(true)}>
+              <Unplug />
+              Disconnect
+            </Button>
+          ) : null}
+          <Button size="sm" variant="outline" disabled={connecting} onClick={() => void connect()}>
+            {connected ? "Reconnect" : "Connect"}
+          </Button>
+        </div>
       </CardHeader>
+      <ConfirmDisconnect
+        open={confirming}
+        title={`Disconnect your ${accountName} account?`}
+        description={
+          provider === "github"
+            ? "Model credentials that use your GitHub account are removed in every organization. cucabot also needs GitHub to list your installations, so sign in with GitHub again to sync them later."
+            : "Model credentials that use your Google account (Vertex AI) are removed in every organization."
+        }
+        pending={disconnect.isPending}
+        onConfirm={() => disconnect.mutate()}
+        onCancel={() => setConfirming(false)}
+      />
     </Card>
   );
 }
@@ -1021,28 +1240,31 @@ const credentialColumns = (
       cell: ({ row }) => {
         const inherited = repo !== undefined && row.original.repoId === null;
         return (
-          <div className="flex flex-col gap-0.5">
-            <div className="flex items-center gap-2">
-              <span className="font-medium">{row.original.label}</span>
-              {row.original.isDefault ? (
-                <Badge variant="outline" className="border-transparent bg-brand-soft text-xs">
-                  Default
-                </Badge>
-              ) : null}
-              {inherited ? (
-                <Badge variant="outline" className="text-[11px] text-muted-foreground">
-                  Inherited from org
-                </Badge>
-              ) : null}
+          <div className="flex items-center gap-3">
+            <ProviderIcon provider={row.original.provider} className="size-4 shrink-0" />
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <span className="font-medium">{row.original.label}</span>
+                {row.original.isDefault ? (
+                  <Badge variant="outline" className="border-transparent bg-brand-soft text-xs">
+                    Default
+                  </Badge>
+                ) : null}
+                {inherited ? (
+                  <Badge variant="outline" className="text-[11px] text-muted-foreground">
+                    Inherited from org
+                  </Badge>
+                ) : null}
+              </div>
+              <span className="text-xs text-muted-foreground">
+                {PROVIDER_LABELS[row.original.provider]} ·{" "}
+                {row.original.kind === "account"
+                  ? `Connected account${row.original.options["account"] === undefined ? "" : ` · ${row.original.options["account"]}`}`
+                  : row.original.options["connectedVia"] === "oauth"
+                    ? "Connected via OAuth"
+                    : "API key"}
+              </span>
             </div>
-            <span className="text-xs text-muted-foreground">
-              {PROVIDER_LABELS[row.original.provider]} ·{" "}
-              {row.original.kind === "account"
-                ? `Connected account${row.original.options["account"] === undefined ? "" : ` · ${row.original.options["account"]}`}`
-                : row.original.options["connectedVia"] === "oauth"
-                  ? "Connected via OAuth"
-                  : "API key"}
-            </span>
           </div>
         );
       },
@@ -1115,7 +1337,21 @@ function ModelsPage() {
   const repoName = activeRepo === undefined ? undefined : `${activeRepo.owner}/${activeRepo.name}`;
 
   const [dialog, setDialog] = useState<Dialogs>(null);
-  useCompleteOpenRouterConnect();
+  useConnectOutcome();
+  useConnectedElsewhere(() => void invalidate());
+  const scopeRepoId = activeRepo?.id ?? null;
+  const connectCounts = (provider: ConnectProviderId) => {
+    const created = credentials.filter(
+      (credential) =>
+        credential.provider === provider &&
+        (provider === "chatgpt" || credential.options["connectedVia"] === "oauth"),
+    );
+    return {
+      connected: created.filter((credential) => credential.repoId === scopeRepoId).length,
+      inherited: created.filter((credential) => scopeRepoId !== null && credential.repoId === null)
+        .length,
+    };
+  };
   const [removing, setRemoving] = useState<CredentialView | null>(null);
   const linked = useMemo(
     () => new Set(me.linkedAccounts.map((account) => account.provider)),
@@ -1181,21 +1417,27 @@ function ModelsPage() {
           provider="google"
           title="Google Vertex AI"
           description="Use Gemini models through your Google Cloud project."
-          icon={<GoogleIcon className="size-5" />}
+          icon={<GoogleCloudIcon className="size-5" />}
           connected={linked.has("google")}
         />
         <ConnectCard
+          provider="chatgpt"
           title="ChatGPT plan"
           description="Review with OpenAI models on your ChatGPT Plus or Pro plan."
-          icon={<Sparkles className="size-5" />}
+          icon={<OpenAIIcon className="size-5" />}
           isAdmin={isAdmin}
+          repoId={activeRepo?.id}
+          {...connectCounts("chatgpt")}
           onConnect={() => setDialog("chatgpt")}
         />
         <ConnectCard
+          provider="openrouter"
           title="OpenRouter"
           description="Sign in to OpenRouter instead of pasting an API key."
-          icon={<Network className="size-5" />}
+          icon={<OpenRouterIcon className="size-5" />}
           isAdmin={isAdmin}
+          repoId={activeRepo?.id}
+          {...connectCounts("openrouter")}
           onConnect={() => setDialog("openrouter")}
         />
       </div>

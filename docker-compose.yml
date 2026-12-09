@@ -28,6 +28,8 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-cucabot}:${POSTGRES_PASSWORD:-cucabot}@postgres:5432/${POSTGRES_DB:-cucabot}
       PORT: "3000"
       CUCABOT_CACHE_DIR: /data/cache
+      # The ChatGPT sign-in relay binds the container's loopback, which the host browser can't reach.
+      CHATGPT_CALLBACK_RELAY: "false"
     ports:
       - "127.0.0.1:${SERVER_PORT:-3000}:3000"
     volumes:

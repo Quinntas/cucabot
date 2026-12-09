@@ -9,19 +9,28 @@ import { CredentialError } from "./errors.ts";
  * ChatGPT follows OpenAI's "Sign in with ChatGPT" plan-usage flow for
  * open-source apps (https://developers.openai.com/siwc): a dynamic client
  * registration through `dynamic_agent_client`, PKCE, and a fixed `127.0.0.1`
- * loopback redirect. A self-hosted server cannot receive that redirect, so the
- * user pastes the redirected URL back into the dashboard; the PKCE verifier
- * never leaves the server.
+ * loopback redirect. When the browser runs on the same machine as the server,
+ * a loopback relay forwards that redirect to `/api/connect/callback/chatgpt`;
+ * otherwise the user pastes the redirected URL back into the dashboard. The
+ * PKCE verifier never leaves the server.
  *
  * OpenRouter uses its PKCE flow (https://openrouter.ai/docs/guides/overview/auth/oauth)
- * which returns a user-controlled API key.
+ * which returns a user-controlled API key. It redirects straight back to
+ * `/api/connect/callback/openrouter`.
+ *
+ * In both cases the sealed session travels in an HttpOnly cookie, binding the
+ * callback to the browser that started the flow.
  */
 
 export const CHATGPT_ISSUER = "https://auth.openai.com";
 export const CHATGPT_AUTHORIZE_URL = "https://auth.openai.com/api/accounts/authorize";
 export const CHATGPT_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
+export const CHATGPT_REVOKE_URL = "https://auth.openai.com/api/accounts/oauth/revoke";
 export const CHATGPT_RESOURCE = "https://api.openai.com/v1";
-export const CHATGPT_REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
+export const CHATGPT_LOOPBACK_HOST = "127.0.0.1";
+export const CHATGPT_LOOPBACK_PORT = 1455;
+export const CHATGPT_LOOPBACK_PATH = "/auth/callback";
+export const CHATGPT_REDIRECT_URI = `http://${CHATGPT_LOOPBACK_HOST}:${CHATGPT_LOOPBACK_PORT}${CHATGPT_LOOPBACK_PATH}`;
 export const CHATGPT_REGISTRATION_CLIENT_ID = "dynamic_agent_client";
 /** Scope that lets requests draw on the user's ChatGPT plan allowance. */
 export const CHATGPT_PLAN_SCOPE = "chatgpt.tokens.use.direct";
@@ -38,6 +47,14 @@ export const OPENROUTER_AUTHORIZE_URL = "https://openrouter.ai/auth";
 export const OPENROUTER_KEYS_URL = "https://openrouter.ai/api/v1/auth/keys";
 /** Query parameter we add to the OpenRouter callback URL to bind it to a session. */
 export const OPENROUTER_STATE_PARAM = "cucabot_state";
+
+/** Server path the providers (or the ChatGPT loopback relay) send the browser back to. */
+export const connectCallbackPath = (provider: ConnectProviderId): string =>
+  `/api/connect/callback/${provider}`;
+
+/** Cookie holding the sealed session of a started connect flow. */
+export const connectCookieName = (provider: ConnectProviderId): string =>
+  `cucabot_connect_${provider.replace(/[^a-z]/g, "")}`;
 
 /** How long a started connect flow stays valid. */
 export const CONNECT_SESSION_TTL_MS = 15 * 60_000;
@@ -64,6 +81,16 @@ export const randomToken = (): string => randomBytes(32).toString("base64url");
 export const pkceChallenge = (verifier: string): string =>
   createHash("sha256").update(verifier).digest("base64url");
 
+/** The credential to create once a connect flow finishes. */
+export const ConnectTarget = Schema.Struct({
+  repoId: Schema.optionalKey(Schema.Number),
+  label: Schema.String,
+  reviewModel: Schema.String,
+  fastModel: Schema.optionalKey(Schema.String),
+  makeDefault: Schema.optionalKey(Schema.Boolean),
+});
+export type ConnectTarget = typeof ConnectTarget.Type;
+
 /** Server-side state of a started connect flow, sealed with the Vault while in transit. */
 export const ConnectSession = Schema.Struct({
   provider: ConnectProviderId,
@@ -75,8 +102,16 @@ export const ConnectSession = Schema.Struct({
   hostId: Schema.optionalKey(Schema.String),
   redirectUri: Schema.String,
   expiresAt: Schema.Number,
+  target: ConnectTarget,
 });
 export type ConnectSession = typeof ConnectSession.Type;
+
+/** Who started a connect flow, and the credential it should create. */
+export interface ConnectOwner {
+  readonly installationId: number;
+  readonly userId: string;
+  readonly target: ConnectTarget;
+}
 
 /** Rotating ChatGPT plan tokens stored (encrypted) in `model_credentials.ciphertext`. */
 export const ChatGptTokens = Schema.Struct({
@@ -113,14 +148,11 @@ export const parseChatGptTokens = (json: string): Option.Option<ChatGptTokens> =
 const query = (params: ReadonlyArray<readonly [string, string]>): string =>
   params.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
 
-export const newChatGptSession = (
-  installationId: number,
-  userId: string,
-  now: number,
-): ConnectSession => ({
+export const newChatGptSession = (owner: ConnectOwner, now: number): ConnectSession => ({
   provider: "chatgpt",
-  installationId,
-  userId,
+  installationId: owner.installationId,
+  userId: owner.userId,
+  target: owner.target,
   verifier: randomToken(),
   state: randomToken(),
   nonce: randomToken(),
@@ -153,21 +185,32 @@ export const openRouterCallbackUrl = (callbackUrl: string, state: string): strin
 };
 
 export const newOpenRouterSession = (
-  installationId: number,
-  userId: string,
+  owner: ConnectOwner,
   callbackUrl: string,
   now: number,
 ): ConnectSession => {
   const state = randomToken();
   return {
     provider: "openrouter",
-    installationId,
-    userId,
+    installationId: owner.installationId,
+    userId: owner.userId,
+    target: owner.target,
     verifier: randomToken(),
     state,
     redirectUri: openRouterCallbackUrl(callbackUrl, state),
     expiresAt: now + CONNECT_SESSION_TTL_MS,
   };
+};
+
+/**
+ * Pure: where the ChatGPT loopback relay forwards a request that hit
+ * `127.0.0.1:1455`, or `undefined` for anything but the sign-in callback.
+ */
+export const chatGptRelayLocation = (requestUrl: string, publicUrl: string): string | undefined => {
+  const url = new URL(requestUrl, CHATGPT_REDIRECT_URI);
+  return url.pathname === CHATGPT_LOOPBACK_PATH
+    ? `${publicUrl}${connectCallbackPath("chatgpt")}${url.search}`
+    : undefined;
 };
 
 /** Pure: OpenRouter PKCE authorize URL. */
@@ -454,6 +497,27 @@ export const refreshChatGptTokens = (
     }
     return yield* toTokens(response.value, tokens, now);
   });
+
+/**
+ * Revokes a ChatGPT refresh token so the app disappears from the user's ChatGPT
+ * connected apps. Best effort: an already-invalid token also returns 200.
+ */
+export const revokeChatGptTokens = (tokens: ChatGptTokens): Effect.Effect<void, CredentialError> =>
+  postForm(CHATGPT_REVOKE_URL, {
+    token: tokens.refreshToken,
+    token_type_hint: "refresh_token",
+    client_id: tokens.clientId,
+  }).pipe(
+    Effect.flatMap((result) =>
+      result.status === 200
+        ? Effect.void
+        : Effect.fail(
+            new CredentialError({
+              message: `Could not revoke the ChatGPT token (${oauthErrorCode(result.body) ?? `HTTP ${result.status}`})`,
+            }),
+          ),
+    ),
+  );
 
 /** Exchanges an OpenRouter PKCE code for a user-controlled API key. */
 export const exchangeOpenRouterCode = (

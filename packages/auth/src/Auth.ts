@@ -46,6 +46,8 @@ export interface CreatedCliToken extends CliTokenRecord {
   readonly token: string;
 }
 
+export type UnlinkResult = "unlinked" | "not_linked" | "last_account";
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const hashCliToken = (token: string): string =>
@@ -80,6 +82,12 @@ export class Auth extends Context.Service<
       userId: string,
       providerId: string,
     ): Effect.Effect<Option.Option<LinkedAccount>, DbError>;
+    /**
+     * Unlinks a social provider from the user. Model credentials bound to that
+     * account are deleted with it (foreign key cascade). The last linked
+     * account can't be removed, since the user could no longer sign in.
+     */
+    unlinkAccount(userId: string, providerId: string): Effect.Effect<UnlinkResult, DbError>;
     createCliToken(input: {
       readonly userId: string;
       readonly label: string;
@@ -189,6 +197,23 @@ export class Auth extends Context.Service<
             Effect.mapError(dbError),
           );
 
+      const unlinkAccount = (userId: string, providerId: string) =>
+        Effect.gen(function* () {
+          const accounts = yield* listAccounts(userId);
+          const target = accounts.filter((linked) => linked.providerId === providerId);
+          if (target.length === 0) {
+            return "not_linked" as const;
+          }
+          if (target.length === accounts.length) {
+            return "last_account" as const;
+          }
+          yield* db
+            .delete(account)
+            .where(and(eq(account.userId, userId), eq(account.providerId, providerId)))
+            .pipe(Effect.mapError(dbError));
+          return "unlinked" as const;
+        });
+
       const createCliToken = (input: {
         readonly userId: string;
         readonly label: string;
@@ -259,6 +284,7 @@ export class Auth extends Context.Service<
         accessToken,
         listAccounts,
         findAccount,
+        unlinkAccount,
         createCliToken,
         listCliTokens,
         revokeCliToken,

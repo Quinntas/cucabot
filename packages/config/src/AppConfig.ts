@@ -58,6 +58,12 @@ export interface AppConfigShape {
   readonly fallbackModel: Option.Option<FallbackModelSettings>;
   readonly billing?: BillingSettings;
   readonly superAdminEmails?: ReadonlyArray<string>;
+  /**
+   * Listen on ChatGPT's fixed loopback callback (127.0.0.1:1455) and forward the
+   * sign-in back to this server, so connecting a ChatGPT plan needs no paste
+   * step. Only works when the browser runs on the same machine as the server.
+   */
+  readonly chatgptCallbackRelay?: boolean;
   readonly worker: {
     readonly concurrency: number;
     readonly pollIntervalMillis: number;
@@ -123,15 +129,27 @@ const billingConfig: Config.Config<BillingSettings> = Config.all({
   })),
 );
 
+/** Pure: whether a public URL points at this machine (localhost or a loopback IP). */
+export const isLoopbackUrl = (value: string): boolean => {
+  try {
+    const host = new URL(value).hostname;
+    return host === "localhost" || host === "[::1]" || host.startsWith("127.");
+  } catch {
+    return false;
+  }
+};
+
+const publicUrlConfig = Config.String("PUBLIC_URL").pipe(
+  Config.withDefault("http://localhost:3000"),
+  Config.map((value) => value.trim().replace(/\/+$/, "")),
+);
+
 export const appConfig: Config.Config<AppConfigShape> = Config.all({
   role: Config.Literals(["server", "worker", "all"], "CUCABOT_ROLE").pipe(
     Config.withDefault<Role>("all"),
   ),
   port: Config.Port("PORT").pipe(Config.withDefault(3000)),
-  publicUrl: Config.String("PUBLIC_URL").pipe(
-    Config.withDefault("http://localhost:3000"),
-    Config.map((value) => value.trim().replace(/\/+$/, "")),
-  ),
+  publicUrl: publicUrlConfig,
   trustedOrigins: Config.String("TRUSTED_ORIGINS").pipe(
     Config.withDefault(""),
     Config.map((value) =>
@@ -156,6 +174,14 @@ export const appConfig: Config.Config<AppConfigShape> = Config.all({
         .split(",")
         .map((email) => email.trim().toLowerCase())
         .filter((email) => email.length > 0),
+    ),
+  ),
+  chatgptCallbackRelay: Config.all({
+    explicit: Config.option(Config.Boolean("CHATGPT_CALLBACK_RELAY")),
+    publicUrl: publicUrlConfig,
+  }).pipe(
+    Config.map(({ explicit, publicUrl }) =>
+      Option.getOrElse(explicit, () => isLoopbackUrl(publicUrl)),
     ),
   ),
   worker: Config.all({

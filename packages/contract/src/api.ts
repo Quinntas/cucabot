@@ -303,35 +303,53 @@ export const AccountCredentialInput = Schema.Struct({
 });
 export type AccountCredentialInput = typeof AccountCredentialInput.Type;
 
+const BoundedString = (max: number) => Schema.String.check(Schema.isMaxLength(max));
+
 /**
- * Starts an OAuth connect flow. `callbackUrl` is where OpenRouter sends the
- * browser back; ChatGPT always redirects to its fixed loopback callback.
+ * Starts an OAuth connect flow for the credential described here. The provider
+ * sends the browser back to `/api/connect/callback/:provider`, which stores
+ * the credential and redirects to the Models page.
  */
 export const ConnectStartInput = Schema.Struct({
   provider: ConnectProviderId,
-  callbackUrl: Schema.optionalKey(Schema.String),
+  repoId: Schema.optionalKey(Nullable(Schema.Number)),
+  // Bounded because the sealed session (with these fields) travels in a cookie.
+  label: Schema.NonEmptyString.check(Schema.isMaxLength(100)),
+  reviewModel: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+  fastModel: Schema.optionalKey(BoundedString(200)),
+  makeDefault: Schema.optionalKey(Schema.Boolean),
 });
 export type ConnectStartInput = typeof ConnectStartInput.Type;
 
-/** `session` is an opaque, encrypted, short-lived token to send back on completion. */
+/**
+ * `session` is an opaque, encrypted, short-lived token (also set as an HttpOnly
+ * cookie). `returnsToApp` is false only for ChatGPT without the loopback relay:
+ * the user then pastes the redirected URL into `completeConnect`.
+ */
 export const ConnectStartView = Schema.Struct({
   authorizeUrl: Schema.String,
   session: Schema.String,
+  returnsToApp: Schema.Boolean,
 });
 export type ConnectStartView = typeof ConnectStartView.Type;
 
 /** Finishes a connect flow with the URL the provider redirected the browser to. */
 export const ConnectCompleteInput = Schema.Struct({
-  repoId: Schema.optionalKey(Nullable(Schema.Number)),
   provider: ConnectProviderId,
   session: Schema.NonEmptyString,
   redirectUrl: Schema.NonEmptyString,
-  label: Schema.NonEmptyString,
-  reviewModel: Schema.NonEmptyString,
-  fastModel: Schema.optionalKey(Schema.String),
-  makeDefault: Schema.optionalKey(Schema.Boolean),
 });
 export type ConnectCompleteInput = typeof ConnectCompleteInput.Type;
+
+/** Removes the credentials a connect flow created in one scope (omit `repoId` for the org). */
+export const ConnectDisconnectInput = Schema.Struct({
+  provider: ConnectProviderId,
+  repoId: Schema.optionalKey(Nullable(Schema.Number)),
+});
+export type ConnectDisconnectInput = typeof ConnectDisconnectInput.Type;
+
+export const Disconnected = Schema.Struct({ removed: Schema.Number });
+export type Disconnected = typeof Disconnected.Type;
 
 export const MemoryPatch = Schema.Struct({
   pattern: Schema.optionalKey(Schema.NonEmptyString),

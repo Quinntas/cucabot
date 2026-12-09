@@ -7,7 +7,10 @@ import {
   type ChatGptTokens,
   chatGptAuthorizeUrl,
   chatGptNeedsRefresh,
+  chatGptRelayLocation,
   checkIdToken,
+  connectCallbackPath,
+  connectCookieName,
   newChatGptSession,
   newOpenRouterSession,
   OPENROUTER_STATE_PARAM,
@@ -20,6 +23,12 @@ import {
 
 const NOW = 1_800_000_000_000;
 
+const OWNER = {
+  installationId: 42,
+  userId: "user-1",
+  target: { label: "Plan", reviewModel: "gpt-6.2-sol", repoId: 7 },
+};
+
 const idToken = (claims: Record<string, unknown>) =>
   [
     Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url"),
@@ -28,7 +37,7 @@ const idToken = (claims: Record<string, unknown>) =>
   ].join(".");
 
 describe("chatgpt oauth", () => {
-  const session = newChatGptSession(42, "user-1", NOW);
+  const session = newChatGptSession(OWNER, NOW);
 
   test("authorize URL carries the plan-usage registration parameters", () => {
     const url = new URL(chatGptAuthorizeUrl(session, "cucabot"));
@@ -133,15 +142,15 @@ describe("chatgpt oauth", () => {
 
 describe("openrouter oauth", () => {
   const session = newOpenRouterSession(
-    42,
-    "user-1",
-    "https://app.example.com/42/models?repo=7",
+    OWNER,
+    `https://app.example.com${connectCallbackPath("openrouter")}`,
     NOW,
   );
 
-  test("callback URL keeps the dashboard query and adds the session state", () => {
+  test("callback URL points at the server callback and adds the session state", () => {
     const callback = new URL(session.redirectUri);
-    expect(callback.searchParams.get("repo")).toBe("7");
+    expect(callback.pathname).toBe("/api/connect/callback/openrouter");
+    expect(session.target.repoId).toBe(7);
     expect(callback.searchParams.get(OPENROUTER_STATE_PARAM)).toBe(session.state);
     const authorize = new URL(openRouterAuthorizeUrl(session));
     expect(authorize.origin + authorize.pathname).toBe("https://openrouter.ai/auth");
@@ -158,5 +167,24 @@ describe("openrouter oauth", () => {
     back.searchParams.set(OPENROUTER_STATE_PARAM, "forged");
     const exit = await Effect.runPromiseExit(readOpenRouterCallback(session, back.toString()));
     expect(Exit.isFailure(exit)).toBe(true);
+  });
+});
+
+describe("connect helpers", () => {
+  test("cookie names are per provider and cookie-safe", () => {
+    expect(connectCookieName("chatgpt")).toBe("cucabot_connect_chatgpt");
+    expect(connectCookieName("openrouter")).toBe("cucabot_connect_openrouter");
+  });
+
+  test("the loopback relay forwards only the ChatGPT callback, keeping its query", () => {
+    expect(
+      chatGptRelayLocation(
+        "http://127.0.0.1:1455/auth/callback?code=c&state=s&client_id=x",
+        "http://localhost:3000",
+      ),
+    ).toBe("http://localhost:3000/api/connect/callback/chatgpt?code=c&state=s&client_id=x");
+    expect(chatGptRelayLocation("http://127.0.0.1:1455/other", "http://localhost:3000")).toBe(
+      undefined,
+    );
   });
 });

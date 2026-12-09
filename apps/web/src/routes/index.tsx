@@ -41,7 +41,7 @@ import {
   SecurityShieldBadge,
 } from "#components/marketing/illustrations";
 import { PublicLayout } from "#components/marketing/public-shell";
-import { GitHubIcon, GoogleIcon } from "#components/provider-icons";
+import { GitHubIcon, GoogleCloudIcon, ProviderIcon } from "#components/provider-icons";
 import {
   CLI_SNIPPETS,
   LANDING_FAQS,
@@ -612,8 +612,12 @@ function LandingPage() {
               <CardContent>
                 <ul className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
                   {SUPPORTED_PROVIDERS.map((provider) => (
-                    <li key={provider.name} className="truncate">
-                      <span className="font-medium text-foreground">{provider.name}</span>
+                    <li key={provider.name} className="flex min-w-0 items-center gap-1.5">
+                      <ProviderIcon
+                        provider={provider.provider}
+                        className="size-3.5 shrink-0 text-foreground"
+                      />
+                      <span className="truncate font-medium text-foreground">{provider.name}</span>
                     </li>
                   ))}
                 </ul>
@@ -622,7 +626,7 @@ function LandingPage() {
                     <GitHubIcon className="size-3.5 text-foreground" /> GitHub Models
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <GoogleIcon className="size-3.5" /> Google Vertex AI
+                    <GoogleCloudIcon className="size-3.5" /> Google Vertex AI
                   </span>
                 </div>
               </CardContent>
