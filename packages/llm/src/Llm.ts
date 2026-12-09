@@ -3,8 +3,10 @@ import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai-compat";
 import type { ResolvedCredential } from "@cucabot/credentials";
 import { Duration, Effect, Option, Schedule, Schema } from "effect";
 import type { AiError, LanguageModel } from "effect/ai";
-import type { HttpClient } from "effect/http";
+import { HttpClient, HttpClientRequest } from "effect/http";
+import { randomUUID } from "node:crypto";
 import { endpointFor } from "./endpoints.ts";
+import { makeResponsesLanguageModel } from "./responses.ts";
 
 export class LlmError extends Schema.TaggedError<LlmError>()("LlmError", {
   model: Schema.String,
@@ -141,6 +143,16 @@ const messages = (input: PromptInput) =>
     { role: "user", content: input.prompt },
   ] as const;
 
+/**
+ * Extra request headers per provider. OpenCode Go only serves coding-agent
+ * traffic that names its client and sends a stable session per conversation;
+ * one `Llm` handle backs one job, so it gets one session id.
+ */
+const providerHeaders = (credential: ResolvedCredential): Readonly<Record<string, string>> =>
+  credential.provider === "opencode-go"
+    ? { "user-agent": "cucabot/1.0", "x-opencode-session": randomUUID() }
+    : {};
+
 /** Builds the Effect AI `LanguageModel` for a credential and model name. */
 export const makeLanguageModel = (
   credential: ResolvedCredential,
@@ -148,22 +160,37 @@ export const makeLanguageModel = (
 ): Effect.Effect<LanguageModel.LanguageModel, never, HttpClient.HttpClient> => {
   const endpoint = endpointFor(credential);
   const apiKey = Option.getOrUndefined(credential.token);
-  return endpoint.api === "anthropic"
-    ? AnthropicClient.make({ apiKey, apiUrl: endpoint.url }).pipe(
+  switch (endpoint.api) {
+    case "anthropic":
+      return AnthropicClient.make({ apiKey, apiUrl: endpoint.url }).pipe(
         Effect.flatMap((client) =>
           AnthropicLanguageModel.make({
             model,
             config: { cache_control: { type: "ephemeral" } },
           }).pipe(Effect.provideService(AnthropicClient.AnthropicClient, client)),
         ),
-      )
-    : OpenAiClient.make({ apiKey, apiUrl: endpoint.url }).pipe(
+      );
+    case "openai-responses":
+      return makeResponsesLanguageModel({ apiUrl: endpoint.url, token: apiKey, model });
+    case "openai-compatible": {
+      const headers = providerHeaders(credential);
+      return OpenAiClient.make({
+        apiKey,
+        apiUrl: endpoint.url,
+        ...(Object.keys(headers).length === 0
+          ? {}
+          : {
+              transformClient: HttpClient.mapRequest(HttpClientRequest.setHeaders(headers)),
+            }),
+      }).pipe(
         Effect.flatMap((client) =>
           OpenAiLanguageModel.make({ model }).pipe(
             Effect.provideService(OpenAiClient.OpenAiClient, client),
           ),
         ),
       );
+    }
+  }
 };
 
 const retryPolicy = { schedule: Schedule.exponential("1 second"), times: 2 } as const;

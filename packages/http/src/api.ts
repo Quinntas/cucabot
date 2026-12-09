@@ -7,6 +7,8 @@ import {
   AddMemberInput,
   AgentRunKind,
   ApiKeyCredentialInput,
+  ConnectCompleteInput,
+  ConnectStartInput,
   CopyBulkInput,
   CopyTargetInput,
   CreateGuidelineInput,
@@ -642,6 +644,48 @@ export const ApiRoutes = Layer.effectDiscard(
             reviewModel: input.reviewModel,
             ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
             ...(input.options === undefined ? {} : { options: input.options }),
+            ...(input.fastModel === undefined ? {} : { fastModel: input.fastModel }),
+            ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
+          });
+          return { id };
+        }),
+        201,
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/credentials/connect/start",
+      respond(
+        Effect.gen(function* () {
+          const { params, session } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(ConnectStartInput);
+          return yield* credentials.beginConnect({
+            provider: input.provider,
+            installationId: params.id,
+            userId: session.userId,
+            ...(input.callbackUrl === undefined ? {} : { callbackUrl: input.callbackUrl }),
+          });
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/credentials/connect/complete",
+      respond(
+        Effect.gen(function* () {
+          const { params, session } = yield* authorize(InstallationParams, "admin");
+          const input = yield* body(ConnectCompleteInput);
+          const id = yield* credentials.connect({
+            installationId: params.id,
+            provider: input.provider,
+            userId: session.userId,
+            session: input.session,
+            redirectUrl: input.redirectUrl,
+            label: input.label,
+            reviewModel: input.reviewModel,
+            ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
             ...(input.fastModel === undefined ? {} : { fastModel: input.fastModel }),
             ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
           });

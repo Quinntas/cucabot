@@ -1,7 +1,7 @@
 # cucabot
 
-A self-hosted AI code reviewer for GitHub. Bring your own model key, or sign in with your
-GitHub (GitHub Models) or Google (Vertex AI) account. It reviews pull requests with a
+A self-hosted AI code reviewer for GitHub. Bring your own model key, sign in with your
+GitHub (GitHub Models) or Google (Vertex AI) account, or connect your ChatGPT Plus/Pro plan. It reviews pull requests with a
 tree-sitter code graph of the repository, learns durable conventions from resolved review threads
 and merged PRs, fixes failing CI, answers questions in PR threads, and ships with a thin Bun CLI
 and Agent Skill.
@@ -115,9 +115,20 @@ agent-readable docs without authentication from:
 
 | Provider | Auth | Notes |
 | --- | --- | --- |
-| `openai`, `anthropic`, `gemini`, `openrouter`, `ollama`, `openai-compatible` | API key (encrypted at rest with `ENCRYPTION_KEY`) | `ollama` needs no key; `openai-compatible` needs a base URL |
+| `openai`, `anthropic`, `gemini`, `openrouter`, `ollama`, `openai-compatible`, `opencode-go` | API key (encrypted at rest with `ENCRYPTION_KEY`) | `ollama` needs no key; `openai-compatible` needs a base URL; `opencode-go` uses an [OpenCode Go](https://opencode.ai/docs/go) Console key (service-account keys suit a shared bot) |
+| `openrouter` | Connect OpenRouter | [OAuth PKCE](https://openrouter.ai/docs/guides/overview/auth/oauth) → a user-controlled OpenRouter API key, stored like any other key |
+| `chatgpt` | Connect ChatGPT plan | [Sign in with ChatGPT plan usage](https://developers.openai.com/siwc) → Responses API billed to the user's Plus/Pro plan allowance |
 | `github-models` | Sign in with GitHub | User token of the GitHub App → `models.github.ai` |
 | `vertex` | Sign in with Google | `cloud-platform` scope (offline) → Vertex AI OpenAI-compatible endpoint (`options.project`, optional `location`) |
+
+**ChatGPT plan.** OpenAI's open-source plan-usage flow only redirects to `http://127.0.0.1:1455/auth/callback`,
+which a self-hosted server cannot receive. On **Models → ChatGPT plan → Connect**, sign in, then paste
+the URL your browser lands on (an error page is expected). The PKCE verifier stays on the server. Tokens
+are encrypted at rest and refreshed under a per-credential Postgres advisory lock, because refresh tokens
+rotate. Requests use `store: false`. Plan limits apply: users can cap the app's weekly share in ChatGPT
+Settings → Usage, and a reached limit fails the job with a clear message. OpenAI's docs cover a user's
+plan on their own machine or server. Check OpenAI's terms before you let one person's plan serve a whole
+organization's reviews.
 
 Each credential stores a `reviewModel` and an optional `fastModel` (summaries, release notes, memory).
 Credentials can be scoped org-wide or per-repository; `.cucabot.json` can also override `models.review` and `models.fast`.

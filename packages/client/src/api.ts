@@ -1,5 +1,8 @@
 import {
   AccountCredentialInput,
+  ConnectCompleteInput,
+  ConnectStartInput,
+  ConnectStartView,
   AddMemberInput,
   AdminInstallationBillingView,
   ApiError as ApiErrorBody,
@@ -204,6 +207,16 @@ export const createApi = (
       request(Created, `${installation(id)}/credentials/account`, {
         method: "POST",
         body: encode(AccountCredentialInput, input),
+      }),
+    startConnect: (id: number, input: ConnectStartInput) =>
+      request(ConnectStartView, `${installation(id)}/credentials/connect/start`, {
+        method: "POST",
+        body: encode(ConnectStartInput, input),
+      }),
+    completeConnect: (id: number, input: ConnectCompleteInput) =>
+      request(Created, `${installation(id)}/credentials/connect/complete`, {
+        method: "POST",
+        body: encode(ConnectCompleteInput, input),
       }),
     setDefaultCredential: (id: number, credentialId: string) =>
       request(Acknowledged, `${installation(id)}/credentials/${credentialId}/default`, {

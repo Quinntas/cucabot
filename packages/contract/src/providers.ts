@@ -1,8 +1,9 @@
 import { Schema } from "effect";
 
 /**
- * Supported model providers. Every route is official: API keys (BYOK) or the
- * user's own GitHub (GitHub Models) / Google (Vertex AI) account via OAuth.
+ * Supported model providers. Every route is official: API keys (BYOK), the
+ * user's own GitHub (GitHub Models) / Google (Vertex AI) account via OAuth, or
+ * a ChatGPT Plus/Pro plan via OpenAI's "Sign in with ChatGPT" plan usage.
  */
 export const ProviderId = Schema.Literals([
   "openai",
@@ -11,8 +12,10 @@ export const ProviderId = Schema.Literals([
   "openrouter",
   "ollama",
   "openai-compatible",
+  "opencode-go",
   "github-models",
   "vertex",
+  "chatgpt",
 ]);
 export type ProviderId = typeof ProviderId.Type;
 
@@ -23,6 +26,7 @@ export const ApiKeyProviderId = Schema.Literals([
   "openrouter",
   "ollama",
   "openai-compatible",
+  "opencode-go",
 ]);
 export type ApiKeyProviderId = typeof ApiKeyProviderId.Type;
 
@@ -31,6 +35,14 @@ export type AccountProviderId = typeof AccountProviderId.Type;
 
 export const isAccountProvider = (provider: ProviderId): provider is AccountProviderId =>
   provider === "github-models" || provider === "vertex";
+
+/**
+ * Providers connected through their own OAuth flow from the Models page.
+ * `chatgpt` stores rotating ChatGPT plan tokens; `openrouter` stores the
+ * user-controlled API key that OpenRouter's PKCE flow issues.
+ */
+export const ConnectProviderId = Schema.Literals(["chatgpt", "openrouter"]);
+export type ConnectProviderId = typeof ConnectProviderId.Type;
 
 /** Better Auth social provider backing an account-based model provider. */
 export const oauthProviderFor = (provider: AccountProviderId): "github" | "google" =>
@@ -48,8 +60,10 @@ export const PROVIDER_LABELS: Readonly<Record<ProviderId, string>> = {
   openrouter: "OpenRouter",
   ollama: "Ollama",
   "openai-compatible": "OpenAI-compatible",
+  "opencode-go": "OpenCode Go",
   "github-models": "GitHub Models",
   vertex: "Google Vertex AI",
+  chatgpt: "ChatGPT plan",
 };
 
 export interface ModelSuggestion {
@@ -375,6 +389,52 @@ export const PROVIDER_MODELS: Readonly<Record<ProviderId, ReadonlyArray<ModelSug
       label: "Gemini 3.1 Pro (Preview)",
       note: "Gemini 3.1 flagship preview via Vertex AI",
       tier: "review",
+    },
+  ],
+  "opencode-go": [
+    {
+      id: "kimi-k3",
+      label: "Kimi K3",
+      note: "Agentic coding via your OpenCode Go plan",
+      tier: "review",
+    },
+    {
+      id: "deepseek-v4-pro",
+      label: "DeepSeek V4 Pro",
+      note: "Deep open-weight review via OpenCode Go",
+      tier: "both",
+    },
+    {
+      id: "qwen3.8-max",
+      label: "Qwen3.8 Max",
+      note: "Large-context review via OpenCode Go",
+      tier: "review",
+    },
+    {
+      id: "qwen3.8-flash",
+      label: "Qwen3.8 Flash",
+      note: "Fast summaries via OpenCode Go",
+      tier: "fast",
+    },
+  ],
+  chatgpt: [
+    {
+      id: "gpt-6.2-sol",
+      label: "GPT-6.2 Sol",
+      note: "Balanced review on your ChatGPT plan",
+      tier: "both",
+    },
+    {
+      id: "gpt-6.2-astra",
+      label: "GPT-6.2 Astra",
+      note: "Flagship review (if your plan includes it)",
+      tier: "review",
+    },
+    {
+      id: "gpt-6-luna",
+      label: "GPT-6 Luna",
+      note: "Light summaries on your ChatGPT plan",
+      tier: "fast",
     },
   ],
 };
