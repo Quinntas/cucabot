@@ -6,7 +6,14 @@ import { Checkout, GitHubApp, makeGitHubClient, type PullRequest } from "@cucabo
 import { Guidelines } from "@cucabot/guidelines";
 import { Insights } from "@cucabot/insights";
 import { Integrations } from "@cucabot/integrations";
-import { type ClaimedJob, CurrentJob, type JobOf, JobQueue } from "@cucabot/jobs";
+import {
+  type ClaimedJob,
+  CurrentJob,
+  type EnqueueOptions,
+  type Job,
+  type JobOf,
+  JobQueue,
+} from "@cucabot/jobs";
 import { addUsage, EMPTY_USAGE, type Llm, LlmError, type LlmUsage, Models } from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
 import { type AgentRunInput, Reviewer, ReviewStore } from "@cucabot/review";
@@ -73,13 +80,18 @@ const meteredLlm = (): Llm => {
 
 const unexpectedRequest = () => Effect.die("Unexpected GitHub request");
 
-/** `claim.owned` turns false when stale recovery requeues the job. */
+/**
+ * `claim.owned` turns false when stale recovery requeues the job, and
+ * `claim.cancelled` also turns true when a newer push or a merge cancels it.
+ */
 const runReviewJob = (
   review: Reviewer["Service"]["review"],
-  claimState: { owned: boolean } = { owned: true },
+  claimState: { owned: boolean; cancelled?: boolean } = { owned: true },
+  reviewJob: JobOf<"ReviewPullRequest"> = job,
 ) => {
   const runs: Array<AgentRunInput> = [];
   const cancelled: Array<unknown> = [];
+  const enqueued: Array<{ job: Job; options: EnqueueOptions | undefined }> = [];
   const client = {
     ...makeGitHubClient({
       request: unexpectedRequest,
@@ -143,17 +155,19 @@ const runReviewJob = (
     Layer.mock(JobQueue, {
       isPullClosed: () => Effect.succeed(false),
       ownsClaim: () => Effect.sync(() => claimState.owned),
-      isReviewCancelled: () => Effect.succeed(false),
+      isReviewCancelled: () => Effect.sync(() => claimState.cancelled === true),
       withReviewLock: (_scope, effect) => effect,
       cancelReviews: (scope) => Effect.sync(() => (cancelled.push(scope), 1)),
+      enqueue: (queued, options) =>
+        Effect.sync(() => (enqueued.push({ job: queued, options }), true)),
     }),
   );
   return Effect.gen(function* () {
     const handlers = yield* makeJobHandlers;
     const exit = yield* Effect.exit(
-      handlers.ReviewPullRequest(job).pipe(Effect.provideService(CurrentJob, claim)),
+      handlers.ReviewPullRequest(reviewJob).pipe(Effect.provideService(CurrentJob, claim)),
     );
-    return { exit, runs, cancelled };
+    return { exit, runs, cancelled, enqueued };
   }).pipe(Effect.provide(layer), Effect.runPromise);
 };
 
@@ -211,5 +225,70 @@ describe("ReviewPullRequest job", () => {
     expect(cancelled).toEqual([]);
     expect(runs).toHaveLength(1);
     expect(runs[0]?.details?.["usage"]).toMatchObject({ calls: 1 });
+  });
+
+  test("a review a newer push cancelled mid-run is recorded as stopped, not failed", async () => {
+    const claimState = { owned: true, cancelled: false };
+    const { exit, runs } = await runReviewJob(
+      (request) =>
+        request.llm.generateText({ system: "", prompt: "pass" }).pipe(
+          // A push cancels the job row while the LLM is working.
+          Effect.tap(() =>
+            Effect.sync(() => {
+              claimState.owned = false;
+              claimState.cancelled = true;
+            }),
+          ),
+          Effect.andThen(Effect.never),
+        ),
+      claimState,
+    );
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      status: "skipped",
+      summary: "review not published",
+      details: { usage: { calls: 1 } },
+    });
+  });
+
+  test("a push review whose head moved queues the current head instead", async () => {
+    const { exit, runs, enqueued } = await runReviewJob(
+      () => Effect.die("the stale commit must not be reviewed"),
+      { owned: true },
+      { ...job, mode: "auto", trigger: "synchronize", headSha: "old", statusKey: null },
+    );
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(runs).toEqual([]);
+    expect(enqueued).toEqual([
+      {
+        job: {
+          _tag: "ReviewPullRequest",
+          installationId: 1,
+          repoId: 10,
+          owner: "acme",
+          repo: "app",
+          number: 7,
+          mode: "auto",
+          trigger: "synchronize",
+          headSha: "abc",
+          statusKey: null,
+        },
+        options: { dedupeKey: "review:10:7:abc" },
+      },
+    ]);
+  });
+
+  test("a superseded manual or opened review does not queue another", async () => {
+    const results = await Promise.all(
+      ["command", "opened"].map((trigger) =>
+        runReviewJob(
+          () => Effect.die("the stale commit must not be reviewed"),
+          { owned: true },
+          { ...job, trigger, headSha: "old" },
+        ),
+      ),
+    );
+    expect(results.map(({ enqueued }) => enqueued)).toEqual([[], []]);
   });
 });

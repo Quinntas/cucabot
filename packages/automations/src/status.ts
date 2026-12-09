@@ -6,18 +6,27 @@ import {
   type RepoCoordinates,
   withMarker,
 } from "@cucabot/github";
+import type { SupersededReview } from "@cucabot/jobs";
 import { exclusionReason } from "@cucabot/review";
-import { Effect, Option } from "effect";
+import { Duration, Effect, Option } from "effect";
 
 export const STATUS_MARKER = "status";
 const REVIEW_STATUS_MARKER = "review-status";
 const reviewStatusMarker = (key: string) => `${REVIEW_STATUS_MARKER}:${encodeURIComponent(key)}`;
+
+/**
+ * How long a push waits before its review starts. Another push in that window
+ * cancels the waiting review and starts a new wait for the newer commit.
+ */
+export const PUSH_REVIEW_DELAY = Duration.seconds(30);
+const pushDelayText = `about ${Duration.toSeconds(PUSH_REVIEW_DELAY)} seconds`;
 
 export type WorkingStatusKind =
   | "pr_open"
   | "review"
   | "rereview"
   | "rereview_full"
+  | "push_review"
   | "summary"
   | "release_notes"
   | "compliance"
@@ -61,6 +70,7 @@ const WORKING_STATUS: Readonly<Record<WorkingStatusKind, string>> = {
   review: "🔍 Reviewing your pull request — usually done in a couple of minutes.",
   rereview: "🔄 Re-reviewing your latest changes — usually done in a couple of minutes.",
   rereview_full: "🔄 Re-reviewing this pull request — usually done in a couple of minutes.",
+  push_review: `🔄 New commits pushed — re-reviewing in ${pushDelayText}. Pushing again before then restarts the wait.`,
   summary: "📝 Generating a PR summary — usually done in under a minute.",
   release_notes: "📝 Drafting release notes — usually done in under a minute.",
   compliance: "🛡️ Running a compliance scan — usually done in a couple of minutes.",
@@ -74,6 +84,27 @@ export const renderWorkingStatus = (kind: WorkingStatusKind): string =>
 
 /** Pure: replaces the working status with a concise notice (e.g. skip or configuration error). */
 export const renderStatusNotice = (message: string): string => withMarker(STATUS_MARKER, message);
+
+const shortSha = (sha: string) => `\`${sha.slice(0, 7)}\``;
+
+/**
+ * Pure: status for a push that cancelled earlier reviews of this PR, naming
+ * the stopped review when one was already running.
+ */
+export const renderSupersededStatus = (
+  headSha: string,
+  superseded: ReadonlyArray<SupersededReview>,
+): string => {
+  const next = `Re-reviewing ${shortSha(headSha)} in ${pushDelayText}.`;
+  const running = superseded.find((review) => review.running);
+  if (running !== undefined) {
+    const of = running.headSha === null ? "" : ` of ${shortSha(running.headSha)}`;
+    return renderStatusNotice(
+      `⏹️ New commits pushed — stopped the in-progress review${of}. ${next}`,
+    );
+  }
+  return renderStatusNotice(`🔄 More commits pushed — restarted the wait. ${next}`);
+};
 
 /**
  * Pure: single source of truth for automatic PR status-comment eligibility,
@@ -97,7 +128,7 @@ export const planPrStatus = (
       ? "pr_open"
       : willReview
         ? trigger === "synchronize"
-          ? "rereview"
+          ? "push_review"
           : "review"
         : "summary";
   return {
@@ -164,6 +195,9 @@ const ownedStatus = (body: string, reviewKey?: string): boolean =>
     ? !hasMarker(REVIEW_STATUS_MARKER, body)
     : hasMarker(reviewStatusMarker(reviewKey), body);
 
+const renderReviewStatus = (body: string, reviewKey: string) =>
+  withMarker(REVIEW_STATUS_MARKER, withMarker(reviewStatusMarker(reviewKey), body));
+
 export const createReviewStatus = (
   client: StatusClient,
   coordinates: RepoCoordinates,
@@ -171,12 +205,18 @@ export const createReviewStatus = (
   body: string,
   reviewKey: string,
 ) =>
-  client.createIssueComment(
-    coordinates,
-    number,
-    withMarker(REVIEW_STATUS_MARKER, withMarker(reviewStatusMarker(reviewKey), body)),
-    { retry: false },
-  );
+  client.createIssueComment(coordinates, number, renderReviewStatus(body, reviewKey), {
+    retry: false,
+  });
+
+/** Rewrites a status comment that `createReviewStatus` posted, keeping its review key. */
+export const editReviewStatus = (
+  client: StatusClient,
+  coordinates: RepoCoordinates,
+  commentId: number,
+  body: string,
+  reviewKey: string,
+) => client.updateIssueComment(coordinates, commentId, renderReviewStatus(body, reviewKey));
 
 /**
  * Posts (or updates) a single sticky status comment authored by this bot on a PR
@@ -250,7 +290,7 @@ export const clearCancelledReviewStatus = (
             (key) =>
               ownedStatus(comment.body, key) &&
               (key !== undefined ||
-                (["pr_open", "review", "rereview", "rereview_full"] as const).some(
+                (["pr_open", "review", "rereview", "rereview_full", "push_review"] as const).some(
                   (kind) => comment.body.trim() === renderWorkingStatus(kind).trim(),
                 )),
           ),

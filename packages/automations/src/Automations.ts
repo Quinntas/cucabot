@@ -8,7 +8,7 @@ import {
   verifySignature,
   WebhookError,
 } from "@cucabot/github";
-import { JobQueue } from "@cucabot/jobs";
+import { JobQueue, type SupersededReview } from "@cucabot/jobs";
 import { ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Context, Effect, Layer, Match, Option, Redacted } from "effect";
@@ -19,8 +19,10 @@ import { type Action, type RepoRef, routeWebhook } from "./route.ts";
 import {
   clearStatusComment,
   createReviewStatus,
+  editReviewStatus,
   isAutoPullTrigger,
   planPrStatus,
+  renderSupersededStatus,
   upsertStatusComment,
 } from "./status.ts";
 
@@ -196,10 +198,16 @@ export class Automations extends Context.Service<
                 );
                 return { status: inserted ? ("executed" as const) : ("deduplicated" as const) };
               }
-              const inserted = yield* queue.enqueue(
-                reviewStatusKey === undefined ? job : { ...job, statusKey: reviewStatusKey },
-                options,
-              );
+              const keyed =
+                reviewStatusKey === undefined ? job : { ...job, statusKey: reviewStatusKey };
+              if (job.trigger === "synchronize") {
+                // A push replaces the PR's earlier automatic reviews, waiting or running.
+                const { inserted, superseded } = yield* queue.replaceReviews(keyed, options);
+                return inserted
+                  ? { status: "executed" as const, superseded }
+                  : { status: "deduplicated" as const };
+              }
+              const inserted = yield* queue.enqueue(keyed, options);
               return { status: inserted ? ("executed" as const) : ("deduplicated" as const) };
             }
             yield* queue.enqueue(job, options);
@@ -279,6 +287,9 @@ export class Automations extends Context.Service<
           let enqueueFailed = false;
           let willReview: boolean | undefined;
           let reviewDeduplicated = false;
+          let superseded:
+            | { readonly headSha: string; readonly reviews: ReadonlyArray<SupersededReview> }
+            | undefined;
           const pullEvent =
             event.value._tag === "PullRequest" ? event.value.payload.action : undefined;
           for (const action of actions) {
@@ -332,6 +343,14 @@ export class Automations extends Context.Service<
                 reviewDeduplicated = true;
               } else if (outcome.status === "executed") {
                 enqueuedTags.add(action.job._tag);
+                if (
+                  "superseded" in outcome &&
+                  outcome.superseded.length > 0 &&
+                  action.job._tag === "ReviewPullRequest" &&
+                  action.job.headSha !== undefined
+                ) {
+                  superseded = { headSha: action.job.headSha, reviews: outcome.superseded };
+                }
               } else if (outcome.status === "failed") {
                 enqueueFailed = true;
               }
@@ -358,6 +377,19 @@ export class Automations extends Context.Service<
                     notified.reviewStatusKey,
                   );
                 }
+              } else if (superseded !== undefined) {
+                // Tell the author their push stopped or restarted the earlier review.
+                yield* editReviewStatus(
+                  client,
+                  coordinates,
+                  notified.commentId,
+                  renderSupersededStatus(superseded.headSha, superseded.reviews),
+                  notified.reviewStatusKey,
+                ).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Could not update the review status comment", cause),
+                  ),
+                );
               }
             } else if (ownerFailed) {
               yield* clearStatusComment(client, coordinates, notified.number, context.botLogin);

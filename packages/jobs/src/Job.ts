@@ -48,6 +48,8 @@ export const ReviewPullRequest = Schema.TaggedStruct("ReviewPullRequest", {
 export const CleanupReview = Schema.TaggedStruct("CleanupReview", {
   ...PullScope,
   orphanedStatusKey: Schema.optionalKey(Schema.String),
+  /** Set when a newer push cancelled the reviews; missing means the PR became ineligible. */
+  reason: Schema.optionalKey(Schema.Literal("superseded")),
 });
 
 export const SummarizePullRequest = Schema.TaggedStruct("SummarizePullRequest", {

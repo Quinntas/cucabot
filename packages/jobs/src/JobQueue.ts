@@ -39,6 +39,26 @@ interface ReviewScope {
 
 type ReviewCleanupScope = Omit<JobOf<"CleanupReview">, "_tag">;
 
+/** A queued or running review that a newer push cancelled. */
+export interface SupersededReview {
+  readonly id: number;
+  readonly headSha: string | null;
+  /** True when a worker had already started the review. */
+  readonly running: boolean;
+}
+
+export interface ReplaceReviewsResult {
+  /** Whether a new job was inserted. False when the PR is closed or the job is a duplicate. */
+  readonly inserted: boolean;
+  readonly superseded: ReadonlyArray<SupersededReview>;
+}
+
+/**
+ * Triggers of automatic reviews, which a newer push may replace. Manual and
+ * after-CI reviews are left alone: they are only dropped at publish time.
+ */
+const SUPERSEDABLE_TRIGGERS = ["opened", "reopened", "ready_for_review", "synchronize"];
+
 /**
  * Result of a heartbeat. `cancelled` means a merge or close cancelled the job,
  * which its handler finishes itself. `lost` means stale recovery requeued the
@@ -72,6 +92,16 @@ export class JobQueue extends Context.Service<
   {
     /** Returns whether this call inserted a new job. */
     enqueue(job: Job, options?: EnqueueOptions): Effect.Effect<boolean, DbError>;
+    /**
+     * Cancels the PR's queued and running automatic reviews of other commits,
+     * then enqueues `job`, all under the review lock. Running copies notice
+     * the cancellation and stop; a cleanup job closes their checks and
+     * status comments.
+     */
+    replaceReviews(
+      job: JobOf<"ReviewPullRequest">,
+      options?: EnqueueOptions,
+    ): Effect.Effect<ReplaceReviewsResult, DbError>;
     claim(limit: number): Effect.Effect<ReadonlyArray<ClaimedJob>, DbError>;
     complete(job: ClaimedJob): Effect.Effect<void, DbError>;
     fail(job: ClaimedJob, error: string, retryable: boolean): Effect.Effect<void, DbError>;
@@ -190,6 +220,54 @@ export class JobQueue extends Context.Service<
               }),
             )
           : insert(job, options);
+
+      const replaceReviews = (job: JobOf<"ReviewPullRequest">, options?: EnqueueOptions) =>
+        withReviewLock(
+          job,
+          Effect.gen(function* () {
+            if (yield* isPullClosed(job)) {
+              return { inserted: false, superseded: [] } satisfies ReplaceReviewsResult;
+            }
+            const superseded: ReadonlyArray<SupersededReview> =
+              job.headSha === undefined
+                ? []
+                : yield* db
+                    .update(jobs)
+                    .set({ status: "cancelled", finishedAt: new Date(), lockedAt: null })
+                    .where(
+                      and(
+                        reviewJobsFor(job),
+                        inArray(jobs.status, ["queued", "running"]),
+                        inArray(sql`${jobs.payload}->>'trigger'`, SUPERSEDABLE_TRIGGERS),
+                        sql`${jobs.payload}->>'headSha' is distinct from ${job.headSha}`,
+                      ),
+                    )
+                    .returning({
+                      id: jobs.id,
+                      headSha: sql<string | null>`${jobs.payload}->>'headSha'`,
+                      // Claiming sets `started_at`; a retry or stale requeue clears it.
+                      running: sql<boolean>`${jobs.startedAt} is not null`,
+                    })
+                    .pipe(Effect.mapError(dbError));
+            if (superseded.length > 0) {
+              const latest = Math.max(...superseded.map((entry) => entry.id));
+              yield* insert(
+                {
+                  _tag: "CleanupReview",
+                  repoId: job.repoId,
+                  number: job.number,
+                  installationId: job.installationId,
+                  owner: job.owner,
+                  repo: job.repo,
+                  reason: "superseded",
+                },
+                { dedupeKey: `cleanup-review:${job.repoId}:${job.number}:${latest}` },
+              );
+            }
+            const inserted = yield* insert(job, options);
+            return { inserted, superseded } satisfies ReplaceReviewsResult;
+          }),
+        );
 
       const reviewArtifactsForClosure = (scope: ReviewScope) =>
         db
@@ -407,6 +485,7 @@ export class JobQueue extends Context.Service<
 
       return JobQueue.of({
         enqueue,
+        replaceReviews,
         claim,
         complete,
         fail,

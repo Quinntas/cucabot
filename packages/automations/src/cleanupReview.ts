@@ -76,7 +76,10 @@ export const cleanupReview = (
                 status: "completed",
                 conclusion: "cancelled",
                 title: "Review cancelled",
-                summary: "The pull request became ineligible while the review was in progress.",
+                summary:
+                  job.reason === "superseded"
+                    ? "A newer commit was pushed while this review was in progress."
+                    : "The pull request became ineligible while the review was in progress.",
               })
               .pipe(
                 Effect.catchIf(

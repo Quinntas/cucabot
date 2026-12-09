@@ -9,7 +9,13 @@ import {
   type WebhookEvent,
   withMarker,
 } from "@cucabot/github";
-import { type JobOf, JobQueue } from "@cucabot/jobs";
+import {
+  type EnqueueOptions,
+  type Job,
+  type JobOf,
+  JobQueue,
+  type SupersededReview,
+} from "@cucabot/jobs";
 import { ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Effect, Layer, Option, Redacted } from "effect";
@@ -20,6 +26,7 @@ import {
   clearStatusComment,
   isoWeek,
   planPrStatus,
+  PUSH_REVIEW_DELAY,
   renderStatusNotice,
   renderWorkingStatus,
   reviewOwnsStatus,
@@ -242,6 +249,23 @@ test("webhook acknowledgments are cleaned up when dedupe or a racing merge rejec
   let runningStatusKey: string | undefined;
   const unverified: Array<{ statusKey: string | null | undefined; dedupeKey: string | undefined }> =
     [];
+  const enqueue = (job: Job, options?: EnqueueOptions) =>
+    Effect.sync(() => {
+      if (job._tag === "CleanupReview") {
+        pendingCleanup.push(job);
+        return true;
+      }
+      if (merged && job._tag === "ReviewPullRequest") return false;
+      if (job._tag === "ReviewPullRequest" && job.needsEligibilityCheck) {
+        unverified.push({ statusKey: job.statusKey, dedupeKey: options?.dedupeKey });
+        return true;
+      }
+      if (job._tag !== "ReviewPullRequest" || runningStatusKey !== undefined) {
+        return false;
+      }
+      runningStatusKey = job.statusKey ?? undefined;
+      return true;
+    });
   const layer = Automations.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -312,23 +336,9 @@ test("webhook acknowledgments are cleaned up when dedupe or a racing merge rejec
                 }),
               ),
             ),
-          enqueue: (job, options) =>
-            Effect.sync(() => {
-              if (job._tag === "CleanupReview") {
-                pendingCleanup.push(job);
-                return true;
-              }
-              if (merged && job._tag === "ReviewPullRequest") return false;
-              if (job._tag === "ReviewPullRequest" && job.needsEligibilityCheck) {
-                unverified.push({ statusKey: job.statusKey, dedupeKey: options?.dedupeKey });
-                return true;
-              }
-              if (job._tag !== "ReviewPullRequest" || runningStatusKey !== undefined) {
-                return false;
-              }
-              runningStatusKey = job.statusKey ?? undefined;
-              return true;
-            }),
+          enqueue,
+          replaceReviews: (job, options) =>
+            enqueue(job, options).pipe(Effect.map((inserted) => ({ inserted, superseded: [] }))),
         }),
       ),
     ),
@@ -373,6 +383,161 @@ test("webhook acknowledgments are cleaned up when dedupe or a racing merge rejec
       expect(pendingCleanup[0]?.orphanedStatusKey).toBeDefined();
       yield* automations.ingest({ event: "pull_request", deliveryId: "merged", body, signature });
       expect(nextId).toBe(103);
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+test("a push that cancels earlier reviews says so in its status comment", async () => {
+  const botUser = { login: context.botLogin, id: 2, type: "Bot" };
+  const comments = new Map<number, string>();
+  let nextId = 100;
+  let superseded: ReadonlyArray<SupersededReview> = [];
+  const replaced: Array<{ job: Job; options: EnqueueOptions | undefined }> = [];
+  const secret = "test-webhook";
+  const date = new Date(pull.created_at);
+  const pushed = { ...pull, head: { ...pull.head, sha: "ccc4444555566667777" } };
+  const client = {
+    ...makeGitHubClient({
+      request: unexpectedRequest,
+      json: unexpectedRequest,
+      text: unexpectedRequest,
+      noContent: unexpectedRequest,
+      paginate: unexpectedRequest,
+    }),
+    getPull: () => Effect.succeed(pushed),
+    getFileContent: () => Effect.succeed(Option.none()),
+    listIssueComments: () =>
+      Effect.sync(() =>
+        [...comments].map(([id, body]) => ({
+          id,
+          body,
+          user: botUser,
+          created_at: pull.created_at,
+          html_url: `https://example.com/${id}`,
+        })),
+      ),
+    createIssueComment: (_coordinates: unknown, _number: number, body: string) =>
+      Effect.sync(() => {
+        const id = nextId++;
+        comments.set(id, body);
+        return { id, html_url: `https://example.com/${id}` };
+      }),
+    updateIssueComment: (_coordinates: unknown, id: number, body: string) =>
+      Effect.sync(() => {
+        comments.set(id, body);
+        return { id, html_url: `https://example.com/${id}` };
+      }),
+  };
+  const layer = Automations.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        AppConfig.layerFrom({
+          role: "all",
+          port: 0,
+          publicUrl: "http://localhost",
+          trustedOrigins: [],
+          databaseUrl: Redacted.make(""),
+          authSecret: Redacted.make(""),
+          encryptionKey: Redacted.make(""),
+          cacheDir: "",
+          google: Option.none(),
+          fallbackModel: Option.none(),
+          github: {
+            appId: "1",
+            appSlug: context.appSlug,
+            privateKey: Redacted.make(""),
+            webhookSecret: Redacted.make(secret),
+            clientId: "",
+            clientSecret: Redacted.make(""),
+            apiUrl: "https://api.github.com",
+          },
+          worker: { concurrency: 1, pollIntervalMillis: 1 },
+        }),
+        Layer.mock(GitHubApp, {
+          app: client,
+          forInstallation: () => client,
+          forUser: () => client,
+        }),
+        Layer.mock(Tenancy, {
+          isRepositoryEnabled: () => Effect.succeed(true),
+          effectiveSettings: () =>
+            Effect.succeed({ defaults: { summary: { auto: false }, reviews: { onPush: true } } }),
+        }),
+        Layer.mock(ReviewStore, {
+          upsertPull: (installationId, repoId, requestPull) =>
+            Effect.succeed({
+              installationId,
+              repoId,
+              number: requestPull.number,
+              title: requestPull.title,
+              author: requestPull.user.login,
+              state: requestPull.state,
+              draft: requestPull.draft,
+              headSha: requestPull.head.sha,
+              headRef: requestPull.head.ref,
+              baseRef: requestPull.base.ref,
+              additions: 1,
+              deletions: 0,
+              jiraKey: null,
+              openedAt: date,
+              firstReviewAt: null,
+              mergedAt: null,
+              closedAt: null,
+              lastReviewedSha: null,
+              summaryCommentId: null,
+              updatedAt: date,
+            }),
+        }),
+        Layer.mock(JobQueue, {
+          isPullClosed: () => Effect.succeed(false),
+          withReviewLock: (_scope, effect) => effect,
+          replaceReviews: (job, options) =>
+            Effect.sync(() => {
+              replaced.push({ job, options });
+              return { inserted: true, superseded };
+            }),
+        }),
+      ),
+    ),
+  );
+  const body = JSON.stringify({
+    action: "synchronize",
+    number: 7,
+    pull_request: pushed,
+    repository,
+    installation: { id: 1 },
+    sender: user,
+  });
+  const signature = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+  const latestComment = () => [...comments.values()].at(-1) ?? "";
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const automations = yield* Automations;
+      yield* automations.ingest({ event: "pull_request", deliveryId: "1", body, signature });
+      expect(replaced[0]?.options?.delay).toBe(PUSH_REVIEW_DELAY);
+      expect(latestComment()).toContain("🔄 New commits pushed — re-reviewing in about 30 seconds");
+
+      superseded = [
+        { id: 1, headSha: "aaa1111222233334444", running: false },
+        { id: 2, headSha: "bbb2222333344445555", running: true },
+      ];
+      yield* automations.ingest({ event: "pull_request", deliveryId: "2", body, signature });
+      expect(latestComment()).toContain(
+        "⏹️ New commits pushed — stopped the in-progress review of `bbb2222`. Re-reviewing `ccc4444` in about 30 seconds.",
+      );
+      expect(hasMarker(STATUS_MARKER, latestComment())).toBe(true);
+
+      superseded = [{ id: 3, headSha: "bbb2222333344445555", running: false }];
+      yield* automations.ingest({ event: "pull_request", deliveryId: "3", body, signature });
+      expect(latestComment()).toContain(
+        "🔄 More commits pushed — restarted the wait. Re-reviewing `ccc4444` in about 30 seconds.",
+      );
+      // Each delivery's comment keeps the key that lets its own job clear it.
+      const keys = replaced.map(({ job }) => job._tag === "ReviewPullRequest" && job.statusKey);
+      for (const [index, key] of keys.entries()) {
+        expect(typeof key).toBe("string");
+        expect([...comments.values()][index]).toContain(encodeURIComponent(String(key)));
+      }
     }).pipe(Effect.provide(layer)),
   );
 });
@@ -426,6 +591,7 @@ describe("routeWebhook", () => {
         enqueue.job._tag === "ReviewPullRequest" &&
         enqueue.job.headSha,
     ).toBe("abcdef123456");
+    expect(enqueue?._tag === "Enqueue" && enqueue.options.delay).toBe(PUSH_REVIEW_DELAY);
     const readyPull = { ...pull, head: { ...pull.head, sha: "abcdef123456" } };
     const reviewKeyFor = (action: "opened" | "ready_for_review") => {
       const review = routeWebhook(
@@ -752,7 +918,7 @@ describe("automation helpers", () => {
     const syncOptIn = planPrStatus(pull, "synchronize", config({ onPush: true }));
     expect(syncOptIn.owner).toBe("review");
     expect(Option.getOrNull(syncOptIn.workingBody)).toContain(
-      "🔄 Re-reviewing your latest changes",
+      "🔄 New commits pushed — re-reviewing in about 30 seconds",
     );
 
     const reopened = planPrStatus(pull, "reopened", defaultRepoConfig);
