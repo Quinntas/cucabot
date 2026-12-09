@@ -1,20 +1,38 @@
 import { Auth, type AuthError, Vault, type VaultError } from "@cucabot/auth";
 import { AppConfig } from "@cucabot/config";
+import { BRAND } from "@cucabot/contract";
 import { Db, dbError, type DbError, modelCredentials } from "@cucabot/db";
-import { and, eq, isNull, or } from "drizzle-orm";
-import { Context, Effect, Layer, Option, type Redacted, Schema } from "effect";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { Clock, Context, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { SqlError } from "effect/sql";
+import { CredentialError } from "./errors.ts";
+import {
+  type ChatGptTokens,
+  chatGptAuthorizeUrl,
+  chatGptNeedsRefresh,
+  type ConnectSession,
+  exchangeChatGptCode,
+  exchangeOpenRouterCode,
+  newChatGptSession,
+  newOpenRouterSession,
+  openRouterAuthorizeUrl,
+  parseChatGptTokens,
+  parseConnectSession,
+  readChatGptCallback,
+  readOpenRouterCallback,
+  refreshChatGptTokens,
+} from "./oauth.ts";
 import {
   type AccountProviderId,
   type ApiKeyProviderId,
+  type ConnectProviderId,
   oauthProviderFor,
   ProviderId,
   requiresApiKey,
   requiresBaseUrl,
 } from "./providers.ts";
 
-export class CredentialError extends Schema.TaggedError<CredentialError>()("CredentialError", {
-  message: Schema.String,
-}) {}
+export { CredentialError };
 
 export interface CredentialSummary {
   readonly id: string;
@@ -61,6 +79,28 @@ export interface AccountInput extends Common {
   readonly options?: Readonly<Record<string, string>>;
 }
 
+export interface ConnectStartInput {
+  readonly provider: ConnectProviderId;
+  readonly installationId: number;
+  readonly userId: string;
+  /** Required for OpenRouter: the dashboard URL the browser returns to. */
+  readonly callbackUrl?: string;
+}
+
+export interface ConnectStart {
+  readonly authorizeUrl: string;
+  /** Opaque sealed session to send back to `connect`. */
+  readonly session: string;
+}
+
+export interface ConnectInput extends Common {
+  readonly provider: ConnectProviderId;
+  readonly userId: string;
+  readonly session: string;
+  /** The URL the provider redirected the browser to. */
+  readonly redirectUrl: string;
+}
+
 type CredentialFailure = DbError | VaultError | AuthError | CredentialError;
 
 const FALLBACK_ID = "env";
@@ -91,6 +131,10 @@ export class Credentials extends Context.Service<
   {
     addApiKey(input: ApiKeyInput): Effect.Effect<string, CredentialFailure>;
     addAccount(input: AccountInput): Effect.Effect<string, CredentialFailure>;
+    /** Starts a ChatGPT or OpenRouter OAuth connect flow. */
+    beginConnect(input: ConnectStartInput): Effect.Effect<ConnectStart, CredentialFailure>;
+    /** Finishes a connect flow and stores the resulting credential. */
+    connect(input: ConnectInput): Effect.Effect<string, CredentialFailure>;
     list(
       installationId: number,
       repoId?: number,
@@ -204,6 +248,181 @@ export class Credentials extends Context.Service<
         );
       });
 
+      const allowedCallbackOrigins = new Set(
+        [config.publicUrl, ...config.trustedOrigins].flatMap((value) => {
+          try {
+            const url = new URL(value);
+            return url.protocol === "https:" && !url.hostname.startsWith("www.")
+              ? [url.origin, `https://www.${url.host}`]
+              : [url.origin];
+          } catch {
+            return [];
+          }
+        }),
+      );
+
+      const sealSession = (session: ConnectSession) =>
+        vault.encrypt(Redacted.make(JSON.stringify(session)));
+
+      const openSession = (sealed: string, input: ConnectInput) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+          const plaintext = yield* vault
+            .decrypt(sealed)
+            .pipe(
+              Effect.mapError(
+                () => new CredentialError({ message: "Invalid connect session. Start again." }),
+              ),
+            );
+          const session = parseConnectSession(Redacted.value(plaintext));
+          if (
+            Option.isNone(session) ||
+            session.value.provider !== input.provider ||
+            session.value.installationId !== input.installationId ||
+            session.value.userId !== input.userId
+          ) {
+            return yield* new CredentialError({ message: "Invalid connect session. Start again." });
+          }
+          if (session.value.expiresAt < now) {
+            return yield* new CredentialError({ message: "The sign-in expired. Start again." });
+          }
+          return session.value;
+        });
+
+      const beginConnect = Effect.fn("Credentials.beginConnect")(function* (
+        input: ConnectStartInput,
+      ) {
+        const now = yield* Clock.currentTimeMillis;
+        if (input.provider === "chatgpt") {
+          const session = newChatGptSession(input.installationId, input.userId, now);
+          return {
+            authorizeUrl: chatGptAuthorizeUrl(session, BRAND.displayName),
+            session: yield* sealSession(session),
+          } satisfies ConnectStart;
+        }
+        const callbackUrl = input.callbackUrl ?? "";
+        const origin = (() => {
+          try {
+            const url = new URL(callbackUrl);
+            return url.protocol === "https:" || url.protocol === "http:" ? url.origin : undefined;
+          } catch {
+            return undefined;
+          }
+        })();
+        if (origin === undefined || !allowedCallbackOrigins.has(origin)) {
+          return yield* new CredentialError({
+            message: "OpenRouter callback URL must point at this dashboard",
+          });
+        }
+        const session = newOpenRouterSession(input.installationId, input.userId, callbackUrl, now);
+        return {
+          authorizeUrl: openRouterAuthorizeUrl(session),
+          session: yield* sealSession(session),
+        } satisfies ConnectStart;
+      });
+
+      const connect = Effect.fn("Credentials.connect")(function* (input: ConnectInput) {
+        const session = yield* openSession(input.session, input);
+        const common = {
+          installationId: input.installationId,
+          repoId: input.repoId ?? null,
+          label: input.label,
+          userId: input.userId,
+          reviewModel: input.reviewModel,
+          fastModel: input.fastModel ?? null,
+        };
+        if (input.provider === "openrouter") {
+          const code = yield* readOpenRouterCallback(session, input.redirectUrl);
+          const key = yield* exchangeOpenRouterCode(session, code);
+          return yield* insert(
+            {
+              ...common,
+              provider: "openrouter",
+              kind: "api_key",
+              ciphertext: yield* vault.encrypt(Redacted.make(key)),
+              options: { connectedVia: "oauth" },
+            },
+            input.makeDefault,
+          );
+        }
+        const callback = yield* readChatGptCallback(session, input.redirectUrl);
+        const now = yield* Clock.currentTimeMillis;
+        const tokens = yield* exchangeChatGptCode(session, callback, now);
+        return yield* insert(
+          {
+            ...common,
+            provider: "chatgpt",
+            kind: "account",
+            ciphertext: yield* vault.encrypt(Redacted.make(JSON.stringify(tokens))),
+            options: tokens.email === undefined ? {} : { account: tokens.email },
+          },
+          input.makeDefault,
+        );
+      });
+
+      const readTokens = (ciphertext: string | null, label: string) =>
+        Effect.gen(function* () {
+          const plaintext = ciphertext === null ? undefined : yield* vault.decrypt(ciphertext);
+          const tokens =
+            plaintext === undefined
+              ? Option.none<ChatGptTokens>()
+              : parseChatGptTokens(Redacted.value(plaintext));
+          if (Option.isNone(tokens)) {
+            return yield* new CredentialError({
+              message: `Credential ${label} has no ChatGPT tokens. Reconnect ChatGPT.`,
+            });
+          }
+          return tokens.value;
+        });
+
+      /**
+       * Returns a ChatGPT access token valid for at least the longest job,
+       * refreshing under a per-credential advisory lock: refresh tokens rotate,
+       * so two workers must never spend the same one.
+       */
+      const chatGptAccessToken = (row: typeof modelCredentials.$inferSelect) =>
+        Effect.gen(function* () {
+          const cached = yield* readTokens(row.ciphertext, row.label);
+          if (!chatGptNeedsRefresh(cached, yield* Clock.currentTimeMillis)) {
+            return Redacted.make(cached.accessToken);
+          }
+          const refreshed = yield* db
+            .transaction(() =>
+              Effect.gen(function* () {
+                yield* db
+                  .execute(
+                    sql`select pg_advisory_xact_lock(hashtextextended(${`cucabot-chatgpt:${row.id}`}, 0))`,
+                  )
+                  .pipe(Effect.mapError(dbError));
+                const [latest] = yield* db
+                  .select({ ciphertext: modelCredentials.ciphertext })
+                  .from(modelCredentials)
+                  .where(eq(modelCredentials.id, row.id))
+                  .limit(1)
+                  .pipe(Effect.mapError(dbError));
+                const current = yield* readTokens(latest?.ciphertext ?? null, row.label);
+                const now = yield* Clock.currentTimeMillis;
+                if (!chatGptNeedsRefresh(current, now)) {
+                  return current;
+                }
+                const next = yield* refreshChatGptTokens(current, now);
+                const ciphertext = yield* vault.encrypt(Redacted.make(JSON.stringify(next)));
+                yield* db
+                  .update(modelCredentials)
+                  .set({ ciphertext })
+                  .where(eq(modelCredentials.id, row.id))
+                  .pipe(Effect.mapError(dbError));
+                return next;
+              }),
+            )
+            .pipe(
+              Effect.mapError((error) =>
+                error instanceof SqlError.SqlError ? dbError(error) : error,
+              ),
+            );
+          return Redacted.make(refreshed.accessToken);
+        });
+
       const list = (installationId: number, repoId?: number) =>
         db
           .select()
@@ -307,17 +526,19 @@ export class Credentials extends Context.Service<
       const toResolved = (row: typeof modelCredentials.$inferSelect, provider: ProviderId) =>
         Effect.gen(function* () {
           const token =
-            row.kind === "account"
-              ? row.userId === null || row.accountId === null
-                ? yield* new CredentialError({
-                    message: `Credential ${row.label} lost its account link`,
-                  })
-                : Option.some(
-                    yield* auth.accessToken({ userId: row.userId, accountId: row.accountId }),
-                  )
-              : row.ciphertext === null
-                ? Option.none<Redacted.Redacted>()
-                : Option.some(yield* vault.decrypt(row.ciphertext));
+            provider === "chatgpt"
+              ? Option.some(yield* chatGptAccessToken(row))
+              : row.kind === "account"
+                ? row.userId === null || row.accountId === null
+                  ? yield* new CredentialError({
+                      message: `Credential ${row.label} lost its account link`,
+                    })
+                  : Option.some(
+                      yield* auth.accessToken({ userId: row.userId, accountId: row.accountId }),
+                    )
+                : row.ciphertext === null
+                  ? Option.none<Redacted.Redacted>()
+                  : Option.some(yield* vault.decrypt(row.ciphertext));
           return {
             id: row.id,
             provider,
@@ -375,7 +596,16 @@ export class Credentials extends Context.Service<
         return yield* toResolved(chosen, chosenProvider.value);
       });
 
-      return Credentials.of({ addApiKey, addAccount, list, remove, setDefault, resolve });
+      return Credentials.of({
+        addApiKey,
+        addAccount,
+        beginConnect,
+        connect,
+        list,
+        remove,
+        setDefault,
+        resolve,
+      });
     }),
   );
 }

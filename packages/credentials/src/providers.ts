@@ -1,6 +1,7 @@
 export {
   type AccountProviderId,
   type ApiKeyProviderId,
+  ConnectProviderId,
   isAccountProvider,
   oauthProviderFor,
   ProviderId,

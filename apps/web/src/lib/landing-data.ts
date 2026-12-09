@@ -129,7 +129,9 @@ export const SUPPORTED_PROVIDERS = [
   { name: "Google Gemini", auth: "BYOK API key" },
   { name: "GitHub Models", auth: "Sign in with GitHub" },
   { name: "Google Vertex AI", auth: "Sign in with Google" },
-  { name: "OpenRouter", auth: "BYOK API key" },
+  { name: "ChatGPT plan", auth: "Connect ChatGPT Plus/Pro" },
+  { name: "OpenRouter", auth: "Connect or BYOK API key" },
+  { name: "OpenCode Go", auth: "BYOK API key" },
   { name: "Ollama", auth: "Local, no key" },
   { name: "OpenAI-compatible", auth: "Custom base URL" },
 ] as const;

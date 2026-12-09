@@ -2,6 +2,7 @@ import { formatTimestamp, linkAccount, queryKeys, type SocialProvider } from "@c
 import {
   AccountProviderId,
   ApiKeyProviderId,
+  type ConnectProviderId,
   type CredentialView,
   defaultRepoConfig,
   oauthProviderFor,
@@ -53,8 +54,18 @@ import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-q
 import { createColumnHelper } from "@tanstack/react-table";
 import { createFileRoute } from "@tanstack/react-router";
 import { Option, Schema } from "effect";
-import { Cpu, KeyRound, MoreHorizontal, Star, Trash2, UserRound } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import {
+  Cpu,
+  ExternalLink,
+  KeyRound,
+  MoreHorizontal,
+  Network,
+  Sparkles,
+  Star,
+  Trash2,
+  UserRound,
+} from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
@@ -80,7 +91,7 @@ export const Route = createFileRoute("/_app/$installationId/models")({
   component: ModelsPage,
 });
 
-type Dialogs = "api-key" | "account" | null;
+type Dialogs = "api-key" | "account" | "chatgpt" | "openrouter" | null;
 
 const providerOptions = (providers: ReadonlyArray<keyof typeof PROVIDER_LABELS>) =>
   providers.map((provider) => ({ value: provider, label: PROVIDER_LABELS[provider] }));
@@ -446,6 +457,390 @@ function AccountDialog({
   );
 }
 
+const ConnectForm = Schema.Struct({
+  label: Schema.NonEmptyString,
+  reviewModel: Schema.NonEmptyString,
+  fastModel: Schema.String,
+  redirectUrl: Schema.String,
+  makeDefault: Schema.Boolean,
+});
+const ConnectSchema = Schema.toStandardSchemaV1(ConnectForm);
+
+const connectDefaults = (provider: ConnectProviderId): typeof ConnectForm.Encoded => ({
+  label: provider === "chatgpt" ? "ChatGPT plan" : "OpenRouter",
+  reviewModel: defaultModelFor(provider, "review"),
+  fastModel: defaultModelFor(provider, "fast"),
+  redirectUrl: "",
+  makeDefault: true,
+});
+
+const errorMessage = (error: unknown, fallback: string) =>
+  error instanceof Error && error.message !== "" ? error.message : fallback;
+
+/** Session storage key holding an OpenRouter connect flow across the redirect. */
+const OPENROUTER_PENDING_KEY = "cucabot.connect.openrouter";
+
+const PendingOpenRouter = Schema.Struct({
+  installationId: Schema.Number,
+  session: Schema.String,
+  repoId: Schema.optionalKey(Schema.Number),
+  label: Schema.String,
+  reviewModel: Schema.String,
+  fastModel: Schema.optionalKey(Schema.String),
+  makeDefault: Schema.Boolean,
+});
+type PendingOpenRouter = typeof PendingOpenRouter.Type;
+const decodePendingOpenRouter = Schema.decodeUnknownOption(
+  Schema.fromJsonString(PendingOpenRouter),
+);
+
+const readPendingOpenRouter = (): PendingOpenRouter | undefined => {
+  try {
+    const raw = window.sessionStorage.getItem(OPENROUTER_PENDING_KEY);
+    return raw === null ? undefined : Option.getOrUndefined(decodePendingOpenRouter(raw));
+  } catch {
+    return undefined;
+  }
+};
+
+const writePendingOpenRouter = (pending: PendingOpenRouter | undefined) => {
+  try {
+    if (pending === undefined) {
+      window.sessionStorage.removeItem(OPENROUTER_PENDING_KEY);
+    } else {
+      window.sessionStorage.setItem(OPENROUTER_PENDING_KEY, JSON.stringify(pending));
+    }
+  } catch {
+    // Storage can be unavailable (private windows); the flow then needs a retry.
+  }
+};
+
+const CONNECT_CALLBACK_PARAMS = ["code", "cucabot_state", "connect"] as const;
+
+/** Finishes an OpenRouter connect flow when the browser lands back on this page. */
+function useCompleteOpenRouterConnect() {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const invalidate = useInvalidateModels();
+  const started = useRef(false);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (started.current || url.searchParams.get("connect") !== "openrouter") {
+      return;
+    }
+    started.current = true;
+    const pending = readPendingOpenRouter();
+    writePendingOpenRouter(undefined);
+    const redirectUrl = url.toString();
+    for (const param of CONNECT_CALLBACK_PARAMS) {
+      url.searchParams.delete(param);
+    }
+    window.history.replaceState(window.history.state, "", url.toString());
+    if (pending === undefined || pending.installationId !== installationId) {
+      toast.error("OpenRouter sign-in expired. Start again from Connect OpenRouter.");
+      return;
+    }
+    const complete = async () => {
+      try {
+        await api.completeConnect(installationId, {
+          provider: "openrouter",
+          session: pending.session,
+          redirectUrl,
+          label: pending.label,
+          reviewModel: pending.reviewModel,
+          makeDefault: pending.makeDefault,
+          ...(pending.repoId === undefined ? {} : { repoId: pending.repoId }),
+          ...(pending.fastModel === undefined ? {} : { fastModel: pending.fastModel }),
+        });
+        await invalidate();
+        toast.success("OpenRouter connected");
+      } catch (error) {
+        toast.error(errorMessage(error, "Could not connect OpenRouter"));
+      }
+    };
+    void complete();
+  }, [api, installationId, invalidate]);
+}
+
+function ConnectModelFields({
+  form,
+  provider,
+}: {
+  readonly form: ReturnType<typeof useConnectForm>;
+  readonly provider: ConnectProviderId;
+}) {
+  return (
+    <>
+      <form.AppField name="label">{(field) => <field.TextField label="Label" />}</form.AppField>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <form.AppField name="reviewModel">
+          {(field) => (
+            <field.ModelComboboxField
+              label="Review model"
+              description="Reviews, Q&A, and fixes."
+              provider={provider}
+              tier="review"
+            />
+          )}
+        </form.AppField>
+        <form.AppField name="fastModel">
+          {(field) => (
+            <field.ModelComboboxField
+              label="Fast model"
+              description="Summaries and notes (optional)."
+              provider={provider}
+              tier="fast"
+              allowEmpty
+            />
+          )}
+        </form.AppField>
+      </div>
+      <form.AppField name="makeDefault">
+        {(field) => <field.SwitchField label="Make default" />}
+      </form.AppField>
+    </>
+  );
+}
+
+function useConnectForm(
+  provider: ConnectProviderId,
+  onSubmit: (value: typeof ConnectForm.Type) => Promise<void>,
+) {
+  return useAppForm({
+    defaultValues: connectDefaults(provider),
+    validators: { onChange: ConnectSchema },
+    onSubmit: ({ value }) => onSubmit(value),
+  });
+}
+
+function ChatGptDialog({
+  repoId,
+  repoName,
+  onClose,
+}: {
+  readonly repoId: number | undefined;
+  readonly repoName: string | undefined;
+  readonly onClose: () => void;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const invalidate = useInvalidateModels();
+  const [session, setSession] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+
+  const form = useConnectForm("chatgpt", async (value) => {
+    if (session === null) {
+      toast.error("Sign in with ChatGPT first");
+      return;
+    }
+    if (value.redirectUrl.trim() === "") {
+      toast.error("Paste the URL your browser was redirected to");
+      return;
+    }
+    try {
+      await api.completeConnect(installationId, {
+        provider: "chatgpt",
+        session,
+        redirectUrl: value.redirectUrl.trim(),
+        label: value.label,
+        reviewModel: value.reviewModel,
+        makeDefault: value.makeDefault,
+        ...(repoId === undefined ? {} : { repoId }),
+        ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
+      });
+      await invalidate();
+      toast.success("ChatGPT plan connected");
+      onClose();
+    } catch (error) {
+      toast.error(errorMessage(error, "Could not connect ChatGPT"));
+    }
+  });
+
+  const openSignIn = async () => {
+    // Open the tab synchronously so popup blockers allow it, then navigate it.
+    const tab = window.open("about:blank", "_blank");
+    setOpening(true);
+    try {
+      const started = await api.startConnect(installationId, { provider: "chatgpt" });
+      setSession(started.session);
+      if (tab === null) {
+        window.location.assign(started.authorizeUrl);
+      } else {
+        tab.opener = null;
+        tab.location.href = started.authorizeUrl;
+      }
+    } catch (error) {
+      tab?.close();
+      toast.error(errorMessage(error, "Could not start ChatGPT sign-in"));
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            Connect ChatGPT plan {repoName === undefined ? "(All repositories)" : `(${repoName})`}
+          </DialogTitle>
+          <DialogDescription>
+            Reviews use your ChatGPT Plus or Pro plan allowance through OpenAI&apos;s official
+            &ldquo;Sign in with ChatGPT&rdquo; plan usage. You can cap this app&apos;s weekly share
+            in ChatGPT Settings → Usage.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <FieldGroup>
+            <ol className="flex list-decimal flex-col gap-2 pl-5 text-sm text-muted-foreground">
+              <li>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={opening}
+                  onClick={() => void openSignIn()}
+                >
+                  <ExternalLink />
+                  {session === null ? "Sign in with ChatGPT" : "Open sign-in again"}
+                </Button>
+              </li>
+              <li>
+                Approve access. Your browser then opens{" "}
+                <code className="font-mono text-xs">http://127.0.0.1:1455/auth/callback…</code> and
+                shows an error page. That is expected.
+              </li>
+              <li>Copy the full URL from the address bar and paste it below.</li>
+            </ol>
+            <form.AppField name="redirectUrl">
+              {(field) => (
+                <field.TextField
+                  label="Redirected URL"
+                  placeholder="http://127.0.0.1:1455/auth/callback?code=…"
+                />
+              )}
+            </form.AppField>
+            <ConnectModelFields form={form} provider="chatgpt" />
+          </FieldGroup>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <form.AppForm>
+              <form.SubmitButton label="Connect" pendingLabel="Connecting…" />
+            </form.AppForm>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function OpenRouterDialog({
+  repoId,
+  repoName,
+  onClose,
+}: {
+  readonly repoId: number | undefined;
+  readonly repoName: string | undefined;
+  readonly onClose: () => void;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const form = useConnectForm("openrouter", async (value) => {
+    try {
+      const callback = new URL(window.location.href);
+      callback.searchParams.set("connect", "openrouter");
+      const started = await api.startConnect(installationId, {
+        provider: "openrouter",
+        callbackUrl: callback.toString(),
+      });
+      writePendingOpenRouter({
+        installationId,
+        session: started.session,
+        label: value.label,
+        reviewModel: value.reviewModel,
+        makeDefault: value.makeDefault,
+        ...(repoId === undefined ? {} : { repoId }),
+        ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
+      });
+      window.location.assign(started.authorizeUrl);
+    } catch (error) {
+      toast.error(errorMessage(error, "Could not start OpenRouter sign-in"));
+    }
+  });
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            Connect OpenRouter {repoName === undefined ? "(All repositories)" : `(${repoName})`}
+          </DialogTitle>
+          <DialogDescription>
+            Sign in to OpenRouter and approve cucabot. OpenRouter issues an API key billed to your
+            OpenRouter account; it is encrypted at rest and never shown again.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <FieldGroup>
+            <ConnectModelFields form={form} provider="openrouter" />
+          </FieldGroup>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <form.AppForm>
+              <form.SubmitButton label="Continue to OpenRouter" pendingLabel="Redirecting…" />
+            </form.AppForm>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ConnectCard({
+  title,
+  description,
+  icon,
+  isAdmin,
+  onConnect,
+}: {
+  readonly title: string;
+  readonly description: string;
+  readonly icon: ReactNode;
+  readonly isAdmin: boolean;
+  readonly onConnect: () => void;
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center gap-3 space-y-0">
+        <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted">
+          {icon}
+        </div>
+        <div className="flex-1">
+          <CardTitle className="text-sm">{title}</CardTitle>
+          <CardDescription className="text-xs">{description}</CardDescription>
+        </div>
+        <AdminButton isAdmin={isAdmin} size="sm" variant="outline" onClick={onConnect}>
+          Connect
+        </AdminButton>
+      </CardHeader>
+    </Card>
+  );
+}
+
 function ConnectedAccountCard({
   provider,
   title,
@@ -642,7 +1037,11 @@ const credentialColumns = (
             </div>
             <span className="text-xs text-muted-foreground">
               {PROVIDER_LABELS[row.original.provider]} ·{" "}
-              {row.original.kind === "account" ? "Connected account" : "API key"}
+              {row.original.kind === "account"
+                ? `Connected account${row.original.options["account"] === undefined ? "" : ` · ${row.original.options["account"]}`}`
+                : row.original.options["connectedVia"] === "oauth"
+                  ? "Connected via OAuth"
+                  : "API key"}
             </span>
           </div>
         );
@@ -716,6 +1115,7 @@ function ModelsPage() {
   const repoName = activeRepo === undefined ? undefined : `${activeRepo.owner}/${activeRepo.name}`;
 
   const [dialog, setDialog] = useState<Dialogs>(null);
+  useCompleteOpenRouterConnect();
   const [removing, setRemoving] = useState<CredentialView | null>(null);
   const linked = useMemo(
     () => new Set(me.linkedAccounts.map((account) => account.provider)),
@@ -752,7 +1152,7 @@ function ModelsPage() {
         title="Models"
         description={
           repoName === undefined
-            ? "Organization-wide model credentials (BYOK API keys or your GitHub / Google account)."
+            ? "Organization-wide model credentials (BYOK API keys, your GitHub / Google account, or your ChatGPT plan)."
             : `Model credentials for ${repoName}. Repository credentials override organization defaults.`
         }
         actions={
@@ -784,6 +1184,20 @@ function ModelsPage() {
           icon={<GoogleIcon className="size-5" />}
           connected={linked.has("google")}
         />
+        <ConnectCard
+          title="ChatGPT plan"
+          description="Review with OpenAI models on your ChatGPT Plus or Pro plan."
+          icon={<Sparkles className="size-5" />}
+          isAdmin={isAdmin}
+          onConnect={() => setDialog("chatgpt")}
+        />
+        <ConnectCard
+          title="OpenRouter"
+          description="Sign in to OpenRouter instead of pasting an API key."
+          icon={<Network className="size-5" />}
+          isAdmin={isAdmin}
+          onConnect={() => setDialog("openrouter")}
+        />
       </div>
 
       <DataTable
@@ -794,7 +1208,7 @@ function ModelsPage() {
           <EmptyState
             icon={Cpu}
             title="No models configured yet"
-            description="Add an API key (Gemini, OpenAI, Anthropic, OpenRouter, Ollama) or connect your GitHub / Google account."
+            description="Add an API key (Gemini, OpenAI, Anthropic, OpenRouter, OpenCode Go, Ollama), connect your GitHub / Google account, or connect your ChatGPT plan."
           />
         }
       />
@@ -811,6 +1225,20 @@ function ModelsPage() {
 
       {dialog === "api-key" ? (
         <ApiKeyDialog repoId={activeRepo?.id} repoName={repoName} onClose={() => setDialog(null)} />
+      ) : null}
+      {dialog === "chatgpt" ? (
+        <ChatGptDialog
+          repoId={activeRepo?.id}
+          repoName={repoName}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+      {dialog === "openrouter" ? (
+        <OpenRouterDialog
+          repoId={activeRepo?.id}
+          repoName={repoName}
+          onClose={() => setDialog(null)}
+        />
       ) : null}
       {dialog === "account" ? (
         <AccountDialog

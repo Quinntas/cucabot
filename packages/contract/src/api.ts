@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { AccountProviderId, ApiKeyProviderId, ProviderId } from "./providers.ts";
+import { AccountProviderId, ApiKeyProviderId, ConnectProviderId, ProviderId } from "./providers.ts";
 import { InstallationSettings, SecretName } from "./settings.ts";
 
 /** Timestamps travel as ISO-8601 strings. */
@@ -302,6 +302,36 @@ export const AccountCredentialInput = Schema.Struct({
   makeDefault: Schema.optionalKey(Schema.Boolean),
 });
 export type AccountCredentialInput = typeof AccountCredentialInput.Type;
+
+/**
+ * Starts an OAuth connect flow. `callbackUrl` is where OpenRouter sends the
+ * browser back; ChatGPT always redirects to its fixed loopback callback.
+ */
+export const ConnectStartInput = Schema.Struct({
+  provider: ConnectProviderId,
+  callbackUrl: Schema.optionalKey(Schema.String),
+});
+export type ConnectStartInput = typeof ConnectStartInput.Type;
+
+/** `session` is an opaque, encrypted, short-lived token to send back on completion. */
+export const ConnectStartView = Schema.Struct({
+  authorizeUrl: Schema.String,
+  session: Schema.String,
+});
+export type ConnectStartView = typeof ConnectStartView.Type;
+
+/** Finishes a connect flow with the URL the provider redirected the browser to. */
+export const ConnectCompleteInput = Schema.Struct({
+  repoId: Schema.optionalKey(Nullable(Schema.Number)),
+  provider: ConnectProviderId,
+  session: Schema.NonEmptyString,
+  redirectUrl: Schema.NonEmptyString,
+  label: Schema.NonEmptyString,
+  reviewModel: Schema.NonEmptyString,
+  fastModel: Schema.optionalKey(Schema.String),
+  makeDefault: Schema.optionalKey(Schema.Boolean),
+});
+export type ConnectCompleteInput = typeof ConnectCompleteInput.Type;
 
 export const MemoryPatch = Schema.Struct({
   pattern: Schema.optionalKey(Schema.NonEmptyString),
