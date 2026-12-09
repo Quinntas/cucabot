@@ -20,6 +20,7 @@ import {
   MemoryPatch,
   type PlanFeatureKey,
   ProviderId,
+  RerunReviewInput,
   ReviewOmittedFile,
   SecretInput,
   SetRepositoryEnabledInput,
@@ -1567,6 +1568,49 @@ export const ApiRoutes = Layer.effectDiscard(
             findings: normalizedFindings,
           };
         }),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/installations/:id/reviews/:reviewId/rerun",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(ReviewParams);
+          const input = yield* body(RerunReviewInput);
+          const runOption = yield* store.getRun(params.id, params.reviewId);
+          if (Option.isNone(runOption) || runOption.value.kind !== "review") {
+            return yield* new NotFoundError({ entity: "review", id: params.reviewId });
+          }
+          const run = runOption.value;
+          if (run.repoId === null || run.prNumber === null) {
+            return yield* new InvalidInputError({
+              message: "Only pull request reviews can be rerun from the dashboard",
+            });
+          }
+          const repository = yield* tenancy.getRepository(run.repoId);
+          if (Option.isNone(repository) || repository.value.installationId !== params.id) {
+            return yield* new NotFoundError({ entity: "repository", id: String(run.repoId) });
+          }
+          const scope = {
+            installationId: params.id,
+            repoId: repository.value.id,
+            owner: repository.value.owner,
+            repo: repository.value.name,
+            number: run.prNumber,
+          };
+          const queued = yield* queue.enqueue(
+            { _tag: "ReviewPullRequest", ...scope, mode: input.mode, trigger: "command" },
+            { dedupeKey: `dashboard-rerun:${scope.repoId}:${scope.number}` },
+          );
+          if (!queued && (yield* queue.isPullClosed(scope))) {
+            return yield* new InvalidInputError({
+              message: `Pull request #${scope.number} is closed and cannot be reviewed again`,
+            });
+          }
+          return { queued, mode: input.mode, prNumber: scope.number };
+        }),
+        202,
       ),
     );
 

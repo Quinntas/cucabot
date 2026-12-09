@@ -29,6 +29,7 @@ export const queryKeys = {
     ["installations", id, "insights", days, scopeKey(repoId)] as const,
   runs: (id: number, kind: AgentRunKind | undefined, repoId?: number) =>
     ["installations", id, "runs", kind ?? "all", scopeKey(repoId)] as const,
+  runsAll: (id: number) => ["installations", id, "runs"] as const,
   reviewDetail: (id: number, reviewId: string) =>
     ["installations", id, "reviews", reviewId] as const,
   codeGraph: (id: number, repoId: number, query = "") =>

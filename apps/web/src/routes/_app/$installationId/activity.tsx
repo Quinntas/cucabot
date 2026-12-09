@@ -16,6 +16,7 @@ import { useEffect, useMemo, useState } from "react";
 import { StatusBadge } from "#components/badges";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { Page, PageHeader } from "#components/page";
+import { RerunReviewButton } from "#components/rerun-review-button";
 import { EmptyState } from "#components/states";
 import { ActivitySearch } from "#lib/search";
 
@@ -134,7 +135,15 @@ const runColumns = (
       header: "",
       cell: ({ row }) =>
         row.original.kind === "review" && row.original.status !== "running" ? (
-          <div className="flex justify-end">
+          <div className="flex justify-end gap-1">
+            {row.original.prNumber !== null ? (
+              <RerunReviewButton
+                installationId={installationId}
+                reviewId={row.original.id}
+                prNumber={row.original.prNumber}
+                size="xs"
+              />
+            ) : null}
             <Button size="xs" variant="ghost" asChild>
               <Link
                 to="/$installationId/reviews/$reviewId"

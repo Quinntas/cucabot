@@ -387,6 +387,22 @@ export const UpdateFindingStatusInput = Schema.Struct({
 });
 export type UpdateFindingStatusInput = typeof UpdateFindingStatusInput.Type;
 
+export const RerunReviewMode = Schema.Literals(["incremental", "full"]);
+export type RerunReviewMode = typeof RerunReviewMode.Type;
+
+export const RerunReviewInput = Schema.Struct({
+  mode: RerunReviewMode,
+});
+export type RerunReviewInput = typeof RerunReviewInput.Type;
+
+export const RerunReviewResult = Schema.Struct({
+  /** False when a dashboard rerun for this pull request is already queued or running. */
+  queued: Schema.Boolean,
+  mode: RerunReviewMode,
+  prNumber: Schema.Int,
+});
+export type RerunReviewResult = typeof RerunReviewResult.Type;
+
 export const TestGuidelineInput = Schema.Struct({
   repoId: Schema.optionalKey(Nullable(Schema.Number)),
   title: Schema.NonEmptyString,

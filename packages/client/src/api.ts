@@ -51,6 +51,8 @@ import {
   ReconcileCheckoutInput,
   ReindexResult,
   RepositoryView,
+  RerunReviewInput,
+  RerunReviewResult,
   ReviewDetailView,
   RunView,
   ScopedSettingsView,
@@ -349,6 +351,12 @@ export const createApi = (
           body: encode(UpdateFindingStatusInput, { status }),
         },
       ),
+
+    rerunReview: (id: number, reviewId: string, mode: RerunReviewInput["mode"]) =>
+      request(RerunReviewResult, `${installation(id)}/reviews/${reviewId}/rerun`, {
+        method: "POST",
+        body: encode(RerunReviewInput, { mode }),
+      }),
 
     cliTokens: () => request(Schema.Array(CliTokenView), "/api/cli/tokens"),
     createCliToken: (input: CreateCliTokenInput) =>
