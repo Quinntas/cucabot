@@ -61,6 +61,7 @@ import {
   ExternalLink,
   KeyRound,
   MoreHorizontal,
+  Pencil,
   Star,
   Trash2,
   Unplug,
@@ -1109,6 +1110,107 @@ function ConnectedAccountCard({
   );
 }
 
+const EditCredentialForm = Schema.Struct({
+  label: Schema.NonEmptyString,
+  reviewModel: Schema.NonEmptyString,
+  fastModel: Schema.String,
+});
+const EditCredentialSchema = Schema.toStandardSchemaV1(EditCredentialForm);
+
+function EditCredentialDialog({
+  credential,
+  onClose,
+}: {
+  readonly credential: CredentialView;
+  readonly onClose: () => void;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const invalidate = useInvalidateModels();
+  const form = useAppForm({
+    defaultValues: {
+      label: credential.label,
+      reviewModel: credential.reviewModel,
+      fastModel: credential.fastModel ?? "",
+    } satisfies typeof EditCredentialForm.Encoded,
+    validators: { onChange: EditCredentialSchema },
+    onSubmit: async ({ value }) => {
+      try {
+        await api.updateCredential(installationId, credential.id, {
+          label: value.label,
+          reviewModel: value.reviewModel,
+          fastModel: value.fastModel === "" ? null : value.fastModel,
+        });
+        await invalidate();
+        toast.success(`${value.label} updated`);
+        onClose();
+      } catch (error) {
+        toast.error(errorMessage(error, "Could not update credential"));
+      }
+    },
+  });
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <ProviderIcon provider={credential.provider} className="size-4" />
+            Edit {credential.label}
+          </DialogTitle>
+          <DialogDescription>
+            Change the models this {PROVIDER_LABELS[credential.provider]} credential uses. The
+            stored key or connection stays as it is.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <FieldGroup>
+            <form.AppField name="label">
+              {(field) => <field.TextField label="Label" />}
+            </form.AppField>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <form.AppField name="reviewModel">
+                {(field) => (
+                  <field.ModelComboboxField
+                    label="Review model"
+                    description="Reviews, Q&A, and fixes."
+                    provider={credential.provider}
+                    tier="review"
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="fastModel">
+                {(field) => (
+                  <field.ModelComboboxField
+                    label="Fast model"
+                    description="Summaries and notes (optional)."
+                    provider={credential.provider}
+                    tier="fast"
+                    allowEmpty
+                  />
+                )}
+              </form.AppField>
+            </div>
+          </FieldGroup>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <form.AppForm>
+              <form.SubmitButton label="Save changes" pendingLabel="Saving…" />
+            </form.AppForm>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 const decodeConfig = Schema.decodeUnknownOption(RepoConfig);
 const encodeConfig = Schema.encodeSync(RepoConfig);
 
@@ -1232,6 +1334,7 @@ const credentialColumns = (
   isAdmin: boolean,
   repo: number | undefined,
   onMakeDefault: (id: string) => void,
+  onEdit: (credential: CredentialView) => void,
   onRemove: (credential: CredentialView) => void,
 ) =>
   helper.columns([
@@ -1306,6 +1409,10 @@ const credentialColumns = (
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => onEdit(row.original)}>
+                  <Pencil />
+                  Edit models
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   disabled={row.original.isDefault}
                   onSelect={() => onMakeDefault(row.original.id)}
@@ -1353,6 +1460,7 @@ function ModelsPage() {
     };
   };
   const [removing, setRemoving] = useState<CredentialView | null>(null);
+  const [editing, setEditing] = useState<CredentialView | null>(null);
   const linked = useMemo(
     () => new Set(me.linkedAccounts.map((account) => account.provider)),
     [me.linkedAccounts],
@@ -1378,7 +1486,7 @@ function ModelsPage() {
   });
 
   const columns = useMemo(
-    () => credentialColumns(isAdmin, repo, (id) => makeDefault.mutate(id), setRemoving),
+    () => credentialColumns(isAdmin, repo, (id) => makeDefault.mutate(id), setEditing, setRemoving),
     [isAdmin, makeDefault, repo],
   );
 
@@ -1490,6 +1598,13 @@ function ModelsPage() {
           onClose={() => setDialog(null)}
         />
       ) : null}
+      {editing === null ? null : (
+        <EditCredentialDialog
+          key={editing.id}
+          credential={editing}
+          onClose={() => setEditing(null)}
+        />
+      )}
       <AlertDialog
         open={removing !== null}
         onOpenChange={(open) => (open ? undefined : setRemoving(null))}
