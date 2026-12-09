@@ -555,6 +555,11 @@ export const makeJobHandlers = Effect.gen(function* () {
           expectedHeadSha: pull.head.sha,
           isCancelled,
           withPublishLock: (effect) => queue.withReviewLock(job, effect),
+          // A push can interrupt this job once the review is posted, before the
+          // outcome arrives here; the flag keeps its usage from being recorded twice.
+          onRecorded: Effect.sync(() => {
+            reviewRecorded = true;
+          }),
           ...(claim === undefined
             ? {}
             : {
@@ -576,7 +581,7 @@ export const makeJobHandlers = Effect.gen(function* () {
             ...Option.toArray(notion),
           ],
         });
-        reviewRecorded = outcome._tag === "Reviewed";
+        if (outcome._tag === "Reviewed") reviewRecorded = true;
         if (outcome._tag === "Cancelled") {
           yield* cancel(outcome.pull);
           yield* clearStatus();

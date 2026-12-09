@@ -252,6 +252,38 @@ describe("ReviewPullRequest job", () => {
     });
   });
 
+  test("a review a push interrupts after it was recorded is not recorded again", async () => {
+    const claimState = { owned: true, cancelled: false };
+    const { exit, runs } = await runReviewJob(
+      (request) =>
+        // The reviewer's post-publish block: it runs to the end while the
+        // cancellation loop asks to interrupt, then the interrupt fires.
+        Effect.uninterruptible(
+          request.llm.generateText({ system: "", prompt: "pass" }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                claimState.owned = false;
+                claimState.cancelled = true;
+              }),
+            ),
+            Effect.andThen(Effect.sleep("1500 millis")),
+            Effect.andThen(request.onRecorded ?? Effect.void),
+            Effect.as({
+              _tag: "Reviewed",
+              reviewId: "r",
+              verdict: "ready_to_merge",
+              findings: 0,
+              incremental: false,
+              files: 1,
+            } as const),
+          ),
+        ),
+      claimState,
+    );
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(runs).toEqual([]);
+  });
+
   test("a push review whose head moved queues the current head instead", async () => {
     const { exit, runs, enqueued } = await runReviewJob(
       () => Effect.die("the stale commit must not be reviewed"),

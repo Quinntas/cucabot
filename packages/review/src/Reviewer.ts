@@ -89,6 +89,11 @@ export interface ReviewRequest {
   readonly isCancelled?: Effect.Effect<boolean, DbError>;
   readonly withPublishLock?: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E | DbError>;
   readonly prepareCheck?: (headSha: string) => Effect.Effect<string, DbError>;
+  /**
+   * Runs right after the review's run is recorded, before a pending interrupt
+   * can fire, so the caller knows not to record its usage again.
+   */
+  readonly onRecorded?: Effect.Effect<void>;
   readonly client: GitHubClient;
   readonly config: RepoConfig;
   readonly llm: Llm;
@@ -1350,6 +1355,7 @@ export class Reviewer extends Context.Service<
                 },
                 durationMillis: finishedAt - startedAt,
               });
+              yield* request.onRecorded ?? Effect.void;
               return {
                 _tag: "Reviewed",
                 reviewId,
