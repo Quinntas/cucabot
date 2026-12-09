@@ -60,6 +60,7 @@ import {
   clearStatusComment,
   isAutoPullTrigger,
   planPrStatus,
+  PUSH_REVIEW_DELAY,
   renderStatusNotice,
   renderWorkingStatus,
   reviewOwnsStatus,
@@ -396,7 +397,7 @@ export const makeJobHandlers = Effect.gen(function* () {
         // means that push's webhook is late or arrived before this one, and may
         // have been cancelled by it. Queue the current head; the dedupe key
         // makes this a no-op when its review is already waiting or running.
-        if (job.trigger === "synchronize") {
+        if (job.trigger === "synchronize" && shouldAutoReview(job.trigger, rawConfig)) {
           yield* queue.enqueue(
             {
               _tag: "ReviewPullRequest",
@@ -410,7 +411,10 @@ export const makeJobHandlers = Effect.gen(function* () {
               headSha: pull.head.sha,
               statusKey: null,
             },
-            { dedupeKey: pullReviewDedupeKey(job.repoId, job.number, pull.head.sha) },
+            {
+              dedupeKey: pullReviewDedupeKey(job.repoId, job.number, pull.head.sha),
+              delay: PUSH_REVIEW_DELAY,
+            },
           );
         }
         return;
@@ -606,8 +610,8 @@ export const makeJobHandlers = Effect.gen(function* () {
         Effect.onExit((exit) =>
           // A newer push or a close cancels the job and interrupts the review.
           // That attempt was stopped, not failed.
-          Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-            ? isCancelled.pipe(
+          Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) && claim !== undefined
+            ? queue.isReviewCancelled(claim).pipe(
                 Effect.orElseSucceed(() => false),
                 Effect.flatMap((stopped) => recordUnpublishedUsage(!stopped)),
               )

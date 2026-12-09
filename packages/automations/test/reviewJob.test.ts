@@ -19,7 +19,7 @@ import { Memories } from "@cucabot/memory";
 import { type AgentRunInput, Reviewer, ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Effect, Exit, Layer, Option, Redacted } from "effect";
-import { makeJobHandlers } from "../src/index.ts";
+import { makeJobHandlers, PUSH_REVIEW_DELAY } from "../src/index.ts";
 
 const user = { login: "ada", id: 1, type: "User" };
 const pull = {
@@ -134,7 +134,7 @@ const runReviewJob = (
     Layer.mock(Checkout, { directory: () => "" }),
     Layer.mock(Tenancy, {
       isRepositoryEnabled: () => Effect.succeed(true),
-      effectiveSettings: () => Effect.succeed({}),
+      effectiveSettings: () => Effect.succeed({ defaults: { reviews: { onPush: true } } }),
     }),
     Layer.mock(Entitlements, {
       requireWithinRepoLimit: () => Effect.void,
@@ -274,7 +274,7 @@ describe("ReviewPullRequest job", () => {
           headSha: "abc",
           statusKey: null,
         },
-        options: { dedupeKey: "review:10:7:abc" },
+        options: { dedupeKey: "review:10:7:abc", delay: PUSH_REVIEW_DELAY },
       },
     ]);
   });
