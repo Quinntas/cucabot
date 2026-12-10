@@ -95,8 +95,19 @@ export const CliRoutes = Layer.effectDiscard(
         return (path: string) => client.getFileContent(coordinates, path, ref);
       });
 
+    /**
+     * Repo settings for a CLI request. Also checks that the repo belongs to the
+     * installation, so a member of one installation can't read another's graph
+     * context or settings by passing its repoId.
+     */
     const resolveConfig = (installationId: number, repoId: number | undefined) =>
       Effect.gen(function* () {
+        if (repoId !== undefined) {
+          const repository = yield* tenancy.getRepository(repoId);
+          if (Option.isNone(repository) || repository.value.installationId !== installationId) {
+            return yield* new NotFoundError({ entity: "repository", id: String(repoId) });
+          }
+        }
         const settings = yield* tenancy.effectiveSettings(installationId, repoId);
         return yield* resolveRepoConfig([settings.defaults ?? {}]);
       });
@@ -500,11 +511,11 @@ export const CliRoutes = Layer.effectDiscard(
           const session = yield* user;
           const input = yield* body(CliGraphImpactInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
+          const config = yield* resolveConfig(input.installationId, input.repoId);
           const indexed = yield* graph.isIndexed(input.repoId);
           if (!indexed) {
             return { indexed: false, context: "", paths: input.paths };
           }
-          const config = yield* resolveConfig(input.installationId, input.repoId);
           const fileMap = toFileMap(input.files);
           const pseudoFiles = input.paths.map((path) => ({
             path,

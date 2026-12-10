@@ -46,6 +46,12 @@ export const makeRateLimiter = (options: {
   };
 };
 
-/** Pure: the client address from `x-forwarded-for` (first hop), or `"unknown"`. */
+/**
+ * Pure: the client address, or `"unknown"`. Uses the last `x-forwarded-for` hop,
+ * the one the nearest proxy appended: earlier hops come from the client and can
+ * be rotated to get around the limiter.
+ */
 export const clientAddress = (headers: Readonly<Record<string, string | undefined>>): string =>
-  headers["x-forwarded-for"]?.split(",")[0]?.trim() || headers["x-real-ip"]?.trim() || "unknown";
+  headers["x-forwarded-for"]?.split(",").at(-1)?.trim() ||
+  headers["x-real-ip"]?.trim() ||
+  "unknown";
