@@ -17,8 +17,16 @@ import {
 /** Scoped org/repo settings and encrypted secrets. */
 export const SettingsRoutes = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { router, tenancy, entitlements, queue, authorize, scopedSettingsView, audit } =
-      yield* makeApiContext;
+    const {
+      router,
+      tenancy,
+      entitlements,
+      queue,
+      authorize,
+      requireRepoIn,
+      scopedSettingsView,
+      audit,
+    } = yield* makeApiContext;
 
     yield* router.add(
       "GET",
@@ -40,6 +48,7 @@ export const SettingsRoutes = Layer.effectDiscard(
           const { session, params } = yield* authorize(InstallationParams, "admin");
           const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
           const settings = yield* body(InstallationSettings);
+          yield* requireRepoIn(params.id, query.repoId);
           const previous =
             query.repoId === undefined
               ? yield* tenancy.settings(params.id)
@@ -77,6 +86,7 @@ export const SettingsRoutes = Layer.effectDiscard(
           const { session, params } = yield* authorize(SecretParams, "admin");
           const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
           const { value } = yield* body(SecretInput);
+          yield* requireRepoIn(params.id, query.repoId);
           yield* entitlements.requireFeature(params.id, secretFeatureFor(params.name));
           yield* tenancy.putSecret(params.id, params.name, Redacted.make(value), query.repoId);
           yield* audit(session, {
@@ -97,6 +107,7 @@ export const SettingsRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const { session, params } = yield* authorize(SecretParams, "admin");
           const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
+          yield* requireRepoIn(params.id, query.repoId);
           yield* tenancy.deleteSecret(params.id, params.name, query.repoId);
           yield* audit(session, {
             installationId: params.id,

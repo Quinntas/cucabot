@@ -24,7 +24,8 @@ import {
   SecretName,
   Tenancy,
 } from "@cucabot/tenancy";
-import { Effect, Predicate, Schema } from "effect";
+import { NotFoundError } from "@cucabot/core";
+import { Effect, Option, Predicate, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { currentUser } from "../auth.ts";
 
@@ -344,8 +345,25 @@ export const makeApiContext = Effect.gen(function* () {
       return { session, params };
     });
 
+  /**
+   * Fails with NotFoundError unless the repo belongs to the path installation. Repo-
+   * scoped queries (`?repoId=`) must call this: a member of one installation could
+   * otherwise read or change another installation's repo settings and secrets.
+   */
+  const requireRepoIn = (installationId: number, repoId: number | undefined) =>
+    Effect.gen(function* () {
+      if (repoId === undefined) {
+        return;
+      }
+      const repository = yield* tenancy.getRepository(repoId);
+      if (Option.isNone(repository) || repository.value.installationId !== installationId) {
+        return yield* new NotFoundError({ entity: "repository", id: String(repoId) });
+      }
+    });
+
   const scopedSettingsView = (installationId: number, repoId: number | undefined) =>
     Effect.gen(function* () {
+      yield* requireRepoIn(installationId, repoId);
       const [settings, effective, secrets] = yield* Effect.all([
         repoId === undefined ? tenancy.settings(installationId) : tenancy.repoSettings(repoId),
         tenancy.effectiveSettings(installationId, repoId),
@@ -390,6 +408,7 @@ export const makeApiContext = Effect.gen(function* () {
     remapHistory,
     user,
     authorize,
+    requireRepoIn,
     scopedSettingsView,
     audit,
     auditLog,
