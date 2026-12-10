@@ -134,6 +134,7 @@ function SettingsForm({
         skipFiles: [...config.reviews.skipFiles] as ReadonlyArray<string>,
         excludedLabels: [...config.reviews.excludedLabels] as ReadonlyArray<string>,
         excludedUsers: [...config.reviews.excludedUsers] as ReadonlyArray<string>,
+        mutedCategories: [...config.reviews.mutedCategories] as ReadonlyArray<string>,
         maxFiles: config.reviews.maxFiles,
         maxFileLines: config.reviews.maxFileLines,
         maxTotalLines: config.reviews.maxTotalLines,
@@ -347,6 +348,15 @@ function SettingsForm({
                     label="Excluded authors"
                     placeholder="renovate[bot]"
                     description="PRs opened by these GitHub usernames are skipped."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="reviews.mutedCategories">
+                {(field) => (
+                  <field.TagListField
+                    label="Muted finding categories"
+                    placeholder="style"
+                    description="Findings in these categories aren't posted unless they're blockers. The Overview's calibration card suggests noisy ones."
                   />
                 )}
               </form.AppField>

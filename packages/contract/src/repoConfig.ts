@@ -38,6 +38,8 @@ export const ReviewSettings = Schema.Struct({
   skipFiles: Strings.pipe(withDefault<typeof Strings>([])),
   excludedLabels: Strings.pipe(withDefault<typeof Strings>([])),
   excludedUsers: Strings.pipe(withDefault<typeof Strings>([])),
+  /** Finding categories never posted (blockers still are), e.g. after calibration shows they're noise. */
+  mutedCategories: Strings.pipe(withDefault<typeof Strings>([])),
   /** Most files reviewed per pass; the rest are listed as not reviewed. `0` = no limit. */
   maxFiles: Limit.pipe(withDefault(150)),
   /** Files with more changed lines than this are skipped (usually generated). `0` = no limit. */

@@ -117,28 +117,106 @@ export interface CategoryAcceptance {
   readonly acceptanceRate: number | null;
 }
 
+const acceptanceOf = (group: ReadonlyArray<FindingFacts>) => {
+  const actedOn = group.filter(
+    (finding) => finding.status === "fixed" || finding.status === "resolved",
+  ).length;
+  const dismissed = group.filter((finding) => finding.status === "dismissed").length;
+  return {
+    total: group.length,
+    actedOn,
+    dismissed,
+    acceptanceRate:
+      actedOn + dismissed === 0 ? null : Math.round((actedOn / (actedOn + dismissed)) * 100) / 100,
+  };
+};
+
 /** Pure: per-category signal-to-noise breakdown (sorted by total findings descending). */
 export const categoryAcceptance = (
   findings: ReadonlyArray<FindingFacts>,
 ): ReadonlyArray<CategoryAcceptance> =>
   [...Map.groupBy(findings, (finding) => finding.category).entries()]
-    .map(([category, group]) => {
-      const actedOn = group.filter(
-        (finding) => finding.status === "fixed" || finding.status === "resolved",
-      ).length;
-      const dismissed = group.filter((finding) => finding.status === "dismissed").length;
-      return {
-        category,
-        total: group.length,
-        actedOn,
-        dismissed,
-        acceptanceRate:
-          actedOn + dismissed === 0
-            ? null
-            : Math.round((actedOn / (actedOn + dismissed)) * 100) / 100,
-      };
-    })
+    .map(([category, group]) => ({ category, ...acceptanceOf(group) }))
     .toSorted((left, right) => right.total - left.total);
+
+export interface SeverityAcceptance {
+  readonly severity: string;
+  readonly total: number;
+  readonly actedOn: number;
+  readonly dismissed: number;
+  readonly acceptanceRate: number | null;
+}
+
+const SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"];
+
+/** Pure: per-severity signal-to-noise breakdown, most severe first. */
+export const severityAcceptance = (
+  findings: ReadonlyArray<FindingFacts>,
+): ReadonlyArray<SeverityAcceptance> =>
+  [...Map.groupBy(findings, (finding) => finding.severity).entries()]
+    .map(([severity, group]) => ({ severity, ...acceptanceOf(group) }))
+    .toSorted(
+      (left, right) =>
+        (SEVERITY_ORDER.indexOf(left.severity) + 1 || 99) -
+        (SEVERITY_ORDER.indexOf(right.severity) + 1 || 99),
+    );
+
+export type CalibrationSuggestion =
+  | { readonly kind: "mute_category"; readonly category: string; readonly reason: string }
+  | { readonly kind: "lower_sensitivity"; readonly reason: string }
+  | { readonly kind: "raise_sensitivity"; readonly reason: string };
+
+/** Closed findings (acted on + dismissed) needed before suggesting a sensitivity change. */
+export const CALIBRATION_MIN_CLOSED = 20;
+/** Dismissals in one category needed before suggesting it be muted. */
+export const CALIBRATION_MIN_DISMISSED = 5;
+
+const percent = (rate: number) => `${Math.round(rate * 100)}%`;
+
+/**
+ * Pure: tuning suggestions from what the team fixed vs dismissed. Suggests muting a
+ * category the team mostly dismisses (never security), lowering sensitivity when most
+ * findings are dismissed, and raising it when nearly everything gets fixed.
+ */
+export const calibrationSuggestions = (
+  findings: ReadonlyArray<FindingFacts>,
+): ReadonlyArray<CalibrationSuggestion> => {
+  const overall = acceptanceOf(findings);
+  const closed = overall.actedOn + overall.dismissed;
+  const sensitivity: ReadonlyArray<CalibrationSuggestion> =
+    overall.acceptanceRate === null || closed < CALIBRATION_MIN_CLOSED
+      ? []
+      : overall.acceptanceRate < 0.3
+        ? [
+            {
+              kind: "lower_sensitivity",
+              reason: `Only ${percent(overall.acceptanceRate)} of ${closed} closed findings were acted on.`,
+            },
+          ]
+        : overall.acceptanceRate >= 0.85
+          ? [
+              {
+                kind: "raise_sensitivity",
+                reason: `${percent(overall.acceptanceRate)} of ${closed} closed findings were acted on, so there's room for more.`,
+              },
+            ]
+          : [];
+  const mutes = categoryAcceptance(findings).flatMap((item): ReadonlyArray<CalibrationSuggestion> =>
+    item.category !== "security" &&
+    item.dismissed >= CALIBRATION_MIN_DISMISSED &&
+    item.acceptanceRate !== null &&
+    item.acceptanceRate < 0.25
+      ? [
+          {
+            kind: "mute_category",
+            category: item.category,
+            reason: `${item.dismissed} of ${item.actedOn + item.dismissed} closed ${item.category} findings were dismissed.`,
+          },
+        ]
+      : [],
+  );
+  return [...mutes, ...sensitivity];
+};
 
 export interface UsageTotals {
   readonly inputTokens: number;
@@ -174,6 +252,75 @@ export const usageTotals = (runs: ReadonlyArray<RunFacts>): UsageTotals => {
     cachedInputTokens,
     estimatedCostUsd: Math.round(estimatedCostUsd * 10_000) / 10_000,
   };
+};
+
+export type SpendState = "uncapped" | "ok" | "warning" | "over";
+
+export interface SpendStatus {
+  readonly state: SpendState;
+  readonly spentUsd: number;
+  readonly capUsd: number | null;
+  readonly warnPercent: number;
+  readonly overCap: "downgrade" | "pause";
+  /** Spend as a share of the cap (0–∞), or null when uncapped. */
+  readonly ratio: number | null;
+}
+
+export const DEFAULT_SPEND_WARN_PERCENT = 80;
+
+export type SpendDecision =
+  | { readonly _tag: "Use"; readonly tier: "review" | "fast" }
+  | { readonly _tag: "Pause"; readonly message: string };
+
+/**
+ * Pure: which model tier LLM work may use under the spend cap. Over the cap,
+ * `pause` stops it and `downgrade` (the default) moves review work to the fast model.
+ */
+export const spendDecision = (status: SpendStatus, tier: "review" | "fast"): SpendDecision => {
+  if (status.state !== "over") {
+    return { _tag: "Use", tier };
+  }
+  if (status.overCap === "pause") {
+    return {
+      _tag: "Pause",
+      message: `The monthly LLM spend cap ($${(status.capUsd ?? 0).toFixed(2)}) is reached. An admin can raise it on the Operations page.`,
+    };
+  }
+  return { _tag: "Use", tier: "fast" };
+};
+
+/** Pure: where this month's estimated spend stands against the configured cap. */
+export const spendStatus = (
+  spentUsd: number,
+  settings:
+    | {
+        readonly monthlyCapUsd: number;
+        readonly warnPercent?: number;
+        readonly overCap?: "downgrade" | "pause";
+      }
+    | undefined,
+): SpendStatus => {
+  const spent = Math.round(spentUsd * 10_000) / 10_000;
+  const warnPercent = settings?.warnPercent ?? DEFAULT_SPEND_WARN_PERCENT;
+  const overCap = settings?.overCap ?? "downgrade";
+  if (settings === undefined || !(settings.monthlyCapUsd > 0)) {
+    return { state: "uncapped", spentUsd: spent, capUsd: null, warnPercent, overCap, ratio: null };
+  }
+  const ratio = spent / settings.monthlyCapUsd;
+  return {
+    state: ratio >= 1 ? "over" : ratio * 100 >= warnPercent ? "warning" : "ok",
+    spentUsd: spent,
+    capUsd: settings.monthlyCapUsd,
+    warnPercent,
+    overCap,
+    ratio: Math.round(ratio * 1000) / 1000,
+  };
+};
+
+/** Pure: the first instant of the UTC calendar month containing `now`. */
+export const monthStart = (now: number): Date => {
+  const date = new Date(now);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
 };
 
 export interface TrendBucket {
@@ -286,6 +433,8 @@ export interface Overview {
   readonly usage: UsageTotals;
   readonly trends: ReadonlyArray<TrendBucket>;
   readonly categoryAcceptance: ReadonlyArray<CategoryAcceptance>;
+  readonly severityAcceptance: ReadonlyArray<SeverityAcceptance>;
+  readonly calibration: ReadonlyArray<CalibrationSuggestion>;
 }
 
 export const overview = (
@@ -311,6 +460,8 @@ export const overview = (
   usage: usageTotals(runs),
   trends: trendBuckets(sinceDays, findings, runs),
   categoryAcceptance: categoryAcceptance(findings),
+  severityAcceptance: severityAcceptance(findings),
+  calibration: calibrationSuggestions(findings),
 });
 
 const hours = (value: number | null) => (value === null ? "n/a" : `${value}h`);

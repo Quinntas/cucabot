@@ -64,6 +64,8 @@ export interface AppConfigShape {
    * step. Only works when the browser runs on the same machine as the server.
    */
   readonly chatgptCallbackRelay?: boolean;
+  /** When set, `GET /metrics` requires `Authorization: Bearer <token>`. */
+  readonly metricsToken?: Option.Option<Redacted.Redacted>;
   readonly worker: {
     readonly concurrency: number;
     readonly pollIntervalMillis: number;
@@ -184,6 +186,7 @@ export const appConfig: Config.Config<AppConfigShape> = Config.all({
       Option.getOrElse(explicit, () => isLoopbackUrl(publicUrl)),
     ),
   ),
+  metricsToken: Config.option(Config.Redacted("METRICS_TOKEN")),
   worker: Config.all({
     concurrency: Config.Int("WORKER_CONCURRENCY").pipe(Config.withDefault(4)),
     pollIntervalMillis: Config.Int("WORKER_POLL_INTERVAL_MS").pipe(Config.withDefault(1000)),

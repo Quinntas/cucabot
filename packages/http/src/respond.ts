@@ -16,10 +16,12 @@ export class UnauthorizedError extends Schema.TaggedError<UnauthorizedError>()(
 
 const STATUS_BY_TAG: Readonly<Record<string, number>> = {
   UnauthorizedError: 401,
+  RateLimitedError: 429,
   WebhookError: 401,
   BillingWebhookError: 401,
   PlanFeatureError: 402,
   PlanLimitError: 402,
+  SpendCapError: 402,
   OverRepoLimitError: 402,
   ForbiddenError: 403,
   NotFoundError: 404,

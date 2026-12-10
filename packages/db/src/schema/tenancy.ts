@@ -6,6 +6,7 @@ import {
   pgTable,
   primaryKey,
   text,
+  timestamp,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -40,6 +41,11 @@ export const repositories = pgTable(
     settings: jsonb("settings").$type<Readonly<Record<string, unknown>>>().notNull().default({}),
     indexedSha: text("indexed_sha"),
     indexedAt: timestampTz("indexed_at"),
+    /** Source files in languages the code graph can't parse yet, counted at the last index. */
+    unsupportedLanguages: jsonb("unsupported_languages")
+      .$type<ReadonlyArray<{ readonly language: string; readonly count: number }>>()
+      .notNull()
+      .default([]),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -145,4 +151,29 @@ export const repoGuidelines = pgTable(
     updatedAt: updatedAt(),
   },
   (table) => [index("repo_guidelines_scope_idx").on(table.installationId, table.repoId)],
+);
+
+/** Who changed what: settings, secrets, repositories, model credentials, and members. */
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    installationId: bigint("installation_id", { mode: "number" })
+      .notNull()
+      .references(() => installations.id, { onDelete: "cascade" }),
+    repoId: bigint("repo_id", { mode: "number" }),
+    actorId: text("actor_id").references(() => user.id, { onDelete: "set null" }),
+    /** Display name at the time of the change, kept if the user is later deleted. */
+    actorName: text("actor_name").notNull(),
+    action: text("action").notNull(),
+    target: text("target"),
+    details: jsonb("details").$type<Readonly<Record<string, unknown>>>().notNull().default({}),
+    /** Millisecond precision so a JS Date round-trips exactly in the page cursor. */
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date", precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("audit_log_installation_idx").on(table.installationId, table.createdAt, table.id),
+  ],
 );

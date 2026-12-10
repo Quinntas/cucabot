@@ -1,16 +1,18 @@
 import { NotFoundError } from "@cucabot/core";
 import { Db, dbError, type DbError, memories } from "@cucabot/db";
 import type { Llm, LlmError } from "@cucabot/llm";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { Clock, Context, Effect, Layer } from "effect";
 import {
   confidenceFor,
   findMatch,
   type Memory,
   MemoryCandidates,
+  type FixedFindingSignal,
   nextState,
   proposeNorms,
   rankMemories,
+  reinforcedMemories,
 } from "./model.ts";
 
 export interface ActedFinding {
@@ -104,6 +106,16 @@ export class Memories extends Context.Service<
     learn(input: LearnInput): Effect.Effect<number, DbError | LlmError>;
     learnFromDismissed?(input: LearnInput): Effect.Effect<number, DbError | LlmError>;
     learnFromThread(input: LearnThreadInput): Effect.Effect<number, DbError | LlmError>;
+    /**
+     * Positive signal: findings the author fixed in a later push add an observation to
+     * the repo memories they match, raising those memories' confidence. Returns how many
+     * memories were reinforced.
+     */
+    reinforce(
+      installationId: number,
+      repoId: number,
+      findings: ReadonlyArray<FixedFindingSignal>,
+    ): Effect.Effect<number, DbError>;
     create?(input: CreateMemoryInput): Effect.Effect<string, DbError>;
     relevant(
       installationId: number,
@@ -282,6 +294,41 @@ export class Memories extends Context.Service<
           input.source,
           result.memories,
         );
+      });
+
+      const reinforce = Effect.fn("Memories.reinforce")(function* (
+        installationId: number,
+        repoId: number,
+        findings: ReadonlyArray<FixedFindingSignal>,
+      ) {
+        if (findings.length === 0) {
+          return 0;
+        }
+        const repoMemories = (yield* scoped(installationId, repoId)).filter(
+          (memory) => memory.repoId === repoId,
+        );
+        const matched = reinforcedMemories(findings, repoMemories);
+        if (matched.length === 0) {
+          return 0;
+        }
+        const now = new Date(yield* Clock.currentTimeMillis);
+        yield* Effect.forEach(
+          matched,
+          (memory) =>
+            db
+              .update(memories)
+              .set({
+                // Increment in SQL so two fixes landing at once both count. The
+                // confidence expression reads the pre-update row, like confidenceFor.
+                observations: sql`${memories.observations} + 1`,
+                confidence: sql`greatest(${memories.confidence}, 1 - power(0.5, greatest(1, ${memories.observations} + 1)))`,
+                lastSeenAt: now,
+                ...(memory.state === "protected" ? {} : { state: "active" as const }),
+              })
+              .where(eq(memories.id, memory.id)),
+          { discard: true },
+        ).pipe(Effect.mapError(dbError));
+        return matched.length;
       });
 
       const create = (input: CreateMemoryInput) =>
@@ -473,6 +520,7 @@ export class Memories extends Context.Service<
         learn,
         learnFromDismissed,
         learnFromThread,
+        reinforce,
         create,
         relevant,
         list,

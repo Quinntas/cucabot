@@ -47,15 +47,16 @@ import {
   CreditCard,
   ExternalLink,
   FolderGit2,
+  Gauge,
   LayoutDashboard,
   LogOut,
-  type LucideIcon,
   Network,
   Plug,
   RefreshCw,
   Settings2,
   Shield,
   Terminal,
+  type LucideIcon,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -77,7 +78,8 @@ type NavPath =
   | "/$installationId/members"
   | "/$installationId/cli"
   | "/$installationId/docs"
-  | "/$installationId/billing";
+  | "/$installationId/billing"
+  | "/$installationId/operations";
 
 interface NavItem {
   readonly to: NavPath;
@@ -110,6 +112,7 @@ const NAV: ReadonlyArray<{ readonly label: string; readonly items: ReadonlyArray
     items: [
       { to: "/$installationId/integrations", label: "Integrations", icon: Plug, scoped: true },
       { to: "/$installationId/members", label: "Members", icon: Users },
+      { to: "/$installationId/operations", label: "Operations", icon: Gauge },
       { to: "/$installationId/cli", label: "CLI Tokens", icon: Terminal },
       { to: "/$installationId/billing", label: "Billing & Plan", icon: CreditCard },
       { to: "/$installationId/docs", label: "Docs", icon: BookOpen },

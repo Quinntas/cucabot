@@ -13,6 +13,7 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
+import { DryRunButton } from "#components/dry-run-button";
 import { Page, PageHeader } from "#components/page";
 import { EmptyState } from "#components/states";
 
@@ -179,6 +180,7 @@ const repositoryColumns = (isAdmin: boolean) =>
             </Link>
           </Button>
           <ReindexButton repository={row.original} isAdmin={isAdmin} />
+          <DryRunButton repository={row.original} isAdmin={isAdmin} />
         </div>
       ),
     }),

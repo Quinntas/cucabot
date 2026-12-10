@@ -7,6 +7,7 @@ import {
   type GitHubError,
   verifySignature,
   WebhookError,
+  type WebhookEvent,
 } from "@cucabot/github";
 import { JobQueue, type SupersededReview } from "@cucabot/jobs";
 import { ReviewStore } from "@cucabot/review";
@@ -62,6 +63,13 @@ export class Automations extends Context.Service<
       ReadonlyArray<Action["_tag"]>,
       WebhookError | DbError | GitHubError | InvalidRepoConfigError
     >;
+    /**
+     * Runs an event the server built itself (no signature), through the same routing
+     * as a delivery. Used to catch up on deliveries that never arrived.
+     */
+    replay(
+      event: WebhookEvent,
+    ): Effect.Effect<ReadonlyArray<Action["_tag"]>, DbError | GitHubError | InvalidRepoConfigError>;
   }
 >()("@cucabot/automations/Automations") {
   static readonly layer = Layer.effect(
@@ -247,26 +255,10 @@ export class Automations extends Context.Service<
           ),
         );
 
-      const ingest = Effect.fn("Automations.ingest")(
-        function* (delivery: Delivery) {
-          if (
-            !verifySignature(
-              Redacted.value(config.github.webhookSecret),
-              delivery.body,
-              delivery.signature,
-            )
-          ) {
-            return yield* new WebhookError({ message: "Invalid webhook signature" });
-          }
-          const payload = yield* Effect.try({
-            try: (): unknown => JSON.parse(delivery.body),
-            catch: () => new WebhookError({ message: "Webhook body is not JSON" }),
-          });
-          const event = yield* decodeWebhook(delivery.event, payload);
-          if (Option.isNone(event)) {
-            return [];
-          }
-          const actions = routeWebhook(event.value, context, help);
+      /** Routes and executes an already verified and decoded event. */
+      const processEvent = Effect.fn("Automations.process")(
+        function* (event: WebhookEvent, eventName: string) {
+          const actions = routeWebhook(event, context, help);
           const review = actions.find(
             (action) => action._tag === "Enqueue" && action.job._tag === "ReviewPullRequest",
           );
@@ -290,8 +282,7 @@ export class Automations extends Context.Service<
           let superseded:
             | { readonly headSha: string; readonly reviews: ReadonlyArray<SupersededReview> }
             | undefined;
-          const pullEvent =
-            event.value._tag === "PullRequest" ? event.value.payload.action : undefined;
+          const pullEvent = event._tag === "PullRequest" ? event.payload.action : undefined;
           for (const action of actions) {
             if (
               action._tag === "TrackPull" &&
@@ -396,7 +387,7 @@ export class Automations extends Context.Service<
             }
           }
           yield* Effect.logDebug("Webhook processed", {
-            event: delivery.event,
+            event: eventName,
             actions: actions.length,
           });
           return actions.map((action) => action._tag);
@@ -404,7 +395,33 @@ export class Automations extends Context.Service<
         Effect.annotateLogs({ component: "webhooks" }),
       );
 
-      return Automations.of({ ingest });
+      const ingest = Effect.fn("Automations.ingest")(
+        function* (delivery: Delivery) {
+          if (
+            !verifySignature(
+              Redacted.value(config.github.webhookSecret),
+              delivery.body,
+              delivery.signature,
+            )
+          ) {
+            return yield* new WebhookError({ message: "Invalid webhook signature" });
+          }
+          const payload = yield* Effect.try({
+            try: (): unknown => JSON.parse(delivery.body),
+            catch: () => new WebhookError({ message: "Webhook body is not JSON" }),
+          });
+          const event = yield* decodeWebhook(delivery.event, payload);
+          if (Option.isNone(event)) {
+            return [];
+          }
+          return yield* processEvent(event.value, delivery.event);
+        },
+        Effect.annotateLogs({ component: "webhooks" }),
+      );
+
+      const replay = (event: WebhookEvent) => processEvent(event, `replay:${event._tag}`);
+
+      return Automations.of({ ingest, replay });
     }),
   );
 }

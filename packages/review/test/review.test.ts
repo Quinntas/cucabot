@@ -72,6 +72,16 @@ const settings = (overrides: Partial<ReviewSettings> = {}): ReviewSettings => ({
   ...overrides,
 });
 
+/** One finding per run: nearby findings in one category would be deduplicated. */
+const keptWhenMuted = (overrides: Partial<ReviewFinding>) =>
+  postProcess({
+    findings: [finding(overrides)],
+    files: [file],
+    settings: settings({ mutedCategories: ["performance", "security"] }),
+    dismissed: new Set(),
+    previouslyRaised: new Set(),
+  }).length === 1;
+
 describe("postProcess", () => {
   test("keeps valid findings inline and anchors near lines", () => {
     const prepared = postProcess({
@@ -111,6 +121,14 @@ describe("postProcess", () => {
       previouslyRaised: new Set(),
     });
     expect(prepared?.anchorLine).toBe(10);
+  });
+
+  test("muted categories drop findings, except blockers, security and critical ones", () => {
+    expect(keptWhenMuted({ category: "performance" })).toBe(false);
+    expect(keptWhenMuted({ category: "performance", blocker: true })).toBe(true);
+    expect(keptWhenMuted({ category: "performance", severity: "critical" })).toBe(true);
+    expect(keptWhenMuted({ category: "security" })).toBe(true);
+    expect(keptWhenMuted({ category: "bug" })).toBe(true);
   });
 
   test("drops dismissed fingerprints, low-confidence and style findings at medium", () => {
@@ -620,6 +638,7 @@ const makeHarness = (
   const reviewPayloads: Array<Parameters<GitHubClient["createReview"]>[2]> = [];
   const resolvedCommentIds: Array<number> = [];
   const statusUpdates: Array<{ readonly ids: ReadonlyArray<string>; readonly status: string }> = [];
+  const reinforced: Array<string> = [];
 
   const client: GitHubClient = {
     ...makeGitHubClient({
@@ -817,6 +836,10 @@ const makeHarness = (
         }),
         Layer.mock(Memories, {
           relevant: () => Effect.succeed([]),
+          reinforce: (_installationId, _repoId, fixed) => {
+            reinforced.push(...fixed.map((item) => item.title));
+            return Effect.succeed(fixed.length);
+          },
         }),
       ),
     ),
@@ -870,6 +893,7 @@ const makeHarness = (
     reviewPayloads,
     resolvedCommentIds,
     statusUpdates,
+    reinforced,
   };
 };
 
@@ -1096,6 +1120,8 @@ describe("Reviewer superseded commits", () => {
     expect((await harness.run())._tag).toBe("Reviewed");
     expect(harness.statusUpdates).toEqual([{ ids: ["f-102"], status: "fixed" }]);
     expect(harness.resolvedCommentIds).toEqual([502]);
+    // Only the confirmed fix is a positive signal for memory.
+    expect(harness.reinforced).toEqual([priorFixed.title]);
   });
 
   test("single-line 422 retry drops multi-line suggestions while keeping single-line suggestions", async () => {
@@ -1177,6 +1203,7 @@ describe("Reviewer superseded commits", () => {
     });
     expect(harness.statusUpdates).toEqual([{ ids: ["f-201"], status: "fixed" }]);
     expect(harness.resolvedCommentIds).toEqual([601]);
+    expect(harness.reinforced).toHaveLength(1);
     expect(harness.counts().markReviewedCalls).toBe(1);
   });
 

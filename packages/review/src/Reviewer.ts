@@ -2,867 +2,72 @@ import {
   buildReviewContext,
   CodeGraph,
   emptyContext,
-  extractEnclosingItems,
-  filterContextForFiles,
   renderContext,
   type ReviewContext,
-  sliceLines,
 } from "@cucabot/code-graph";
-import type { RepoConfig, ReviewSettings } from "@cucabot/config";
-import { BRAND } from "@cucabot/contract";
+import type { RepoConfig } from "@cucabot/config";
 import type { DbError } from "@cucabot/db";
 import {
   type ChangedFile,
-  changedLineRanges,
   type GitHubClient,
   type GitHubError,
-  type PullRequest,
-  renderNumberedDiff,
   type RepoCoordinates,
-  toChangedFile,
 } from "@cucabot/github";
 import {
   emptyBundle,
   Guidelines,
   guidelineFooter,
-  type InstructionFile,
   renderGuidelines,
   selectInstructionFiles,
   selectPatternRules,
   selectRepoGuidelines,
   selectSharedRules,
 } from "@cucabot/guidelines";
-import { diffUsage, type Llm, type LlmError, type LlmUsage, readLlmUsage } from "@cucabot/llm";
+import { diffUsage, type LlmError, readLlmUsage } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import { scanSecrets } from "@cucabot/security";
-import { Cause, Clock, Context, Effect, Exit, Layer, Option, Predicate, Result } from "effect";
+import { Clock, Context, Effect, Exit, Layer, Option, Result } from "effect";
 import { randomUUID } from "node:crypto";
+import { findingFingerprint, matchesPriorFinding, type PriorFindingSummary } from "./finding.ts";
+import { addedText, applyReviewLimits, removedFiles, reviewableFiles } from "./plan.ts";
+import { postProcess } from "./postprocess.ts";
+import { buildAgentPrompt, renderReviewBody } from "./render.ts";
+import { type FindingRow, ReviewStore } from "./ReviewStore.ts";
+import { decideVerdict } from "./verdict.ts";
+import type {
+  ReviewRequest,
+  LocalReviewRequest,
+  LocalReviewOutcome,
+  ReviewOutcome,
+} from "./reviewer/types.ts";
 import {
-  findingFingerprint,
-  FixedVerificationResult,
-  matchesPriorFinding,
-  type PreparedFinding,
-  type PriorFindingSummary,
-  type ReviewFinding,
-  ReviewPassResult,
-} from "./finding.ts";
+  exclusionReason,
+  pullChangedFiles,
+  scopeFor,
+  runPasses,
+  unindexedContextFor,
+} from "./reviewer/passes.ts";
+import { verifyCandidates, verifyResolvedFindings } from "./reviewer/verify.ts";
 import {
-  addedText,
-  applyReviewLimits,
-  batchFiles,
-  type OmittedFile,
-  removedFiles,
-  reviewableFiles,
-} from "./plan.ts";
-import { dedupe, passesThreshold, postProcess } from "./postprocess.ts";
-import {
-  FIXED_VERIFICATION_SYSTEM,
-  type FixedVerificationCandidate,
-  fixedVerificationPrompt,
-  reviewPasses,
-  reviewPrompt,
-  systemPrompt,
-  VERIFICATION_SYSTEM,
-  verificationPrompt,
-} from "./prompts.ts";
-import {
-  buildAgentPrompt,
-  buildCheckRunOutput,
-  draftComments,
-  renderReviewBody,
-} from "./render.ts";
-import { type FindingRow, type PullRequestRow, ReviewStore } from "./ReviewStore.ts";
-import { decideVerdict, reviewEvent, type Verdict } from "./verdict.ts";
+  supersededReview,
+  cancelledReview,
+  cancelledForPull,
+  withPublishLock,
+  checkReviewTarget,
+  postReview,
+  resolveFixedThreads,
+  startCheck,
+  publishCheck,
+  sanitizedFailureSummary,
+  supersedeCheck,
+  failCheck,
+  cancelCheck,
+  thumbsDownComments,
+} from "./reviewer/publish.ts";
 
-export type ReviewMode = "auto" | "incremental" | "full";
-
-export interface ReviewRequest {
-  readonly installationId: number;
-  readonly repoId: number;
-  readonly coordinates: RepoCoordinates;
-  readonly number: number;
-  readonly mode: ReviewMode;
-  /** Manual requests bypass label and user exclusions. */
-  readonly manual: boolean;
-  /** Expected PR head SHA from the triggering event; exits early if already superseded. */
-  readonly expectedHeadSha?: string;
-  readonly isCancelled?: Effect.Effect<boolean, DbError>;
-  readonly withPublishLock?: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E | DbError>;
-  readonly prepareCheck?: (headSha: string) => Effect.Effect<string, DbError>;
-  /**
-   * Runs right after the review's run is recorded, before a pending interrupt
-   * can fire, so the caller knows not to record its usage again.
-   */
-  readonly onRecorded?: Effect.Effect<void>;
-  readonly client: GitHubClient;
-  readonly config: RepoConfig;
-  readonly llm: Llm;
-  readonly jiraKey?: string | null;
-  readonly extraSections?: ReadonlyArray<string>;
-  readonly publicUrl?: string;
-}
-
-export interface LocalReviewRequest {
-  readonly installationId: number;
-  readonly repoId?: number;
-  readonly files: ReadonlyArray<ChangedFile>;
-  readonly fileContents: ReadonlyMap<string, string>;
-  /** Optional local instruction files (e.g. `REVIEW.md`) collected by the CLI. */
-  readonly instructionFiles?: ReadonlyArray<InstructionFile>;
-  /** Optional fallback reader (e.g. GitHub API) for non-changed definition/caller files. */
-  readonly fallbackReadFile?: (path: string) => Effect.Effect<Option.Option<string>, GitHubError>;
-  /** Extra ad-hoc guidelines (used by the Guideline Playground dry-run). */
-  readonly extraGuidelines?: ReadonlyArray<{ readonly title: string; readonly content: string }>;
-  readonly title: string;
-  readonly description: string;
-  readonly config: RepoConfig;
-  readonly llm: Llm;
-}
-
-export interface LocalReviewOutcome {
-  readonly verdict: Verdict;
-  readonly reviewedFiles: number;
-  readonly findings: ReadonlyArray<PreparedFinding>;
-  readonly secrets: ReadonlyArray<{
-    readonly path: string;
-    readonly line: number;
-    readonly title: string;
-    readonly preview: string;
-  }>;
-  readonly guidelinesApplied: ReadonlyArray<string>;
-  readonly memoriesApplied: ReadonlyArray<string>;
-  readonly usage: LlmUsage;
-  readonly model: string;
-  readonly durationMillis: number;
-  /** Files left out by the review limits. */
-  readonly omittedFiles: ReadonlyArray<OmittedFile>;
-}
-
-export type ReviewOutcome =
-  | { readonly _tag: "Skipped"; readonly reason: string }
-  | { readonly _tag: "Cancelled"; readonly reason: string; readonly pull?: PullRequest }
-  | {
-      readonly _tag: "Superseded";
-      readonly reason: string;
-      readonly reviewedSha: string;
-      readonly latestSha: string;
-    }
-  | {
-      readonly _tag: "Reviewed";
-      readonly reviewId: string;
-      readonly verdict: Verdict;
-      readonly findings: number;
-      readonly incremental: boolean;
-      readonly files: number;
-    };
-
-const BATCH_TOKENS = 24_000;
-const PASS_CONCURRENCY = 3;
-const MAX_REACTION_CHECKS = 30;
-const VERIFY_EXCERPT_RADIUS = 25;
-const FINDING_MARKER = new RegExp(`<!-- ${BRAND.commentMarker}:finding:([a-f0-9]+) -->`);
-
-/** Pure: reasons an automatic review should not run. */
-export const reviewAvailabilityReason = (
-  pull: PullRequest,
-  onDraft: boolean,
-): Option.Option<string> => {
-  if (pull.merged) return Option.some("pull request was merged");
-  if (pull.state !== "open") return Option.some("pull request is not open");
-  return pull.draft && !onDraft ? Option.some("draft pull requests are skipped") : Option.none();
-};
-
-export const exclusionReason = (
-  pull: PullRequest,
-  settings: ReviewSettings,
-  manual: boolean,
-): Option.Option<string> => {
-  const unavailable = reviewAvailabilityReason(pull, settings.onDraft);
-  if (Option.isSome(unavailable)) return unavailable;
-  if (manual) {
-    return Option.none();
-  }
-  const label = pull.labels.find((candidate) => settings.excludedLabels.includes(candidate.name));
-  if (label !== undefined) {
-    return Option.some(`excluded label "${label.name}"`);
-  }
-  return settings.excludedUsers.includes(pull.user.login)
-    ? Option.some(`excluded user "${pull.user.login}"`)
-    : Option.none();
-};
-
-interface Scope {
-  readonly allFiles: ReadonlyArray<ChangedFile>;
-  readonly files: ReadonlyArray<ChangedFile>;
-  readonly incremental: boolean;
-  /** Paths changed since the previous review (incremental reviews only). */
-  readonly touchedSinceLastReview: ReadonlySet<string>;
-  /** Paths explicitly removed since the previous review (incremental reviews only). */
-  readonly removedSinceLastReview: ReadonlySet<string>;
-  /** Diff patches per path from the incremental comparison, when available. */
-  readonly incrementalPatches: ReadonlyMap<string, string>;
-}
-
-interface SharedPrompt {
-  readonly title: string;
-  readonly description: string;
-  readonly reviewContext: ReviewContext;
-  readonly guidelines: string;
-  readonly memories: string;
-  readonly removedFiles: ReadonlyArray<string>;
-}
-
-/** Changed files of a pull request, parsed into hunks. */
-export const pullChangedFiles = (
-  client: GitHubClient,
-  coordinates: RepoCoordinates,
-  number: number,
-) =>
-  client.listPullFiles(coordinates, number).pipe(Effect.map((files) => files.map(toChangedFile)));
-
-/**
- * Chooses what to review: everything, or only files touched since the last
- * reviewed commit. A force-push (non-ancestor) falls back to a full review.
- */
-const scopeFor = (
-  request: ReviewRequest,
-  pull: PullRequest,
-  row: PullRequestRow,
-): Effect.Effect<Result.Result<Scope, string>, GitHubError> =>
-  Effect.gen(function* () {
-    const all = yield* pullChangedFiles(request.client, request.coordinates, request.number);
-    const full: Scope = {
-      allFiles: all,
-      files: all,
-      incremental: false,
-      touchedSinceLastReview: new Set(),
-      removedSinceLastReview: new Set(),
-      incrementalPatches: new Map(),
-    };
-    const last = row.lastReviewedSha;
-    if (request.mode === "full" || last === null) {
-      return Result.succeed(full);
-    }
-    if (last === pull.head.sha) {
-      return request.manual ? Result.succeed(full) : Result.fail("head commit already reviewed");
-    }
-    const comparison = yield* request.client.compare(request.coordinates, last, pull.head.sha).pipe(
-      Effect.catchIf(
-        (error) => error.isNotFound,
-        () => Effect.succeed(undefined),
-      ),
-    );
-    if (comparison === undefined || comparison.status !== "ahead") {
-      return Result.succeed(full);
-    }
-    const touched = new Set(comparison.files.map((file) => file.filename));
-    const removedSinceLastReview = new Set(
-      comparison.files.filter((file) => file.status === "removed").map((file) => file.filename),
-    );
-    const incrementalPatches = new Map(
-      comparison.files.flatMap((file) =>
-        file.patch === undefined ? [] : [[file.filename, file.patch] as const],
-      ),
-    );
-    return Result.succeed({
-      allFiles: all,
-      files: all.filter((file) => touched.has(file.path)),
-      incremental: true,
-      touchedSinceLastReview: touched,
-      removedSinceLastReview,
-      incrementalPatches,
-    });
-  });
-
-/** Runs every review pass over every batch (prefix-cache friendly); tolerates partial failures. */
-const runPasses = (
-  llm: Llm,
-  sensitivity: ReviewSettings["sensitivity"],
-  files: ReadonlyArray<ChangedFile>,
-  shared: SharedPrompt,
-) =>
-  Effect.gen(function* () {
-    const batches = batchFiles(files, BATCH_TOKENS);
-    const passes = reviewPasses(sensitivity, files);
-    const tasks = batches.flatMap((batch) => {
-      const batchPaths = new Set(batch.map((file) => file.path));
-      const scopedContext =
-        batches.length === 1
-          ? renderContext(shared.reviewContext)
-          : renderContext(filterContextForFiles(shared.reviewContext, batchPaths));
-      return passes.map((pass) =>
-        llm
-          .generateObject({
-            name: `review_${pass.id}`,
-            schema: ReviewPassResult,
-            system: systemPrompt(pass),
-            prompt: reviewPrompt({
-              title: shared.title,
-              description: shared.description,
-              files: batch,
-              context: scopedContext,
-              guidelines: shared.guidelines,
-              memories: shared.memories,
-              removedFiles: shared.removedFiles,
-              pass,
-            }),
-          })
-          .pipe(Effect.map((result) => result.findings)),
-      );
-    });
-    const results = yield* Effect.forEach(tasks, (task) => Effect.result(task), {
-      concurrency: PASS_CONCURRENCY,
-    });
-    const successes = results.flatMap((result) =>
-      Result.isSuccess(result) ? [result.success] : [],
-    );
-    const [firstFailure] = results.flatMap((result) =>
-      Result.isFailure(result) ? [result.failure] : [],
-    );
-    if (successes.length === 0 && firstFailure !== undefined) {
-      return yield* Effect.fail(firstFailure);
-    }
-    if (firstFailure !== undefined) {
-      yield* Effect.logWarning(`Some review passes failed: ${firstFailure.message}`);
-    }
-    return successes.flat() satisfies ReadonlyArray<ReviewFinding>;
-  });
-
-const VERIFY_BATCH_SIZE = 12;
-const MAX_VERIFY_SPAN = 60;
-
-const chunkItems = <T>(items: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArray<T>> =>
-  Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
-    items.slice(index * size, (index + 1) * size),
-  );
-
-/**
- * Skeptical verification pass: checks candidate findings against actual source
- * file excerpts around each cited line to eliminate false positives, tighten
- * prose, and calibrate severity/blocker flags. Falls back cleanly on failure.
- */
-const verifyCandidates = <E>(input: {
-  readonly llm: Llm;
-  readonly title: string;
-  readonly candidates: ReadonlyArray<ReviewFinding>;
-  readonly files: ReadonlyArray<ChangedFile>;
-  readonly sensitivity: ReviewSettings["sensitivity"];
-  readonly guidelines: string;
-  readonly memories: string;
-  readonly readFile: (path: string) => Effect.Effect<Option.Option<string>, E>;
-}) =>
-  Effect.gen(function* () {
-    const filePaths = new Set(input.files.map((file) => file.path));
-    const prelim = dedupe(
-      input.candidates
-        .filter((finding) => filePaths.has(finding.path))
-        .filter((finding) => passesThreshold(finding, input.sensitivity)),
-    );
-    if (prelim.length === 0) {
-      return prelim;
-    }
-    const excerptFiles = [...new Set(prelim.map((finding) => finding.path))];
-    const contents = yield* Effect.forEach(
-      excerptFiles,
-      (path) =>
-        input.readFile(path).pipe(
-          Effect.map((content) => [path, Option.getOrUndefined(content)] as const),
-          Effect.orElseSucceed(() => [path, undefined] as const),
-        ),
-      { concurrency: 4 },
-    );
-    const sourceByPath = new Map(contents);
-    const enriched = prelim.map((finding) => {
-      const source = sourceByPath.get(finding.path);
-      const boundedEnd = Math.min(
-        finding.line + MAX_VERIFY_SPAN,
-        Math.max(finding.line, finding.endLine ?? finding.line),
-      );
-      const excerpt =
-        source === undefined
-          ? ""
-          : sliceLines(
-              source,
-              Math.max(1, finding.line - VERIFY_EXCERPT_RADIUS),
-              boundedEnd + VERIFY_EXCERPT_RADIUS,
-            );
-      return { finding, excerpt };
-    });
-
-    const batches = chunkItems(enriched, VERIFY_BATCH_SIZE);
-    const verifiedBatches = yield* Effect.forEach(
-      batches,
-      (batch) =>
-        input.llm
-          .generateObject({
-            name: "review_verify",
-            schema: ReviewPassResult,
-            system: VERIFICATION_SYSTEM,
-            prompt: verificationPrompt({
-              title: input.title,
-              candidates: batch,
-              guidelines: input.guidelines,
-              memories: input.memories,
-            }),
-          })
-          .pipe(
-            Effect.map((result) => result.findings),
-            Effect.catchTag("LlmError", (error) =>
-              Effect.logWarning(
-                `Verification pass failed, keeping candidates: ${error.message}`,
-              ).pipe(Effect.as(batch.map((entry) => entry.finding))),
-            ),
-          ),
-      { concurrency: PASS_CONCURRENCY },
-    );
-    return verifiedBatches.flat();
-  });
-
-const FIXED_EXCERPT_RADIUS = 35;
-
-/**
- * Explicitly verifies whether previously open findings were actually fixed at the
- * new head commit. Fails safe to `[]` so unrelated edits or transient errors never
- * close still-valid GitHub review threads.
- */
-const verifyResolvedFindings = <E>(input: {
-  readonly llm: Llm;
-  readonly title: string;
-  readonly candidates: ReadonlyArray<FindingRow>;
-  readonly allFiles: ReadonlyArray<ChangedFile>;
-  readonly removedSinceLastReview: ReadonlySet<string>;
-  readonly incrementalPatches: ReadonlyMap<string, string>;
-  readonly readFile: (path: string) => Effect.Effect<Option.Option<string>, E>;
-}): Effect.Effect<ReadonlyArray<FindingRow>> =>
-  Effect.gen(function* () {
-    if (input.candidates.length === 0) {
-      return [];
-    }
-    type FileLookup =
-      | { readonly _tag: "found"; readonly source: string }
-      | { readonly _tag: "missing" }
-      | { readonly _tag: "failed" };
-    const fileByPath = new Map(input.allFiles.map((file) => [file.path, file] as const));
-    const uniquePaths = [...new Set(input.candidates.map((item) => item.path))];
-    const contents = yield* Effect.forEach(
-      uniquePaths,
-      (path) =>
-        input.readFile(path).pipe(
-          Effect.map((content): readonly [string, FileLookup] => [
-            path,
-            Option.match(content, {
-              onNone: () => ({ _tag: "missing" }),
-              onSome: (source) => ({ _tag: "found", source }),
-            }),
-          ]),
-          Effect.orElseSucceed((): readonly [string, FileLookup] => [path, { _tag: "failed" }]),
-        ),
-      { concurrency: 4 },
-    );
-    const lookupByPath = new Map(contents);
-
-    const verifiable: Array<FixedVerificationCandidate> = [];
-    for (const item of input.candidates) {
-      const file = fileByPath.get(item.path);
-      const lookup = lookupByPath.get(item.path) ?? { _tag: "failed" };
-      const removed = file?.status === "removed" || input.removedSinceLastReview.has(item.path);
-      const source = lookup._tag === "found" ? lookup.source : undefined;
-      const excerpt =
-        source === undefined
-          ? ""
-          : item.line === null
-            ? sliceLines(source, 1, FIXED_EXCERPT_RADIUS * 2)
-            : sliceLines(
-                source,
-                Math.max(1, item.line - FIXED_EXCERPT_RADIUS),
-                item.line + FIXED_EXCERPT_RADIUS,
-              );
-      const diff =
-        input.incrementalPatches.get(item.path) ??
-        (file === undefined ? "" : renderNumberedDiff(file));
-      if (!removed && (lookup._tag === "failed" || (excerpt === "" && diff === ""))) {
-        continue;
-      }
-      verifiable.push({
-        fingerprint: item.fingerprint,
-        path: item.path,
-        line: item.line,
-        category: item.category,
-        title: item.title,
-        body: item.body,
-        removed,
-        excerpt,
-        diff: diff.slice(0, 4_000),
-      });
-    }
-    if (verifiable.length === 0) {
-      return [];
-    }
-
-    const batches = chunkItems(verifiable, VERIFY_BATCH_SIZE);
-    const confirmedBatches = yield* Effect.forEach(
-      batches,
-      (batch) =>
-        input.llm
-          .generateObject({
-            name: "review_verify_fixed",
-            schema: FixedVerificationResult,
-            system: FIXED_VERIFICATION_SYSTEM,
-            prompt: fixedVerificationPrompt({
-              title: input.title,
-              candidates: batch,
-            }),
-          })
-          .pipe(
-            Effect.map((res) =>
-              res.results.filter((entry) => entry.fixed).map((entry) => entry.fingerprint),
-            ),
-            Effect.catchTag("LlmError", (error) =>
-              Effect.logWarning(
-                `Fixed-finding verification failed, keeping threads open: ${error.message}`,
-              ).pipe(Effect.as<ReadonlyArray<string>>([])),
-            ),
-          ),
-      { concurrency: PASS_CONCURRENCY },
-    );
-    const confirmed = new Set(confirmedBatches.flat());
-    return input.candidates.filter((item) => confirmed.has(item.fingerprint));
-  });
-
-const supersededReview = (reviewedSha: string, latestSha: string) =>
-  ({
-    _tag: "Superseded",
-    reason: "superseded by newer commit",
-    reviewedSha,
-    latestSha,
-  }) satisfies ReviewOutcome;
-
-const cancelledReview: Extract<ReviewOutcome, { readonly _tag: "Cancelled" }> = {
-  _tag: "Cancelled",
-  reason: "pull request was closed or the job was cancelled",
-};
-
-const cancelledForPull = (pull: PullRequest, onDraft: boolean) =>
-  reviewAvailabilityReason(pull, onDraft).pipe(
-    Option.map((reason) => ({
-      ...cancelledReview,
-      reason,
-      ...(pull.state !== "open" || pull.merged ? { pull } : {}),
-    })),
-  );
-
-const withPublishLock = <A, E>(request: ReviewRequest, effect: Effect.Effect<A, E>) =>
-  request.withPublishLock === undefined ? effect : request.withPublishLock(effect);
-
-const checkReviewTarget = (request: ReviewRequest, expectedSha: string) =>
-  Effect.gen(function* () {
-    if (yield* request.isCancelled ?? Effect.succeed(false)) {
-      return yield* Effect.fail(cancelledReview);
-    }
-    const latest = yield* request.client.getPull(request.coordinates, request.number);
-    const cancelled = cancelledForPull(latest, request.config.reviews.onDraft);
-    if (Option.isSome(cancelled)) return yield* Effect.fail(cancelled.value);
-    if (latest.head.sha !== expectedSha) {
-      return yield* Effect.fail(supersededReview(expectedSha, latest.head.sha));
-    }
-  });
-
-/** Posts the review (retrying single-line anchors then body-only on 422) and maps comment ids. */
-const postReview = (
-  request: ReviewRequest,
-  pull: PullRequest,
-  body: string,
-  prepared: ReadonlyArray<PreparedFinding>,
-  verdict: Verdict,
-) =>
-  Effect.gen(function* () {
-    const renderOptions = {
-      codeSuggestions: request.config.reviews.codeSuggestions,
-      reviewFixer: request.config.agents.reviewFixer,
-    };
-    const comments = draftComments(prepared, renderOptions);
-    const singleLineComments = draftComments(
-      prepared.map((finding) =>
-        finding.endLine !== null &&
-        finding.anchorLine !== undefined &&
-        finding.endLine > finding.anchorLine
-          ? { ...finding, endLine: null, suggestion: null }
-          : finding,
-      ),
-      renderOptions,
-    );
-    const event = reviewEvent(verdict, request.config.reviews);
-    const create = (mode: "full" | "single-line" | "body-only") =>
-      withPublishLock(
-        request,
-        Effect.gen(function* () {
-          yield* checkReviewTarget(request, pull.head.sha);
-          const selectedComments =
-            mode === "body-only" ? [] : mode === "single-line" ? singleLineComments : comments;
-          return yield* request.client.createReview(request.coordinates, request.number, {
-            commitId: pull.head.sha,
-            body:
-              mode === "body-only"
-                ? `${body}\n\n${comments
-                    .map((comment) => `---\n\`${comment.path}:${comment.line}\`\n\n${comment.body}`)
-                    .join("\n\n")}`
-                : body,
-            event,
-            comments: selectedComments,
-          });
-        }),
-      );
-
-    const hasMultiLine = comments.some((comment) => comment.startLine !== undefined);
-    const reviewId = yield* create("full").pipe(
-      Effect.catchIf(
-        (error) => error._tag === "GitHubError" && error.status === 422 && comments.length > 0,
-        () =>
-          hasMultiLine
-            ? create("single-line").pipe(
-                Effect.catchIf(
-                  (error) => error._tag === "GitHubError" && error.status === 422,
-                  () => create("body-only"),
-                ),
-              )
-            : create("body-only"),
-      ),
-    );
-    const posted = yield* request.client
-      .listReviewCommentsForReview(request.coordinates, request.number, reviewId)
-      .pipe(Effect.orElseSucceed(() => []));
-    const commentIds = new Map(
-      posted.flatMap((comment) => {
-        const match = FINDING_MARKER.exec(comment.body);
-        return match?.[1] === undefined ? [] : [[match[1], comment.id] as const];
-      }),
-    );
-    return prepared.map((finding) => ({
-      finding,
-      commentId: commentIds.get(finding.fingerprint) ?? null,
-    }));
-  });
-
-/** Best-effort auto-resolution of GitHub review threads for findings confirmed fixed in this review. */
-const resolveFixedThreads = (
-  request: ReviewRequest,
-  fixed: ReadonlyArray<FindingRow>,
-  headSha: string,
-) => {
-  const shortSha = headSha.slice(0, 7);
-  const withComments = fixed.filter(
-    (finding): finding is FindingRow & { readonly commentId: number } => finding.commentId !== null,
-  );
-  if (withComments.length === 0) {
-    return Effect.void;
-  }
-  return Effect.forEach(
-    withComments,
-    (finding) =>
-      request.client
-        .replyToReviewComment(
-          request.coordinates,
-          request.number,
-          finding.commentId,
-          `✅ Fixed in \`${shortSha}\`.`,
-        )
-        .pipe(Effect.ignore),
-    { concurrency: 4, discard: true },
-  ).pipe(
-    Effect.andThen(
-      request.client
-        .resolveReviewThreadsByCommentIds(
-          request.coordinates,
-          request.number,
-          withComments.map((finding) => finding.commentId),
-        )
-        .pipe(Effect.ignore),
-    ),
-  );
-};
-
-const startCheck = (
-  request: ReviewRequest,
-  pull: PullRequest,
-  fileCount: number,
-  externalId?: string,
-) =>
-  request.client
-    .createCheckRun(
-      request.coordinates,
-      {
-        name: BRAND.displayName,
-        headSha: pull.head.sha,
-        status: "in_progress",
-        ...(externalId === undefined ? {} : { externalId }),
-        title: "Review in progress",
-        summary: `Reviewing ${fileCount} file${fileCount === 1 ? "" : "s"}...`,
-      },
-      { retry: false },
-    )
-    .pipe(Effect.option);
-
-const publishCheck = (
-  request: ReviewRequest,
-  pull: PullRequest,
-  verdict: Verdict,
-  prepared: ReadonlyArray<PreparedFinding>,
-  secrets: ReadonlyArray<{
-    readonly path: string;
-    readonly line: number;
-    readonly ruleId: string;
-    readonly title: string;
-    readonly preview: string;
-  }>,
-  reviewedFiles: number,
-  checkRunId: Option.Option<number>,
-  detailsUrl?: string,
-) => {
-  const output = buildCheckRunOutput({
-    verdict,
-    findings: prepared,
-    secrets,
-    reviewedFiles,
-    ...(detailsUrl === undefined ? {} : { detailsUrl }),
-  });
-  const input = {
-    name: BRAND.displayName,
-    headSha: pull.head.sha,
-    status: "completed" as const,
-    conclusion: verdict === "ready_to_merge" ? ("success" as const) : ("neutral" as const),
-    ...(detailsUrl === undefined ? {} : { detailsUrl }),
-    title: output.title,
-    summary: output.summary,
-    ...(output.text === "" ? {} : { text: output.text }),
-    ...(output.annotations.length === 0 ? {} : { annotations: output.annotations }),
-  };
-  return (
-    Option.isSome(checkRunId)
-      ? request.client.updateCheckRun(request.coordinates, checkRunId.value, input)
-      : request.client.createCheckRun(request.coordinates, input, { retry: false })
-  ).pipe(Effect.ignore);
-};
-
-/** Pure: sanitized failure summary for GitHub Check Runs so internal errors never leak. */
-export const sanitizedFailureSummary = (cause: Cause.Cause<unknown>): string => {
-  if (Cause.hasInterruptsOnly(cause)) {
-    return "The review was interrupted before completion.";
-  }
-  const error = Cause.squash(cause);
-  const tag =
-    Predicate.hasProperty(error, "_tag") && Predicate.isString(error._tag) ? error._tag : undefined;
-  if (tag === "LlmError") {
-    return "The review could not be completed due to an LLM provider error.";
-  }
-  if (tag === "GitHubError") {
-    return "The review could not be completed due to a GitHub API error.";
-  }
-  return "The review could not be completed due to an internal error.";
-};
-
-const supersedeCheck = (
-  request: ReviewRequest,
-  pull: PullRequest,
-  checkRunId: Option.Option<number>,
-  latestSha: string,
-) =>
-  Option.isSome(checkRunId)
-    ? request.client
-        .updateCheckRun(request.coordinates, checkRunId.value, {
-          name: BRAND.displayName,
-          headSha: pull.head.sha,
-          status: "completed",
-          conclusion: "neutral",
-          title: "Review superseded",
-          summary: `A newer commit (\`${latestSha.slice(0, 7)}\`) was pushed while this review was in progress.`,
-        })
-        .pipe(Effect.ignore)
-    : Effect.void;
-
-const failCheck = (
-  request: ReviewRequest,
-  pull: PullRequest,
-  checkRunId: Option.Option<number>,
-  summary: string,
-) =>
-  Option.isSome(checkRunId)
-    ? request.client
-        .updateCheckRun(request.coordinates, checkRunId.value, {
-          name: BRAND.displayName,
-          headSha: pull.head.sha,
-          status: "completed",
-          conclusion: "neutral",
-          title: "Review failed",
-          summary,
-        })
-        .pipe(Effect.ignore)
-    : Effect.void;
-
-const cancelCheck = (
-  request: ReviewRequest,
-  pull: PullRequest,
-  checkRunId: Option.Option<number>,
-  reason = cancelledReview.reason,
-) =>
-  Option.isSome(checkRunId)
-    ? request.client
-        .updateCheckRun(request.coordinates, checkRunId.value, {
-          name: BRAND.displayName,
-          headSha: pull.head.sha,
-          status: "completed",
-          conclusion: "cancelled",
-          title: "Review cancelled",
-          summary: `Review stopped (${reason}).`,
-        })
-        .pipe(Effect.ignore)
-    : Effect.void;
-
-/** Comment ids of open findings that a human reacted to with 👎. */
-const thumbsDownComments = (request: ReviewRequest, previous: ReadonlyArray<FindingRow>) =>
-  Effect.forEach(
-    previous
-      .flatMap((finding) =>
-        finding.status === "open" && finding.commentId !== null ? [finding.commentId] : [],
-      )
-      .slice(0, MAX_REACTION_CHECKS),
-    (commentId) =>
-      request.client.listReactions(request.coordinates, "review", commentId).pipe(
-        Effect.map((reactions): ReadonlyArray<number> =>
-          reactions.some((reaction) => reaction.content === "-1" && reaction.user?.type !== "Bot")
-            ? [commentId]
-            : [],
-        ),
-        Effect.orElseSucceed((): ReadonlyArray<number> => []),
-      ),
-    { concurrency: 4 },
-  ).pipe(Effect.map((ids) => ids.flat()));
-
-/** Builds lightweight file-header context even when the repository code graph is not indexed. */
-const unindexedContextFor = <E>(
-  files: ReadonlyArray<ChangedFile>,
-  readFile: (path: string) => Effect.Effect<Option.Option<string>, E>,
-): Effect.Effect<ReviewContext, E> =>
-  Effect.forEach(
-    files.filter((file) => file.hunks.length > 0).slice(0, 15),
-    (file) =>
-      readFile(file.path).pipe(
-        Effect.map((content) =>
-          Option.match(content, {
-            onNone: () => [],
-            onSome: (source) =>
-              extractEnclosingItems(file.path, source, changedLineRanges(file), []),
-          }),
-        ),
-      ),
-    { concurrency: 4 },
-  ).pipe(
-    Effect.map((nested): ReviewContext => ({
-      changedSymbols: [],
-      items: nested.flat(),
-      dependents: [],
-      tests: [],
-    })),
-  );
+export * from "./reviewer/types.ts";
+export { exclusionReason, pullChangedFiles, reviewAvailabilityReason } from "./reviewer/passes.ts";
+export { sanitizedFailureSummary } from "./reviewer/publish.ts";
 
 export class Reviewer extends Context.Service<
   Reviewer,
@@ -932,6 +137,9 @@ export class Reviewer extends Context.Service<
         const startedAt = yield* Clock.currentTimeMillis;
         const usageBefore = readLlmUsage(request.llm);
         const key = { repoId: request.repoId, number: request.number };
+        // A finding fixed in a later push is a positive signal for the memories it matches.
+        const reinforceMemories = (fixed: ReadonlyArray<FindingRow>) =>
+          memories.reinforce(request.installationId, request.repoId, fixed).pipe(Effect.ignore);
         const pull = yield* request.client.getPull(request.coordinates, request.number);
         const cancelled = cancelledForPull(pull, request.config.reviews.onDraft);
         if (Option.isSome(cancelled)) return cancelled.value;
@@ -1022,6 +230,7 @@ export class Reviewer extends Context.Service<
                     request,
                     checkReviewTarget(request, pull.head.sha).pipe(
                       Effect.andThen(store.markFixed(fixed.map((item) => item.id))),
+                      Effect.tap((updated) => reinforceMemories(updated)),
                       Effect.flatMap((updated) =>
                         resolveFixedThreads(request, updated, pull.head.sha),
                       ),
@@ -1239,6 +448,7 @@ export class Reviewer extends Context.Service<
               yield* store.saveFindings(key, pull.head.sha, fresh);
 
               const updated = yield* store.markFixed(fixed.map((item) => item.id));
+              yield* reinforceMemories(updated);
               const completion = yield* Effect.result(
                 withPublishLock(
                   request,

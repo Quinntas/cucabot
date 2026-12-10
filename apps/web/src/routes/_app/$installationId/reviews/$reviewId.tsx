@@ -45,6 +45,7 @@ import {
   Copy,
   ExternalLink,
   FileCode2,
+  FlaskConical,
   FolderGit2,
   Gauge,
   GitBranch,
@@ -459,10 +460,16 @@ function ReviewDetailPage() {
             <Badge variant="secondary" className="gap-1">
               {review.source === "pr" ? (
                 <GitPullRequest className="size-3" />
+              ) : review.source === "dry_run" ? (
+                <FlaskConical className="size-3" />
               ) : (
                 <Terminal className="size-3" />
               )}
-              {review.source === "pr" ? `PR #${review.prNumber}` : "CLI Review"}
+              {review.source === "pr"
+                ? `PR #${review.prNumber}`
+                : review.source === "dry_run"
+                  ? `Dry run of PR #${review.prNumber} (not posted)`
+                  : "CLI Review"}
             </Badge>
             {review.headSha !== null ? (
               <Badge variant="outline" className="font-mono text-xs">

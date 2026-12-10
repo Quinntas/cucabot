@@ -19,6 +19,22 @@ const RepoRefSummary = Schema.Struct({
   full_name: Schema.String,
 });
 
+/** One delivery of the App's webhook (`GET /app/hook/deliveries`). */
+export const HookDelivery = Schema.Struct({
+  id: Schema.Number,
+  guid: Schema.String,
+  delivered_at: Schema.String,
+  redelivery: Schema.Boolean,
+  duration: Schema.Number,
+  status: Schema.String,
+  status_code: Schema.Number,
+  event: Schema.String,
+  action: Schema.NullOr(Schema.String).pipe(withDefault(null)),
+  installation_id: Schema.NullOr(Schema.Number).pipe(withDefault(null)),
+  repository_id: Schema.NullOr(Schema.Number).pipe(withDefault(null)),
+});
+export type HookDelivery = typeof HookDelivery.Type;
+
 export const PullRequest = Schema.Struct({
   number: Schema.Int,
   title: Schema.String,

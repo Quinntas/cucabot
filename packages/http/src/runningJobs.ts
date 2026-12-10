@@ -128,6 +128,20 @@ const mapJobPayload = (job: Job): MappedJob => {
         prNumber: null,
         summary: "syncing shared rules",
       };
+    case "DryRunReview":
+      return {
+        kind: "review",
+        repoId: job.repoId,
+        prNumber: job.number,
+        summary: "dry-run review (nothing is posted)",
+      };
+    case "ReconcileOpenPulls":
+      return {
+        kind: "sync_installation",
+        repoId: null,
+        prNumber: null,
+        summary: "catching up on missed pull request events",
+      };
   }
 };
 

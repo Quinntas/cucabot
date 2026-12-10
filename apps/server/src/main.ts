@@ -1,4 +1,4 @@
-import { makeJobHandlers, makeSchedules } from "@cucabot/automations";
+import { enqueueReconcile, isoHour, makeJobHandlers, makeSchedules } from "@cucabot/automations";
 import { AppConfig } from "@cucabot/config";
 import {
   CHATGPT_LOOPBACK_HOST,
@@ -9,7 +9,7 @@ import { runMigrations } from "@cucabot/db";
 import { HttpRoutes } from "@cucabot/http";
 import { dispatch, runSchedules, runWorker } from "@cucabot/jobs";
 import { BunHttpServer, BunRuntime } from "@effect/platform-bun";
-import { Duration, Effect, Layer, Option } from "effect";
+import { Cause, Clock, Duration, Effect, Layer, Option } from "effect";
 import { HttpRouter } from "effect/http";
 import { AppLayer } from "./layers.ts";
 
@@ -91,6 +91,14 @@ const WorkerLive = Layer.effectDiscard(
       }),
     );
     yield* Effect.forkScoped(runSchedules(schedules));
+    // Catch up on pull request events missed while the server was down.
+    yield* Effect.forkScoped(
+      enqueueReconcile(`startup:${isoHour(yield* Clock.currentTimeMillis)}`).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Cannot schedule the startup reconcile", Cause.pretty(cause)),
+        ),
+      ),
+    );
     yield* Effect.logInfo(`Worker started with ${config.worker.concurrency} slots`);
   }),
 );

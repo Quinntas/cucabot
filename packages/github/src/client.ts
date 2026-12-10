@@ -10,6 +10,7 @@ import {
   FileContent,
   GitCommit,
   GitRef,
+  HookDelivery,
   Installation,
   InstallationRepositories,
   IssueComment,
@@ -204,6 +205,25 @@ export const makeGitHubClient = (rest: Rest) => {
 
   const getPull = (coordinates: RepoCoordinates, number: number) =>
     rest.json(PullRequest, { path: `${repoPath(coordinates)}/pulls/${number}` });
+
+  /** App-level (JWT client only): recent webhook deliveries, newest first. */
+  const listHookDeliveries = (perPage = 100) =>
+    rest.json(Schema.Array(HookDelivery), {
+      path: "/app/hook/deliveries",
+      query: { per_page: Math.min(100, Math.max(1, perPage)) },
+    });
+
+  /** App-level (JWT client only): one webhook delivery. */
+  const getHookDelivery = (deliveryId: number) =>
+    rest.json(HookDelivery, { path: `/app/hook/deliveries/${deliveryId}` });
+
+  /** App-level (JWT client only): asks GitHub to send a delivery again. */
+  const redeliverHookDelivery = (deliveryId: number) =>
+    rest.noContent({
+      method: "POST",
+      path: `/app/hook/deliveries/${deliveryId}/attempts`,
+      retry: false,
+    });
 
   const listOpenPulls = (coordinates: RepoCoordinates) =>
     rest.paginate(
@@ -645,6 +665,9 @@ export const makeGitHubClient = (rest: Rest) => {
     getRepository,
     getPull,
     listOpenPulls,
+    listHookDeliveries,
+    getHookDelivery,
+    redeliverHookDelivery,
     listPullFiles,
     listPullCommits,
     compare,

@@ -15,10 +15,10 @@ import {
 import { InvalidInputError, NotFoundError, truncate } from "@cucabot/core";
 import { GitHubApp, parseUnifiedDiff, renderNumberedDiff } from "@cucabot/github";
 import { JobQueue } from "@cucabot/jobs";
-import { Models } from "@cucabot/llm";
+import { readLlmUsage } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import {
-  buildAgentPrompt,
+  storedFindingDetail,
   generateSummary,
   renderSummary,
   Reviewer,
@@ -30,7 +30,9 @@ import { Clock, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import { randomUUID } from "node:crypto";
 import { currentUser } from "./auth.ts";
+import { makeRateLimiter, RateLimitedError } from "./rateLimit.ts";
 import { respond } from "./respond.ts";
+import { makeGatedModels } from "./spend.ts";
 
 const TokenParams = Schema.Struct({ tokenId: Schema.String });
 const body = <A>(schema: Schema.Codec<A, unknown>) => HttpServerRequest.schemaBodyJson(schema);
@@ -50,7 +52,7 @@ export const CliRoutes = Layer.effectDiscard(
     const appConfig = yield* AppConfig;
     const tenancy = yield* Tenancy;
     const entitlements = yield* Entitlements;
-    const models = yield* Models;
+    const gatedModel = yield* makeGatedModels;
     const reviewer = yield* Reviewer;
     const store = yield* ReviewStore;
     const graph = yield* CodeGraph;
@@ -59,6 +61,23 @@ export const CliRoutes = Layer.effectDiscard(
     const queue = yield* JobQueue;
 
     const user = currentUser(auth);
+
+    // Local reviews, summaries, scans and Q&A each spend model tokens; cap how fast
+    // one user (or a runaway script with their token) can start them.
+    const llmCalls = makeRateLimiter({ windowMillis: 10 * 60 * 1000, limit: 60 });
+    const limitLlmCalls = (userId: string) =>
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((now) =>
+          llmCalls.hit(userId, now)
+            ? Effect.void
+            : Effect.fail(
+                new RateLimitedError({
+                  message:
+                    "Too many model requests from this account. Wait a few minutes and retry.",
+                }),
+              ),
+        ),
+      );
 
     const fallbackReaderFor = (installationId: number, repoId: number | undefined) =>
       Effect.gen(function* () {
@@ -76,8 +95,19 @@ export const CliRoutes = Layer.effectDiscard(
         return (path: string) => client.getFileContent(coordinates, path, ref);
       });
 
+    /**
+     * Repo settings for a CLI request. Also checks that the repo belongs to the
+     * installation, so a member of one installation can't read another's graph
+     * context or settings by passing its repoId.
+     */
     const resolveConfig = (installationId: number, repoId: number | undefined) =>
       Effect.gen(function* () {
+        if (repoId !== undefined) {
+          const repository = yield* tenancy.getRepository(repoId);
+          if (Option.isNone(repository) || repository.value.installationId !== installationId) {
+            return yield* new NotFoundError({ entity: "repository", id: String(repoId) });
+          }
+        }
         const settings = yield* tenancy.effectiveSettings(installationId, repoId);
         return yield* resolveRepoConfig([settings.defaults ?? {}]);
       });
@@ -183,6 +213,7 @@ export const CliRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const session = yield* user;
+          yield* limitLlmCalls(session.userId);
           const input = yield* body(CliReviewInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
           yield* entitlements.requireWithinRepoLimit(input.installationId);
@@ -203,12 +234,7 @@ export const CliRoutes = Layer.effectDiscard(
             input.installationId,
             requestedConfig,
           );
-          const llm = yield* models.forInstallation(
-            input.installationId,
-            "review",
-            config.models.review,
-            input.repoId,
-          );
+          const llm = yield* gatedModel(input.installationId, "review", config, input.repoId);
           const fallbackReadFile = yield* fallbackReaderFor(input.installationId, input.repoId);
           const instructionFiles = (input.instructionFiles ?? []).map((file) => ({
             path: file.path,
@@ -255,24 +281,7 @@ export const CliRoutes = Layer.effectDiscard(
               memoriesApplied: outcome.memoriesApplied,
               usage: outcome.usage,
               secrets: outcome.secrets,
-              findings: outcome.findings.map((finding) => ({
-                fingerprint: finding.fingerprint,
-                path: finding.path,
-                line: finding.line,
-                endLine: finding.endLine,
-                severity: finding.severity,
-                category: finding.category,
-                blocker: finding.blocker,
-                confidence: finding.confidence,
-                title: finding.title,
-                explanation: finding.explanation,
-                impact: finding.impact,
-                suggestion: finding.suggestion,
-                diffSnippet: finding.diffSnippet ?? null,
-                agentPrompt: buildAgentPrompt(finding),
-                placement: finding.placement,
-                commentId: null,
-              })),
+              findings: outcome.findings.map((finding) => storedFindingDetail(finding)),
             },
             durationMillis: outcome.durationMillis,
           });
@@ -313,6 +322,7 @@ export const CliRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
           const session = yield* user;
+          yield* limitLlmCalls(session.userId);
           const input = yield* body(CliSummaryInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
           yield* entitlements.checkQuota(input.installationId, "agentRuns");
@@ -321,12 +331,7 @@ export const CliRoutes = Layer.effectDiscard(
             return yield* new InvalidInputError({ message: "Diff contains no changed files" });
           }
           const config = yield* resolveConfig(input.installationId, input.repoId);
-          const llm = yield* models.forInstallation(
-            input.installationId,
-            "fast",
-            config.models.fast,
-            input.repoId,
-          );
+          const llm = yield* gatedModel(input.installationId, "fast", config, input.repoId);
           const fileMap = toFileMap(input.files);
           const graphContext =
             input.repoId === undefined
@@ -353,7 +358,7 @@ export const CliRoutes = Layer.effectDiscard(
             status: "succeeded",
             model: llm.model,
             summary: "CLI local summary",
-            details: { source: "cli" },
+            details: { source: "cli", usage: readLlmUsage(llm) },
             durationMillis,
           });
           return {
@@ -376,6 +381,7 @@ export const CliRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
           const session = yield* user;
+          yield* limitLlmCalls(session.userId);
           const input = yield* body(CliComplianceInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
           yield* entitlements.requireFeature(input.installationId, "complianceScan");
@@ -385,12 +391,7 @@ export const CliRoutes = Layer.effectDiscard(
             return yield* new InvalidInputError({ message: "Diff contains no changed files" });
           }
           const config = yield* resolveConfig(input.installationId, input.repoId);
-          const llm = yield* models.forInstallation(
-            input.installationId,
-            "review",
-            config.models.review,
-            input.repoId,
-          );
+          const llm = yield* gatedModel(input.installationId, "review", config, input.repoId);
           const fileMap = toFileMap(input.files);
           const graphContext =
             input.repoId === undefined
@@ -422,7 +423,7 @@ export const CliRoutes = Layer.effectDiscard(
             status: "succeeded",
             model: llm.model,
             summary: `${report.findings.length} compliance finding(s) (CLI)`,
-            details: { source: "cli" },
+            details: { source: "cli", usage: readLlmUsage(llm) },
             durationMillis,
           });
           return {
@@ -444,16 +445,12 @@ export const CliRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
           const session = yield* user;
+          yield* limitLlmCalls(session.userId);
           const input = yield* body(CliAskInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
           yield* entitlements.checkQuota(input.installationId, "agentRuns");
           const config = yield* resolveConfig(input.installationId, input.repoId);
-          const llm = yield* models.forInstallation(
-            input.installationId,
-            "review",
-            config.models.review,
-            input.repoId,
-          );
+          const llm = yield* gatedModel(input.installationId, "review", config, input.repoId);
           const files = input.diff === undefined ? [] : parseUnifiedDiff(input.diff);
           const fileMap = toFileMap(input.files);
           const [graphContext, learned] = yield* Effect.all([
@@ -496,7 +493,7 @@ export const CliRoutes = Layer.effectDiscard(
             status: "succeeded",
             model: llm.model,
             summary: "CLI question answered",
-            details: { source: "cli" },
+            details: { source: "cli", usage: readLlmUsage(llm) },
             durationMillis,
           });
           return { answer, model: llm.model };
@@ -514,11 +511,11 @@ export const CliRoutes = Layer.effectDiscard(
           const session = yield* user;
           const input = yield* body(CliGraphImpactInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
+          const config = yield* resolveConfig(input.installationId, input.repoId);
           const indexed = yield* graph.isIndexed(input.repoId);
           if (!indexed) {
             return { indexed: false, context: "", paths: input.paths };
           }
-          const config = yield* resolveConfig(input.installationId, input.repoId);
           const fileMap = toFileMap(input.files);
           const pseudoFiles = input.paths.map((path) => ({
             path,

@@ -7,13 +7,13 @@ import { Credentials } from "@cucabot/credentials";
 import { Db } from "@cucabot/db";
 import { Checkout, GitHubApp } from "@cucabot/github";
 import { Guidelines } from "@cucabot/guidelines";
-import { Insights } from "@cucabot/insights";
+import { Insights, Operations } from "@cucabot/insights";
 import { Integrations } from "@cucabot/integrations";
 import { JobQueue } from "@cucabot/jobs";
 import { Models } from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
 import { Reviewer, ReviewStore } from "@cucabot/review";
-import { Tenancy } from "@cucabot/tenancy";
+import { AuditLog, Tenancy } from "@cucabot/tenancy";
 import { BunServices } from "@effect/platform-bun";
 import { Layer } from "effect";
 
@@ -32,12 +32,14 @@ const Infrastructure = Layer.mergeAll(
 const Core = Layer.mergeAll(
   Auth.layer,
   Tenancy.layer,
+  AuditLog.layer,
   Entitlements.layer,
   JobQueue.layer,
   ReviewStore.layer,
   Guidelines.layer,
   Memories.layer,
   Insights.layer,
+  Operations.layer,
   Parser.layer,
   Checkout.layer,
 ).pipe(Layer.provideMerge(Infrastructure));

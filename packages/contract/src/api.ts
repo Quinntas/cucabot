@@ -220,6 +220,28 @@ export const CategoryAcceptanceView = Schema.Struct({
 });
 export type CategoryAcceptanceView = typeof CategoryAcceptanceView.Type;
 
+export const SeverityAcceptanceView = Schema.Struct({
+  severity: Schema.String,
+  total: Schema.Number,
+  actedOn: Schema.Number,
+  dismissed: Schema.Number,
+  acceptanceRate: Nullable(Schema.Number),
+});
+export type SeverityAcceptanceView = typeof SeverityAcceptanceView.Type;
+
+export const CalibrationSuggestionView = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("mute_category"),
+    category: Schema.String,
+    reason: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literals(["lower_sensitivity", "raise_sensitivity"]),
+    reason: Schema.String,
+  }),
+]);
+export type CalibrationSuggestionView = typeof CalibrationSuggestionView.Type;
+
 export const OverviewView = Schema.Struct({
   sinceDays: Schema.Number,
   pulls: Schema.Struct({ opened: Schema.Number, merged: Schema.Number, open: Schema.Number }),
@@ -255,6 +277,8 @@ export const OverviewView = Schema.Struct({
   usage: Schema.optionalKey(LlmUsageView),
   trends: Schema.optionalKey(Schema.Array(TrendBucketView)),
   categoryAcceptance: Schema.optionalKey(Schema.Array(CategoryAcceptanceView)),
+  severityAcceptance: Schema.optionalKey(Schema.Array(SeverityAcceptanceView)),
+  calibration: Schema.optionalKey(Schema.Array(CalibrationSuggestionView)),
 });
 export type OverviewView = typeof OverviewView.Type;
 
@@ -279,6 +303,73 @@ export const SetRepositoryEnabledInput = Schema.Struct({
   enabled: Schema.Boolean,
 });
 export type SetRepositoryEnabledInput = typeof SetRepositoryEnabledInput.Type;
+
+/** Reviews a pull request (open or closed) without posting anything to GitHub. */
+export const DryRunReviewInput = Schema.Struct({
+  number: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+export type DryRunReviewInput = typeof DryRunReviewInput.Type;
+
+export const DryRunReviewResult = Schema.Struct({
+  /** False when a dry run of this pull request is already queued or running. */
+  queued: Schema.Boolean,
+  prNumber: Schema.Int,
+});
+export type DryRunReviewResult = typeof DryRunReviewResult.Type;
+
+// ── Operations ─────────────────────────────────────────────────────────────
+
+/** Who changed which setting, secret, credential, member, or repository, and when. */
+export const AuditEntryView = Schema.Struct({
+  id: Schema.String,
+  repoId: Nullable(Schema.Number),
+  actorName: Schema.String,
+  action: Schema.String,
+  target: Nullable(Schema.String),
+  details: Schema.Record(Schema.String, Schema.Unknown),
+  createdAt: Timestamp,
+});
+export type AuditEntryView = typeof AuditEntryView.Type;
+
+export const AuditLogPage = Schema.Struct({
+  entries: Schema.Array(AuditEntryView),
+  /** Opaque cursor: pass as `before` to load older entries; null on the last page. */
+  nextBefore: Nullable(Schema.String),
+});
+export type AuditLogPage = typeof AuditLogPage.Type;
+
+/** One recent delivery of the GitHub App webhook for this installation. */
+export const WebhookDeliveryView = Schema.Struct({
+  id: Schema.Number,
+  guid: Schema.String,
+  deliveredAt: Timestamp,
+  redelivery: Schema.Boolean,
+  /** GitHub's status text, e.g. `OK` or `Invalid HTTP Response: 503`. */
+  status: Schema.String,
+  statusCode: Schema.Number,
+  ok: Schema.Boolean,
+  event: Schema.String,
+  action: Nullable(Schema.String),
+  repositoryId: Nullable(Schema.Number),
+  durationSeconds: Schema.Number,
+});
+export type WebhookDeliveryView = typeof WebhookDeliveryView.Type;
+
+export const RedeliverResult = Schema.Struct({ redelivered: Schema.Boolean });
+export type RedeliverResult = typeof RedeliverResult.Type;
+
+/** This month's estimated LLM spend against the installation's cap. */
+export const SpendStatusView = Schema.Struct({
+  state: Schema.Literals(["uncapped", "ok", "warning", "over"]),
+  spentUsd: Schema.Number,
+  capUsd: Nullable(Schema.Number),
+  warnPercent: Schema.Number,
+  overCap: Schema.Literals(["downgrade", "pause"]),
+  ratio: Nullable(Schema.Number),
+  /** Start of the current UTC month, when the spend resets. */
+  since: Timestamp,
+});
+export type SpendStatusView = typeof SpendStatusView.Type;
 
 export const ApiKeyCredentialInput = Schema.Struct({
   repoId: Schema.optionalKey(Nullable(Schema.Number)),
@@ -514,7 +605,8 @@ export const ReviewDetailView = Schema.Struct({
   repoFullName: Nullable(Schema.String),
   prNumber: Nullable(Schema.Int),
   prUrl: Nullable(Schema.String),
-  source: Schema.Literals(["pr", "cli"]),
+  /** `dry_run`: a dashboard review of a pull request that posted nothing to GitHub. */
+  source: Schema.Literals(["pr", "cli", "dry_run"]),
   status: AgentRunStatus,
   verdict: Schema.Literals(["ready_to_merge", "needs_changes"]),
   title: Schema.String,
@@ -625,6 +717,10 @@ export const CodeGraphView = Schema.Struct({
   totalEdges: Schema.Number,
   truncated: Schema.Boolean,
   languages: Schema.Array(Schema.Struct({ language: Schema.String, count: Schema.Number })),
+  /** Source files in languages the code graph can't parse yet; reviewed without graph context. */
+  unsupportedLanguages: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ language: Schema.String, count: Schema.Number })),
+  ),
   nodes: Schema.Array(CodeGraphNodeView),
   edges: Schema.Array(CodeGraphEdgeView),
 });

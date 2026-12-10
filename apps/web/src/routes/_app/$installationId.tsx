@@ -3,6 +3,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute, notFound, Outlet, useNavigate } from "@tanstack/react-router";
 import { AppSidebar } from "#components/app-sidebar";
 import { BillingStatusBanners } from "#components/billing-banner";
+import { SpendBanner } from "#components/spend-banner";
 import { PageSkeleton, RouteError } from "#components/states";
 import { ScopeSearch } from "#lib/search";
 
@@ -66,6 +67,7 @@ function InstallationLayout() {
       />
       <SidebarInset>
         <BillingStatusBanners installationId={installationId} billing={billing} isAdmin={isAdmin} />
+        <SpendBanner installationId={installationId} />
         <Outlet />
       </SidebarInset>
     </SidebarProvider>

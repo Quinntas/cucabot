@@ -25,6 +25,22 @@ export const NotionSettings = Schema.Struct({
 });
 export type NotionSettings = typeof NotionSettings.Type;
 
+export const SpendOverCapAction = Schema.Literals(["downgrade", "pause"]);
+export type SpendOverCapAction = typeof SpendOverCapAction.Type;
+
+/** Monthly LLM spend controls. Only the org-level value applies (per-repo copies are ignored). */
+export const SpendSettings = Schema.Struct({
+  /** Estimated USD per calendar month (UTC) across all repositories. */
+  monthlyCapUsd: Schema.Number.check(Schema.isGreaterThan(0)),
+  /** Show a warning once spend reaches this share of the cap (1–100, default 80). */
+  warnPercent: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(100)),
+  ),
+  /** Over the cap: `downgrade` runs reviews on the fast model, `pause` stops LLM jobs. */
+  overCap: Schema.optionalKey(SpendOverCapAction),
+});
+export type SpendSettings = typeof SpendSettings.Type;
+
 /** Organisation-level (or per-repository override) settings. */
 export const InstallationSettings = Schema.Struct({
   /** Repo config layer applied before `.cucabot.json`. */
@@ -34,6 +50,7 @@ export const InstallationSettings = Schema.Struct({
   clickup: Schema.optionalKey(ClickUpSettings),
   notion: Schema.optionalKey(NotionSettings),
   digestChannel: Schema.optionalKey(Schema.String),
+  spend: Schema.optionalKey(SpendSettings),
 });
 export type InstallationSettings = typeof InstallationSettings.Type;
 

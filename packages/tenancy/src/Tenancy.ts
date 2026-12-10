@@ -141,7 +141,11 @@ export class Tenancy extends Context.Service<
       enabled: boolean,
     ): Effect.Effect<boolean, DbError>;
     isRepositoryEnabled(repoId: number): Effect.Effect<boolean, DbError>;
-    markIndexed(repoId: number, sha: string): Effect.Effect<void, DbError>;
+    markIndexed(
+      repoId: number,
+      sha: string,
+      unsupportedLanguages?: ReadonlyArray<{ readonly language: string; readonly count: number }>,
+    ): Effect.Effect<void, DbError>;
     replaceMemberships(
       userId: string,
       memberships: ReadonlyArray<Membership>,
@@ -374,10 +378,18 @@ export class Tenancy extends Context.Service<
           ),
         );
 
-      const markIndexed = (repoId: number, sha: string) =>
+      const markIndexed = (
+        repoId: number,
+        sha: string,
+        unsupportedLanguages?: ReadonlyArray<{ readonly language: string; readonly count: number }>,
+      ) =>
         db
           .update(repositories)
-          .set({ indexedSha: sha, indexedAt: new Date() })
+          .set({
+            indexedSha: sha,
+            indexedAt: new Date(),
+            ...(unsupportedLanguages === undefined ? {} : { unsupportedLanguages }),
+          })
           .where(eq(repositories.id, repoId))
           .pipe(Effect.asVoid, Effect.mapError(dbError));
 

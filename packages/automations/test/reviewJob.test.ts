@@ -19,7 +19,7 @@ import { Memories } from "@cucabot/memory";
 import { type AgentRunInput, Reviewer, ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Effect, Exit, Layer, Option, Redacted } from "effect";
-import { makeJobHandlers, PUSH_REVIEW_DELAY } from "../src/index.ts";
+import { Automations, makeJobHandlers, PUSH_REVIEW_DELAY } from "../src/index.ts";
 
 const user = { login: "ada", id: 1, type: "User" };
 const pull = {
@@ -88,7 +88,13 @@ const runReviewJob = (
   review: Reviewer["Service"]["review"],
   claimState: { owned: boolean; cancelled?: boolean } = { owned: true },
   reviewJob: JobOf<"ReviewPullRequest"> = job,
+  spend?: {
+    readonly monthlyCapUsd: number;
+    readonly spentUsd: number;
+    readonly overCap: "downgrade" | "pause";
+  },
 ) => {
+  const tiers: Array<string> = [];
   const runs: Array<AgentRunInput> = [];
   const cancelled: Array<unknown> = [];
   const enqueued: Array<{ job: Job; options: EnqueueOptions | undefined }> = [];
@@ -135,6 +141,12 @@ const runReviewJob = (
     Layer.mock(Tenancy, {
       isRepositoryEnabled: () => Effect.succeed(true),
       effectiveSettings: () => Effect.succeed({ defaults: { reviews: { onPush: true } } }),
+      settings: () =>
+        Effect.succeed(
+          spend === undefined
+            ? {}
+            : { spend: { monthlyCapUsd: spend.monthlyCapUsd, overCap: spend.overCap } },
+        ),
     }),
     Layer.mock(Entitlements, {
       requireWithinRepoLimit: () => Effect.void,
@@ -142,7 +154,10 @@ const runReviewJob = (
       clampReviewConfig: (_installationId, config) => Effect.succeed(config),
       hasFeature: () => Effect.succeed(false),
     }),
-    Layer.mock(Models, { forInstallation: () => Effect.succeed(meteredLlm()) }),
+    Layer.mock(Models, {
+      forInstallation: (_installationId, tier) =>
+        Effect.sync(() => (tiers.push(tier), meteredLlm())),
+    }),
     Layer.mock(Reviewer, { review }),
     Layer.mock(ReviewStore, {
       recordRun: (input) => Effect.sync(() => (runs.push(input), "run-id")),
@@ -151,7 +166,8 @@ const runReviewJob = (
     Layer.mock(Guidelines, {}),
     Layer.mock(Memories, {}),
     Layer.mock(Integrations, {}),
-    Layer.mock(Insights, {}),
+    Layer.mock(Insights, { monthlySpend: () => Effect.succeed(spend?.spentUsd ?? 0) }),
+    Layer.mock(Automations, {}),
     Layer.mock(JobQueue, {
       isPullClosed: () => Effect.succeed(false),
       ownsClaim: () => Effect.sync(() => claimState.owned),
@@ -167,7 +183,7 @@ const runReviewJob = (
     const exit = yield* Effect.exit(
       handlers.ReviewPullRequest(reviewJob).pipe(Effect.provideService(CurrentJob, claim)),
     );
-    return { exit, runs, cancelled, enqueued };
+    return { exit, runs, cancelled, enqueued, tiers };
   }).pipe(Effect.provide(layer), Effect.runPromise);
 };
 
@@ -322,5 +338,43 @@ describe("ReviewPullRequest job", () => {
       ),
     );
     expect(results.map(({ enqueued }) => enqueued)).toEqual([[], []]);
+  });
+
+  test("over the monthly spend cap, downgrade reviews on the fast model", async () => {
+    const { exit, tiers } = await runReviewJob(
+      () => Effect.succeed({ _tag: "Skipped", reason: "nothing to review" } as const),
+      { owned: true },
+      job,
+      { monthlyCapUsd: 10, spentUsd: 12, overCap: "downgrade" },
+    );
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(tiers).toEqual(["fast"]);
+  });
+
+  test("over the monthly spend cap, pause stops the review before any model call", async () => {
+    let reviewed = false;
+    const { exit, tiers } = await runReviewJob(
+      () =>
+        Effect.sync(() => {
+          reviewed = true;
+          return { _tag: "Skipped", reason: "nothing to review" } as const;
+        }),
+      { owned: true },
+      job,
+      { monthlyCapUsd: 10, spentUsd: 10, overCap: "pause" },
+    );
+    expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain("spend cap");
+    expect(tiers).toEqual([]);
+    expect(reviewed).toBe(false);
+  });
+
+  test("under the cap the review tier is unchanged", async () => {
+    const { tiers } = await runReviewJob(
+      () => Effect.succeed({ _tag: "Skipped", reason: "nothing to review" } as const),
+      { owned: true },
+      job,
+      { monthlyCapUsd: 10, spentUsd: 3, overCap: "pause" },
+    );
+    expect(tiers).toEqual(["review"]);
   });
 });
