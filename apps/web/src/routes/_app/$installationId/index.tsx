@@ -28,6 +28,7 @@ import {
   FindingsBySeverityChart,
   FindingsTrendChart,
 } from "#components/charts";
+import { CalibrationCard } from "#components/calibration-card";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { KpiCard } from "#components/kpi-card";
 import { Page, PageHeader } from "#components/page";
@@ -139,7 +140,7 @@ function ChartCard({
 function OverviewPage() {
   const { installationId } = Route.useParams();
   const { days, repo } = Route.useSearch();
-  const { queries } = Route.useRouteContext();
+  const { queries, api, isAdmin } = Route.useRouteContext();
   const { data } = useSuspenseQuery(queries.insights(installationId, days, repo));
   const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
   const { data: billing } = useSuspenseQuery(queries.billing(installationId));
@@ -227,29 +228,14 @@ function OverviewPage() {
                 </ChartCard>
               ) : null}
               {data.categoryAcceptance !== undefined && data.categoryAcceptance.length > 0 ? (
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-base">Signal by category</CardTitle>
-                    <CardDescription>
-                      Acceptance rate per category to spot noisy rules.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="flex flex-col gap-2.5">
-                    {data.categoryAcceptance.slice(0, 8).map((item) => (
-                      <div
-                        key={item.category}
-                        className="flex items-center justify-between gap-2 text-sm"
-                      >
-                        <span className="capitalize">{item.category}</span>
-                        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                          {item.acceptanceRate === null
-                            ? `${item.total} open`
-                            : `${Math.round(item.acceptanceRate * 100)}% (${item.actedOn}/${item.actedOn + item.dismissed})`}
-                        </span>
-                      </div>
-                    ))}
-                  </CardContent>
-                </Card>
+                <CalibrationCard
+                  installationId={installationId}
+                  repoId={repo}
+                  data={data}
+                  api={api}
+                  queries={queries}
+                  isAdmin={isAdmin}
+                />
               ) : null}
             </div>
           ) : null}

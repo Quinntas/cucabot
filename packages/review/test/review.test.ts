@@ -620,6 +620,7 @@ const makeHarness = (
   const reviewPayloads: Array<Parameters<GitHubClient["createReview"]>[2]> = [];
   const resolvedCommentIds: Array<number> = [];
   const statusUpdates: Array<{ readonly ids: ReadonlyArray<string>; readonly status: string }> = [];
+  const reinforced: Array<string> = [];
 
   const client: GitHubClient = {
     ...makeGitHubClient({
@@ -817,6 +818,10 @@ const makeHarness = (
         }),
         Layer.mock(Memories, {
           relevant: () => Effect.succeed([]),
+          reinforce: (_installationId, _repoId, fixed) => {
+            reinforced.push(...fixed.map((finding) => finding.title));
+            return Effect.succeed(fixed.length);
+          },
         }),
       ),
     ),
@@ -870,6 +875,7 @@ const makeHarness = (
     reviewPayloads,
     resolvedCommentIds,
     statusUpdates,
+    reinforced,
   };
 };
 
@@ -1096,6 +1102,8 @@ describe("Reviewer superseded commits", () => {
     expect((await harness.run())._tag).toBe("Reviewed");
     expect(harness.statusUpdates).toEqual([{ ids: ["f-102"], status: "fixed" }]);
     expect(harness.resolvedCommentIds).toEqual([502]);
+    // Only the confirmed fix is a positive signal for memory.
+    expect(harness.reinforced).toEqual([priorFixed.title]);
   });
 
   test("single-line 422 retry drops multi-line suggestions while keeping single-line suggestions", async () => {
@@ -1177,6 +1185,7 @@ describe("Reviewer superseded commits", () => {
     });
     expect(harness.statusUpdates).toEqual([{ ids: ["f-201"], status: "fixed" }]);
     expect(harness.resolvedCommentIds).toEqual([601]);
+    expect(harness.reinforced).toHaveLength(1);
     expect(harness.counts().markReviewedCalls).toBe(1);
   });
 

@@ -117,28 +117,106 @@ export interface CategoryAcceptance {
   readonly acceptanceRate: number | null;
 }
 
+const acceptanceOf = (group: ReadonlyArray<FindingFacts>) => {
+  const actedOn = group.filter(
+    (finding) => finding.status === "fixed" || finding.status === "resolved",
+  ).length;
+  const dismissed = group.filter((finding) => finding.status === "dismissed").length;
+  return {
+    total: group.length,
+    actedOn,
+    dismissed,
+    acceptanceRate:
+      actedOn + dismissed === 0 ? null : Math.round((actedOn / (actedOn + dismissed)) * 100) / 100,
+  };
+};
+
 /** Pure: per-category signal-to-noise breakdown (sorted by total findings descending). */
 export const categoryAcceptance = (
   findings: ReadonlyArray<FindingFacts>,
 ): ReadonlyArray<CategoryAcceptance> =>
   [...Map.groupBy(findings, (finding) => finding.category).entries()]
-    .map(([category, group]) => {
-      const actedOn = group.filter(
-        (finding) => finding.status === "fixed" || finding.status === "resolved",
-      ).length;
-      const dismissed = group.filter((finding) => finding.status === "dismissed").length;
-      return {
-        category,
-        total: group.length,
-        actedOn,
-        dismissed,
-        acceptanceRate:
-          actedOn + dismissed === 0
-            ? null
-            : Math.round((actedOn / (actedOn + dismissed)) * 100) / 100,
-      };
-    })
+    .map(([category, group]) => ({ category, ...acceptanceOf(group) }))
     .toSorted((left, right) => right.total - left.total);
+
+export interface SeverityAcceptance {
+  readonly severity: string;
+  readonly total: number;
+  readonly actedOn: number;
+  readonly dismissed: number;
+  readonly acceptanceRate: number | null;
+}
+
+const SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"];
+
+/** Pure: per-severity signal-to-noise breakdown, most severe first. */
+export const severityAcceptance = (
+  findings: ReadonlyArray<FindingFacts>,
+): ReadonlyArray<SeverityAcceptance> =>
+  [...Map.groupBy(findings, (finding) => finding.severity).entries()]
+    .map(([severity, group]) => ({ severity, ...acceptanceOf(group) }))
+    .toSorted(
+      (left, right) =>
+        (SEVERITY_ORDER.indexOf(left.severity) + 1 || 99) -
+        (SEVERITY_ORDER.indexOf(right.severity) + 1 || 99),
+    );
+
+export type CalibrationSuggestion =
+  | { readonly kind: "mute_category"; readonly category: string; readonly reason: string }
+  | { readonly kind: "lower_sensitivity"; readonly reason: string }
+  | { readonly kind: "raise_sensitivity"; readonly reason: string };
+
+/** Closed findings (acted on + dismissed) needed before suggesting a sensitivity change. */
+export const CALIBRATION_MIN_CLOSED = 20;
+/** Dismissals in one category needed before suggesting it be muted. */
+export const CALIBRATION_MIN_DISMISSED = 5;
+
+const percent = (rate: number) => `${Math.round(rate * 100)}%`;
+
+/**
+ * Pure: tuning suggestions from what the team fixed vs dismissed. Suggests muting a
+ * category the team mostly dismisses (never security), lowering sensitivity when most
+ * findings are dismissed, and raising it when nearly everything gets fixed.
+ */
+export const calibrationSuggestions = (
+  findings: ReadonlyArray<FindingFacts>,
+): ReadonlyArray<CalibrationSuggestion> => {
+  const overall = acceptanceOf(findings);
+  const closed = overall.actedOn + overall.dismissed;
+  const sensitivity: ReadonlyArray<CalibrationSuggestion> =
+    overall.acceptanceRate === null || closed < CALIBRATION_MIN_CLOSED
+      ? []
+      : overall.acceptanceRate < 0.3
+        ? [
+            {
+              kind: "lower_sensitivity",
+              reason: `Only ${percent(overall.acceptanceRate)} of ${closed} closed findings were acted on.`,
+            },
+          ]
+        : overall.acceptanceRate >= 0.85
+          ? [
+              {
+                kind: "raise_sensitivity",
+                reason: `${percent(overall.acceptanceRate)} of ${closed} closed findings were acted on, so there's room for more.`,
+              },
+            ]
+          : [];
+  const mutes = categoryAcceptance(findings).flatMap((item): ReadonlyArray<CalibrationSuggestion> =>
+    item.category !== "security" &&
+    item.dismissed >= CALIBRATION_MIN_DISMISSED &&
+    item.acceptanceRate !== null &&
+    item.acceptanceRate < 0.25
+      ? [
+          {
+            kind: "mute_category",
+            category: item.category,
+            reason: `${item.dismissed} of ${item.actedOn + item.dismissed} closed ${item.category} findings were dismissed.`,
+          },
+        ]
+      : [],
+  );
+  return [...mutes, ...sensitivity];
+};
 
 export interface UsageTotals {
   readonly inputTokens: number;
@@ -286,6 +364,8 @@ export interface Overview {
   readonly usage: UsageTotals;
   readonly trends: ReadonlyArray<TrendBucket>;
   readonly categoryAcceptance: ReadonlyArray<CategoryAcceptance>;
+  readonly severityAcceptance: ReadonlyArray<SeverityAcceptance>;
+  readonly calibration: ReadonlyArray<CalibrationSuggestion>;
 }
 
 export const overview = (
@@ -311,6 +391,8 @@ export const overview = (
   usage: usageTotals(runs),
   trends: trendBuckets(sinceDays, findings, runs),
   categoryAcceptance: categoryAcceptance(findings),
+  severityAcceptance: severityAcceptance(findings),
+  calibration: calibrationSuggestions(findings),
 });
 
 const hours = (value: number | null) => (value === null ? "n/a" : `${value}h`);

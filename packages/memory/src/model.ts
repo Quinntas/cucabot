@@ -85,6 +85,60 @@ export const findMatch = (
     .filter((entry) => entry.score >= MATCH_THRESHOLD)
     .toSorted((left, right) => right.score - left.score)[0]?.memory;
 
+/** Share of a memory's rule words that a fixed finding must repeat to count as evidence for it. */
+export const REINFORCE_THRESHOLD = 0.5;
+
+const CONVENTION_CATEGORIES: ReadonlySet<string> = new Set([
+  "convention",
+  "maintainability",
+  "architecture",
+  "style",
+  "test",
+]);
+
+const sameCategory = (memoryCategory: string, findingCategory: string) =>
+  memoryCategory === findingCategory ||
+  (memoryCategory === "convention" && CONVENTION_CATEGORIES.has(findingCategory));
+
+export interface FixedFindingSignal {
+  readonly path: string;
+  readonly category: string;
+  readonly title: string;
+  readonly body: string;
+}
+
+/**
+ * Pure: repo memories that a finding the author fixed in a later push backs up.
+ * A fix is a positive signal: the rule caught something the team agreed was worth
+ * changing. A memory counts when its category and path scope match and the finding
+ * repeats most of its rule words. Org norms, disabled and archived memories are left out.
+ */
+export const reinforcedMemories = (
+  findings: ReadonlyArray<FixedFindingSignal>,
+  memories: ReadonlyArray<Memory>,
+): ReadonlyArray<Memory> =>
+  memories.filter((memory) => {
+    if (memory.repoId === null || memory.disabled || memory.state === "archived") {
+      return false;
+    }
+    const words = tokenize(memory.pattern);
+    if (words.size === 0) {
+      return false;
+    }
+    const pathGlob = memory.pathGlob;
+    return findings.some((finding) => {
+      if (!sameCategory(memory.category, finding.category)) {
+        return false;
+      }
+      if (pathGlob !== null && !matchesGlob(pathGlob, finding.path)) {
+        return false;
+      }
+      const text = tokenize(`${finding.title} ${finding.body}`);
+      const shared = [...words].filter((word) => text.has(word)).length;
+      return shared / words.size >= REINFORCE_THRESHOLD;
+    });
+  });
+
 /**
  * Scores how relevant a memory is to a change: path scope must match, then
  * token overlap with the diff and confidence break ties.

@@ -220,6 +220,28 @@ export const CategoryAcceptanceView = Schema.Struct({
 });
 export type CategoryAcceptanceView = typeof CategoryAcceptanceView.Type;
 
+export const SeverityAcceptanceView = Schema.Struct({
+  severity: Schema.String,
+  total: Schema.Number,
+  actedOn: Schema.Number,
+  dismissed: Schema.Number,
+  acceptanceRate: Nullable(Schema.Number),
+});
+export type SeverityAcceptanceView = typeof SeverityAcceptanceView.Type;
+
+export const CalibrationSuggestionView = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("mute_category"),
+    category: Schema.String,
+    reason: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literals(["lower_sensitivity", "raise_sensitivity"]),
+    reason: Schema.String,
+  }),
+]);
+export type CalibrationSuggestionView = typeof CalibrationSuggestionView.Type;
+
 export const OverviewView = Schema.Struct({
   sinceDays: Schema.Number,
   pulls: Schema.Struct({ opened: Schema.Number, merged: Schema.Number, open: Schema.Number }),
@@ -255,6 +277,8 @@ export const OverviewView = Schema.Struct({
   usage: Schema.optionalKey(LlmUsageView),
   trends: Schema.optionalKey(Schema.Array(TrendBucketView)),
   categoryAcceptance: Schema.optionalKey(Schema.Array(CategoryAcceptanceView)),
+  severityAcceptance: Schema.optionalKey(Schema.Array(SeverityAcceptanceView)),
+  calibration: Schema.optionalKey(Schema.Array(CalibrationSuggestionView)),
 });
 export type OverviewView = typeof OverviewView.Type;
 
@@ -625,6 +649,10 @@ export const CodeGraphView = Schema.Struct({
   totalEdges: Schema.Number,
   truncated: Schema.Boolean,
   languages: Schema.Array(Schema.Struct({ language: Schema.String, count: Schema.Number })),
+  /** Source files in languages the code graph can't parse yet; reviewed without graph context. */
+  unsupportedLanguages: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ language: Schema.String, count: Schema.Number })),
+  ),
   nodes: Schema.Array(CodeGraphNodeView),
   edges: Schema.Array(CodeGraphEdgeView),
 });

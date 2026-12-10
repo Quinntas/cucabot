@@ -932,6 +932,9 @@ export class Reviewer extends Context.Service<
         const startedAt = yield* Clock.currentTimeMillis;
         const usageBefore = readLlmUsage(request.llm);
         const key = { repoId: request.repoId, number: request.number };
+        // A finding fixed in a later push is a positive signal for the memories it matches.
+        const reinforceMemories = (fixed: ReadonlyArray<FindingRow>) =>
+          memories.reinforce(request.installationId, request.repoId, fixed).pipe(Effect.ignore);
         const pull = yield* request.client.getPull(request.coordinates, request.number);
         const cancelled = cancelledForPull(pull, request.config.reviews.onDraft);
         if (Option.isSome(cancelled)) return cancelled.value;
@@ -1022,6 +1025,7 @@ export class Reviewer extends Context.Service<
                     request,
                     checkReviewTarget(request, pull.head.sha).pipe(
                       Effect.andThen(store.markFixed(fixed.map((item) => item.id))),
+                      Effect.tap((updated) => reinforceMemories(updated)),
                       Effect.flatMap((updated) =>
                         resolveFixedThreads(request, updated, pull.head.sha),
                       ),
@@ -1239,6 +1243,7 @@ export class Reviewer extends Context.Service<
               yield* store.saveFindings(key, pull.head.sha, fresh);
 
               const updated = yield* store.markFixed(fixed.map((item) => item.id));
+              yield* reinforceMemories(updated);
               const completion = yield* Effect.result(
                 withPublishLock(
                   request,

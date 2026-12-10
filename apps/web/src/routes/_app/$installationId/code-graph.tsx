@@ -5,6 +5,7 @@ import {
   type CodeGraphEdgeView,
   type CodeGraphNodeView,
 } from "@cucabot/contract";
+import { Alert, AlertDescription, AlertTitle } from "@cucabot/ui/components/alert";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
 import {
@@ -31,6 +32,7 @@ import {
   Braces,
   FileCode2,
   GitFork,
+  Info,
   Layers,
   Network,
   RefreshCw,
@@ -340,6 +342,20 @@ function CodeGraphPage() {
         />
       ) : (
         <>
+          {graph.unsupportedLanguages !== undefined && graph.unsupportedLanguages.length > 0 ? (
+            <Alert>
+              <Info />
+              <AlertTitle>Some languages aren't in the code graph yet</AlertTitle>
+              <AlertDescription>
+                {graph.unsupportedLanguages
+                  .map((item) => `${item.language} (${item.count} files)`)
+                  .join(", ")}{" "}
+                {graph.unsupportedLanguages.length === 1 ? "is" : "are"} still reviewed, just
+                without callers, dependents, and related tests from the graph. Supported: TypeScript,
+                JavaScript, Python, Go, Java, Rust, C#, C/C++, PHP, and Ruby.
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <KpiCard
               label="Indexed files"

@@ -6,6 +6,7 @@ import {
   nextState,
   proposeNorms,
   rankMemories,
+  reinforcedMemories,
 } from "../src/index.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -83,5 +84,55 @@ describe("memory lifecycle", () => {
     expect(
       proposeNorms([memory({ repoId: 1 }), memory({ repoId: 2 })], [memory({ repoId: null })]),
     ).toHaveLength(0);
+  });
+});
+
+describe("positive signals", () => {
+  const fixed = {
+    path: "src/checkout/cart.ts",
+    category: "bug",
+    title: "findUser result dereferenced without a null check",
+    body: "Check the result of findUser for null before reading user.id.",
+  };
+
+  test("a fixed finding backs up the repo memory it repeats", () => {
+    expect(reinforcedMemories([fixed], [memory({})]).map((item) => item.id)).toEqual(["m1"]);
+  });
+
+  test("category, path scope and unrelated wording all block reinforcement", () => {
+    expect(reinforcedMemories([{ ...fixed, category: "security" }], [memory({})])).toEqual([]);
+    expect(reinforcedMemories([fixed], [memory({ pathGlob: "src/billing/**" })])).toEqual([]);
+    expect(
+      reinforcedMemories(
+        [{ ...fixed, title: "Unbounded loop over orders", body: "Paginate the query." }],
+        [memory({})],
+      ),
+    ).toEqual([]);
+  });
+
+  test("org norms, disabled and archived memories are never reinforced", () => {
+    expect(
+      reinforcedMemories(
+        [fixed],
+        [
+          memory({ id: "norm", repoId: null }),
+          memory({ id: "off", disabled: true }),
+          memory({ id: "old", state: "archived" }),
+        ],
+      ),
+    ).toEqual([]);
+  });
+
+  test("convention memories match maintainability and style findings", () => {
+    const convention = memory({
+      category: "convention",
+      pattern: "Use the shared logger instead of console.log",
+    });
+    expect(
+      reinforcedMemories(
+        [{ ...fixed, category: "style", title: "console.log left in", body: "Use the shared logger." }],
+        [convention],
+      ),
+    ).toHaveLength(1);
   });
 });

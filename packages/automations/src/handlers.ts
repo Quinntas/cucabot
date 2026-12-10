@@ -277,7 +277,7 @@ export const makeJobHandlers = Effect.gen(function* () {
           ...(job.changedPaths === undefined ? {} : { changedPaths: job.changedPaths }),
           ...(job.removedPaths === undefined ? {} : { removedPaths: job.removedPaths }),
         });
-        yield* tenancy.markIndexed(job.repoId, job.sha);
+        yield* tenancy.markIndexed(job.repoId, job.sha, stats.unsupportedLanguages);
         return {
           summary: `${stats.parsed} files, ${stats.symbols} symbols, ${stats.edges} edges`,
           details: { ...stats, sha: job.sha },

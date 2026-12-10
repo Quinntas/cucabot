@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { isTestFile, languageFor } from "../src/languages.ts";
+import { isTestFile, languageFor, unsupportedLanguageCounts } from "../src/languages.ts";
 import { Parser } from "../src/Parser.ts";
 import { resolveImport } from "../src/resolve.ts";
 
@@ -114,11 +114,140 @@ describe("Parser", () => {
   });
 });
 
+describe("Parser: C#, C/C++, PHP and Ruby", () => {
+  test("csharp classes, methods, usings, calls and heritage", async () => {
+    const facts = await parse(
+      "src/App/Services/Billing.cs",
+      [
+        "using App.Models;",
+        "namespace App.Services {",
+        "  public class Billing : BaseService, IBilling {",
+        "    public int Total(int x) { Helper(x); var t = new Invoice(); return db.Query(x); }",
+        "    private void Hidden() {}",
+        "  }",
+        "  interface IBilling {}",
+        "}",
+      ].join("\n"),
+    );
+    expect(
+      facts.symbols.map((symbol) => [symbol.name, symbol.kind, symbol.parent, symbol.exported]),
+    ).toEqual([
+      ["Billing", "class", null, true],
+      ["Total", "method", "Billing", true],
+      ["Hidden", "method", "Billing", false],
+      ["IBilling", "interface", null, false],
+    ]);
+    expect(facts.imports.map((reference) => reference.name)).toEqual(["App.Models"]);
+    expect(facts.calls.map((call) => call.name)).toEqual(["Helper", "Invoice", "Query"]);
+    expect(facts.extends.map((reference) => reference.name)).toEqual(["BaseService", "IBilling"]);
+  });
+
+  test("c/c++ functions, classes, includes and calls", async () => {
+    const facts = await parse(
+      "src/engine/foo.cpp",
+      [
+        '#include "util/strings.h"',
+        "#include <vector>",
+        "class Foo : public Bar { public: void run(); };",
+        "void Foo::run() { helper(); obj.go(); ns::make(); }",
+        "static int helper() { return 1; }",
+      ].join("\n"),
+    );
+    expect(
+      facts.symbols.map((symbol) => [symbol.name, symbol.kind, symbol.exported]),
+    ).toEqual([
+      ["Foo", "class", true],
+      ["run", "method", true],
+      ["helper", "function", false],
+    ]);
+    expect(facts.imports.map((reference) => reference.name)).toEqual(["util/strings.h"]);
+    expect(facts.calls.map((call) => call.name)).toEqual(["helper", "go", "make"]);
+    expect(facts.extends.map((reference) => reference.name)).toEqual(["Bar"]);
+    expect(languageFor("lib/c/core.c")?.id).toBe("cpp");
+    expect(languageFor("include/core.h")?.id).toBe("cpp");
+  });
+
+  test("php classes, methods, uses, requires and calls", async () => {
+    const facts = await parse(
+      "app/Services/Billing.php",
+      [
+        "<?php",
+        "namespace App\\Services;",
+        "use App\\Models\\Invoice;",
+        "require_once 'lib/helpers.php';",
+        "class Billing extends Base {",
+        "  public function total() { compute(); $this->sum(); self::round(); new Invoice(); }",
+        "  private function hidden() {}",
+        "}",
+      ].join("\n"),
+    );
+    expect(
+      facts.symbols.map((symbol) => [symbol.name, symbol.kind, symbol.parent, symbol.exported]),
+    ).toEqual([
+      ["Billing", "class", null, true],
+      ["total", "method", "Billing", true],
+      ["hidden", "method", "Billing", false],
+    ]);
+    expect(facts.imports.map((reference) => reference.name)).toEqual([
+      "App\\Models\\Invoice",
+      "lib/helpers.php",
+    ]);
+    expect(facts.calls.map((call) => call.name)).toEqual(["compute", "sum", "round", "Invoice"]);
+    expect(facts.extends.map((reference) => reference.name)).toEqual(["Base"]);
+  });
+
+  test("ruby modules, classes, methods, requires and calls", async () => {
+    const facts = await parse(
+      "app/models/invoice.rb",
+      [
+        'require "billing/tax"',
+        'require_relative "../lib/helper"',
+        "module Billing",
+        "  class Invoice < Base",
+        "    def total",
+        "      compute(items)",
+        "    end",
+        "    def self.build; end",
+        "  end",
+        "end",
+      ].join("\n"),
+    );
+    expect(facts.symbols.map((symbol) => [symbol.name, symbol.kind, symbol.parent])).toEqual([
+      ["Billing", "class", null],
+      ["Invoice", "class", "Billing"],
+      ["total", "method", "Invoice"],
+      ["build", "method", "Invoice"],
+    ]);
+    expect(facts.imports.map((reference) => reference.name)).toEqual([
+      "billing/tax",
+      "../lib/helper",
+    ]);
+    expect(facts.calls.map((call) => call.name)).toContain("compute");
+    expect(facts.extends.map((reference) => reference.name)).toEqual(["Base"]);
+  });
+});
+
 describe("languages", () => {
   test("ignores vendored and declaration files", () => {
     expect(languageFor("node_modules/x/index.js")).toBeUndefined();
     expect(languageFor("src/types.d.ts")).toBeUndefined();
     expect(languageFor("src/app.tsx")?.id).toBe("tsx");
+  });
+
+  test("counts source files the grammars can't parse", () => {
+    expect(
+      unsupportedLanguageCounts([
+        "app/src/Main.kt",
+        "app/build.gradle.kts",
+        "ios/App.swift",
+        "vendor/lib/Thing.kt",
+        "src/app.ts",
+        "README.md",
+      ]),
+    ).toEqual([
+      { language: "Kotlin", count: 2 },
+      { language: "Swift", count: 1 },
+    ]);
   });
 
   test("detects test files", () => {
@@ -137,6 +266,13 @@ describe("resolveImport", () => {
     "pkg/db/db.go",
     "src/main/java/com/acme/util/Strings.java",
     "src/db/pool.rs",
+    "src/App/Models/Invoice.cs",
+    "src/engine/util/strings.h",
+    "include/core.h",
+    "app/Models/Invoice.php",
+    "lib/helpers.php",
+    "lib/billing/tax.rb",
+    "app/lib/helper.rb",
   ]);
 
   test("resolves relative js/ts imports with extension and index fallbacks", () => {
@@ -157,5 +293,31 @@ describe("resolveImport", () => {
       resolveImport("java", "src/main/java/com/acme/App.java", "com.acme.util.Strings", files),
     ).toBe("src/main/java/com/acme/util/Strings.java");
     expect(resolveImport("rust", "src/lib.rs", "crate::db::pool", files)).toBe("src/db/pool.rs");
+  });
+
+  test("resolves C#, C/C++, PHP and Ruby imports inside the repo", () => {
+    expect(resolveImport("csharp", "src/App/Services/Billing.cs", "App.Models", files)).toBe(
+      "src/App/Models/Invoice.cs",
+    );
+    expect(resolveImport("csharp", "src/App/Services/Billing.cs", "System.Text", files)).toBe(
+      undefined,
+    );
+    expect(resolveImport("cpp", "src/engine/foo.cpp", "util/strings.h", files)).toBe(
+      "src/engine/util/strings.h",
+    );
+    expect(resolveImport("cpp", "src/main.c", "core.h", files)).toBe("include/core.h");
+    expect(resolveImport("php", "app/Services/Billing.php", "App\\Models\\Invoice", files)).toBe(
+      "app/Models/Invoice.php",
+    );
+    expect(resolveImport("php", "app/Services/Billing.php", "lib/helpers.php", files)).toBe(
+      "lib/helpers.php",
+    );
+    expect(resolveImport("ruby", "app/models/invoice.rb", "billing/tax", files)).toBe(
+      "lib/billing/tax.rb",
+    );
+    expect(resolveImport("ruby", "app/models/invoice.rb", "../lib/helper", files)).toBe(
+      "app/lib/helper.rb",
+    );
+    expect(resolveImport("ruby", "app/models/invoice.rb", "json", files)).toBeUndefined();
   });
 });

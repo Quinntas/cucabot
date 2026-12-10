@@ -65,6 +65,14 @@ const isExported = (language: LanguageId, name: string, definition: CaptureView)
       return definition.firstLine.includes("public");
     case "rust":
       return definition.firstLine.trimStart().startsWith("pub");
+    case "csharp":
+      return /\b(public|internal)\b/.test(definition.firstLine);
+    case "php":
+      return !/\b(private|protected)\b/.test(definition.firstLine);
+    case "cpp":
+      return !definition.firstLine.trimStart().startsWith("static");
+    case "ruby":
+      return !name.startsWith("_");
   }
 };
 

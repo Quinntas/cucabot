@@ -15,7 +15,7 @@ import { and, eq, ilike, inArray, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Option } from "effect";
 import { edgesFor, type EdgeRecord } from "./edges.ts";
 import type { ExtractedSymbol, FileFacts } from "./extract.ts";
-import { languageFor } from "./languages.ts";
+import { languageFor, unsupportedLanguageCounts } from "./languages.ts";
 import { Parser } from "./Parser.ts";
 import { buildResolveContext, type ResolveContext } from "./resolve.ts";
 
@@ -30,6 +30,8 @@ export interface IndexInput {
 }
 
 export interface IndexStats {
+  /** Source files the bundled grammars can't parse; reviewed without graph context. */
+  readonly unsupportedLanguages: ReadonlyArray<{ readonly language: string; readonly count: number }>;
   readonly parsed: number;
   readonly skipped: number;
   readonly removed: number;
@@ -393,6 +395,7 @@ export class CodeGraph extends Context.Service<
               )
               .pipe(Effect.mapError(dbError));
             const stats: IndexStats = {
+              unsupportedLanguages: unsupportedLanguageCounts(allFiles),
               parsed: records.length,
               skipped: candidates.length - records.length,
               removed: removed.length,

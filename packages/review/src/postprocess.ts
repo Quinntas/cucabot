@@ -119,7 +119,7 @@ export interface PostProcessInput {
 const ANCHOR_RADIUS = 3;
 
 /**
- * Pure: filters by sensitivity, drops dismissed issues, de-duplicates, validates
+ * Pure: filters by sensitivity and muted categories (blockers always pass), drops dismissed issues, de-duplicates, validates
  * spans & suggestions so shifted anchors never corrupt code, anchors every finding
  * to a line GitHub accepts, and caps inline comments at `maxComments`.
  */
@@ -130,7 +130,10 @@ export const postProcess = (input: PostProcessInput): ReadonlyArray<PreparedFind
   const prepared = dedupe(
     input.findings
       .filter((finding) => lineIndex.has(finding.path))
-      .filter((finding) => passesThreshold(finding, input.settings.sensitivity)),
+      .filter((finding) => passesThreshold(finding, input.settings.sensitivity))
+      .filter(
+        (finding) => finding.blocker || !input.settings.mutedCategories.includes(finding.category),
+      ),
   ).flatMap((finding): ReadonlyArray<PreparedFinding> => {
     const id = findingFingerprint(finding);
     const legacyId = legacyFindingFingerprint(finding);

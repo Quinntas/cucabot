@@ -377,6 +377,48 @@ const resolveRust = (from: string, specifier: string, files: ReadonlySet<string>
     .find((candidate) => files.has(candidate));
 };
 
+const endsWithPath = (file: string, suffix: string) => file === suffix || file.endsWith(`/${suffix}`);
+
+/**
+ * A path relative to the importing file, then each root, then (for nested paths only,
+ * so a bare `require "json"` can't match an unrelated `json.rb`) any file ending in it.
+ */
+const resolveRelativeOrSuffix = (
+  from: string,
+  path: string,
+  files: ReadonlySet<string>,
+  roots: ReadonlyArray<string> = [""],
+) =>
+  firstExisting(files, [join(dirname(from), path), ...roots.map((root) => join(root, path))]) ??
+  (normalize(path).includes("/")
+    ? [...files].find((file) => endsWithPath(file, normalize(path)))
+    : undefined);
+
+/** `using App.Models;` → a `.cs` file in `App/Models` (or `Models` under the root namespace). */
+const resolveCSharp = (specifier: string, files: ReadonlySet<string>) => {
+  const segments = specifier.replace(/^(static|global)\s+/, "").split(".");
+  const suffixes = [segments.join("/")];
+  if (segments.length > 2) {
+    suffixes.push(segments.slice(1).join("/"));
+  }
+  return suffixes
+    .flatMap((suffix) =>
+      [...files].filter((file) => file.endsWith(".cs") && endsWithPath(dirname(file), suffix)),
+    )
+    .at(0);
+};
+
+/** `use App\Models\User;` → `.../Models/User.php` (PSR-4 drops the vendor prefix). */
+const resolvePhp = (from: string, specifier: string, files: ReadonlySet<string>) => {
+  if (specifier.endsWith(".php")) {
+    return resolveRelativeOrSuffix(from, specifier, files);
+  }
+  const segments = specifier.replace(/^\\/, "").split("\\");
+  return Array.from({ length: segments.length }, (_, index) => segments.slice(index).join("/"))
+    .map((suffix) => [...files].find((file) => endsWithPath(file, `${suffix}.php`)))
+    .find(Predicate.isNotUndefined);
+};
+
 /** Resolves an import specifier to a repository path, when it points inside the repo. */
 export const resolveImport = (
   language: LanguageId,
@@ -398,5 +440,18 @@ export const resolveImport = (
       return resolveJava(specifier, files);
     case "rust":
       return resolveRust(from, specifier, files);
+    case "csharp":
+      return resolveCSharp(specifier, files);
+    case "cpp":
+      return resolveRelativeOrSuffix(from, specifier, files, ["", "include", "src"]);
+    case "php":
+      return resolvePhp(from, specifier, files);
+    case "ruby":
+      return resolveRelativeOrSuffix(
+        from,
+        specifier.endsWith(".rb") ? specifier : `${specifier}.rb`,
+        files,
+        ["", "lib", "app"],
+      );
   }
 };
