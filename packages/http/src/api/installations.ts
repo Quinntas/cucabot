@@ -26,6 +26,7 @@ export const InstallationRoutes = Layer.effectDiscard(
       queue,
       user,
       authorize,
+      audit,
     } = yield* makeApiContext;
 
     yield* router.add("GET", "/healthz", respond(Effect.succeed({ status: "ok" })));
@@ -174,7 +175,7 @@ export const InstallationRoutes = Layer.effectDiscard(
       "/api/installations/:id/repositories/:repoId",
       respond(
         Effect.gen(function* () {
-          const { params } = yield* authorize(RepositoryParams, "admin");
+          const { session, params } = yield* authorize(RepositoryParams, "admin");
           const input = yield* body(SetRepositoryEnabledInput);
           const existing = yield* tenancy.getRepository(params.repoId);
           if (Option.isNone(existing) || existing.value.installationId !== params.id) {
@@ -184,6 +185,14 @@ export const InstallationRoutes = Layer.effectDiscard(
             yield* entitlements.checkRepoLimit(params.id);
           }
           yield* tenancy.setRepositoryEnabled(params.id, params.repoId, input.enabled);
+          if (input.enabled !== existing.value.enabled) {
+            yield* audit(session, {
+              installationId: params.id,
+              repoId: params.repoId,
+              action: input.enabled ? "repository.enable" : "repository.disable",
+              target: `${existing.value.owner}/${existing.value.name}`,
+            });
+          }
           if (input.enabled && existing.value.indexedSha === null) {
             const client = github.forInstallation(params.id);
             const sha = yield* client

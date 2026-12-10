@@ -30,6 +30,7 @@ import { Clock, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import { randomUUID } from "node:crypto";
 import { currentUser } from "./auth.ts";
+import { makeRateLimiter, RateLimitedError } from "./rateLimit.ts";
 import { respond } from "./respond.ts";
 
 const TokenParams = Schema.Struct({ tokenId: Schema.String });
@@ -59,6 +60,23 @@ export const CliRoutes = Layer.effectDiscard(
     const queue = yield* JobQueue;
 
     const user = currentUser(auth);
+
+    // Local reviews, summaries, scans and Q&A each spend model tokens; cap how fast
+    // one user (or a runaway script with their token) can start them.
+    const llmCalls = makeRateLimiter({ windowMillis: 10 * 60 * 1000, limit: 60 });
+    const limitLlmCalls = (userId: string) =>
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((now) =>
+          llmCalls.hit(userId, now)
+            ? Effect.void
+            : Effect.fail(
+                new RateLimitedError({
+                  message:
+                    "Too many model requests from this account. Wait a few minutes and retry.",
+                }),
+              ),
+        ),
+      );
 
     const fallbackReaderFor = (installationId: number, repoId: number | undefined) =>
       Effect.gen(function* () {
@@ -183,6 +201,7 @@ export const CliRoutes = Layer.effectDiscard(
       respond(
         Effect.gen(function* () {
           const session = yield* user;
+          yield* limitLlmCalls(session.userId);
           const input = yield* body(CliReviewInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
           yield* entitlements.requireWithinRepoLimit(input.installationId);
@@ -313,6 +332,7 @@ export const CliRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
           const session = yield* user;
+          yield* limitLlmCalls(session.userId);
           const input = yield* body(CliSummaryInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
           yield* entitlements.checkQuota(input.installationId, "agentRuns");
@@ -376,6 +396,7 @@ export const CliRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
           const session = yield* user;
+          yield* limitLlmCalls(session.userId);
           const input = yield* body(CliComplianceInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
           yield* entitlements.requireFeature(input.installationId, "complianceScan");
@@ -444,6 +465,7 @@ export const CliRoutes = Layer.effectDiscard(
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
           const session = yield* user;
+          yield* limitLlmCalls(session.userId);
           const input = yield* body(CliAskInput);
           yield* tenancy.requireMember(session.userId, input.installationId);
           yield* entitlements.checkQuota(input.installationId, "agentRuns");

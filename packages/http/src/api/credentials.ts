@@ -31,7 +31,7 @@ import {
 /** Model credentials, account connect flows, and providers. */
 export const CredentialRoutes = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { router, appConfig, auth, tenancy, credentials, user, authorize } =
+    const { router, appConfig, auth, tenancy, credentials, user, authorize, audit } =
       yield* makeApiContext;
 
     yield* router.add(
@@ -51,7 +51,7 @@ export const CredentialRoutes = Layer.effectDiscard(
       "/api/installations/:id/credentials/api-key",
       respond(
         Effect.gen(function* () {
-          const { params } = yield* authorize(InstallationParams, "admin");
+          const { params, session } = yield* authorize(InstallationParams, "admin");
           const input = yield* body(ApiKeyCredentialInput);
           const id = yield* credentials.addApiKey({
             installationId: params.id,
@@ -63,6 +63,13 @@ export const CredentialRoutes = Layer.effectDiscard(
             ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
             ...(input.fastModel === undefined ? {} : { fastModel: input.fastModel }),
             ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
+          });
+          yield* audit(session, {
+            installationId: params.id,
+            repoId: input.repoId,
+            action: "credential.create",
+            target: input.label,
+            details: { provider: input.provider, kind: "api_key" },
           });
           return { id };
         }),
@@ -87,6 +94,13 @@ export const CredentialRoutes = Layer.effectDiscard(
             ...(input.options === undefined ? {} : { options: input.options }),
             ...(input.fastModel === undefined ? {} : { fastModel: input.fastModel }),
             ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
+          });
+          yield* audit(session, {
+            installationId: params.id,
+            repoId: input.repoId,
+            action: "credential.create",
+            target: input.label,
+            details: { provider: input.provider, kind: "account" },
           });
           return { id };
         }),
@@ -240,13 +254,19 @@ export const CredentialRoutes = Layer.effectDiscard(
       "/api/installations/:id/credentials/disconnect",
       respond(
         Effect.gen(function* () {
-          const { params } = yield* authorize(InstallationParams, "admin");
+          const { params, session } = yield* authorize(InstallationParams, "admin");
           const input = yield* body(ConnectDisconnectInput);
           const removed = yield* credentials.disconnect(
             params.id,
             input.provider,
             input.repoId ?? null,
           );
+          yield* audit(session, {
+            installationId: params.id,
+            repoId: input.repoId,
+            action: "credential.disconnect",
+            target: input.provider,
+          });
           return { removed };
         }),
       ),
@@ -278,10 +298,16 @@ export const CredentialRoutes = Layer.effectDiscard(
       "POST",
       "/api/installations/:id/credentials/:credentialId/default",
       respond(
-        authorize(CredentialParams, "admin").pipe(
-          Effect.flatMap(({ params }) => credentials.setDefault(params.id, params.credentialId)),
-          Effect.as({ default: true }),
-        ),
+        Effect.gen(function* () {
+          const { params, session } = yield* authorize(CredentialParams, "admin");
+          yield* credentials.setDefault(params.id, params.credentialId);
+          yield* audit(session, {
+            installationId: params.id,
+            action: "credential.default",
+            target: params.credentialId,
+          });
+          return { default: true };
+        }),
       ),
     );
 
@@ -290,9 +316,15 @@ export const CredentialRoutes = Layer.effectDiscard(
       "/api/installations/:id/credentials/:credentialId",
       respond(
         Effect.gen(function* () {
-          const { params } = yield* authorize(CredentialParams, "admin");
+          const { params, session } = yield* authorize(CredentialParams, "admin");
           const patch = yield* body(CredentialPatch);
           yield* credentials.update(params.id, params.credentialId, patch);
+          yield* audit(session, {
+            installationId: params.id,
+            action: "credential.update",
+            target: params.credentialId,
+            details: { changed: Object.keys(patch).toSorted() },
+          });
           return { updated: true };
         }),
       ),
@@ -302,10 +334,16 @@ export const CredentialRoutes = Layer.effectDiscard(
       "DELETE",
       "/api/installations/:id/credentials/:credentialId",
       respond(
-        authorize(CredentialParams, "admin").pipe(
-          Effect.flatMap(({ params }) => credentials.remove(params.id, params.credentialId)),
-          Effect.as({ deleted: true }),
-        ),
+        Effect.gen(function* () {
+          const { params, session } = yield* authorize(CredentialParams, "admin");
+          yield* credentials.remove(params.id, params.credentialId);
+          yield* audit(session, {
+            installationId: params.id,
+            action: "credential.delete",
+            target: params.credentialId,
+          });
+          return { deleted: true };
+        }),
       ),
     );
 

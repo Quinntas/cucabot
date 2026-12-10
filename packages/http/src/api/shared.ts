@@ -17,7 +17,13 @@ import { JobQueue } from "@cucabot/jobs";
 import { Models } from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
 import { Reviewer, ReviewStore } from "@cucabot/review";
-import { InstallationSettings, SecretName, Tenancy } from "@cucabot/tenancy";
+import {
+  type AuditEntryInput,
+  AuditLog,
+  InstallationSettings,
+  SecretName,
+  Tenancy,
+} from "@cucabot/tenancy";
 import { Effect, Predicate, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { currentUser } from "../auth.ts";
@@ -267,8 +273,37 @@ export const secretFeatureFor = (name: SecretName): PlanFeatureKey => {
   }
 };
 
+const flattenSettings = (
+  value: unknown,
+  prefix: string,
+  depth: number,
+  into: Map<string, string>,
+): void => {
+  if (depth > 0 && Predicate.isObject(value) && !Array.isArray(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      flattenSettings(child, prefix === "" ? key : `${prefix}.${key}`, depth - 1, into);
+    }
+    return;
+  }
+  if (prefix !== "") {
+    into.set(prefix, JSON.stringify(value));
+  }
+};
+
+/** Pure: dotted paths of the settings an update changed (three levels deep, sorted). */
+export const changedSettingPaths = (previous: unknown, next: unknown): ReadonlyArray<string> => {
+  const before = new Map<string, string>();
+  const after = new Map<string, string>();
+  flattenSettings(previous, "", 3, before);
+  flattenSettings(next, "", 3, after);
+  return [...new Set([...before.keys(), ...after.keys()])]
+    .filter((path) => before.get(path) !== after.get(path))
+    .toSorted();
+};
+
 /** Services and request helpers every dashboard route group shares. */
 export const makeApiContext = Effect.gen(function* () {
+  const auditLog = yield* AuditLog;
   const router = yield* HttpRouter.HttpRouter;
   const appConfig = yield* AppConfig;
   const auth = yield* Auth;
@@ -314,6 +349,19 @@ export const makeApiContext = Effect.gen(function* () {
         inheritedSecrets: secrets.inherited,
       };
     });
+
+  /**
+   * Best effort: a change that already succeeded isn't failed because its audit
+   * entry couldn't be written; the failure is logged instead.
+   */
+  const audit = (
+    session: { readonly userId: string; readonly name: string },
+    entry: Omit<AuditEntryInput, "actor">,
+  ) =>
+    auditLog
+      .record({ ...entry, actor: { userId: session.userId, name: session.name } })
+      .pipe(Effect.catch((error) => Effect.logWarning("Could not write audit log entry", error)));
+
   return {
     router,
     appConfig,
@@ -334,5 +382,6 @@ export const makeApiContext = Effect.gen(function* () {
     user,
     authorize,
     scopedSettingsView,
+    audit,
   };
 });

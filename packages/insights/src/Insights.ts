@@ -10,7 +10,7 @@ import {
 } from "@cucabot/db";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { Clock, Context, Effect, Layer } from "effect";
-import { type Overview, overview } from "./metrics.ts";
+import { monthStart, type Overview, overview } from "./metrics.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -40,6 +40,8 @@ export class Insights extends Context.Service<
       limit: number,
       repoId?: number,
     ): Effect.Effect<ReadonlyArray<RunRecord>, DbError>;
+    /** Estimated LLM spend (USD) this UTC calendar month, across every repository. */
+    monthlySpend(installationId: number): Effect.Effect<number, DbError>;
   }
 >()("@cucabot/insights/Insights") {
   static readonly layer = Layer.effect(
@@ -146,7 +148,24 @@ export class Insights extends Context.Service<
           .pipe(Effect.mapError(dbError));
       };
 
-      return Insights.of({ overview: load, recentRuns });
+      const monthlySpend = (installationId: number) =>
+        Effect.gen(function* () {
+          const since = monthStart(yield* Clock.currentTimeMillis);
+          const rows = yield* db
+            .select({
+              total: sql<
+                string | null
+              >`sum(coalesce((${agentRuns.details} -> 'usage' ->> 'estimatedCostUsd')::numeric, 0))`,
+            })
+            .from(agentRuns)
+            .where(
+              and(eq(agentRuns.installationId, installationId), gte(agentRuns.createdAt, since)),
+            );
+          const total = Number(rows[0]?.total ?? 0);
+          return Number.isFinite(total) ? total : 0;
+        }).pipe(Effect.mapError(dbError));
+
+      return Insights.of({ overview: load, recentRuns, monthlySpend });
     }),
   );
 }

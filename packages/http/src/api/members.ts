@@ -6,7 +6,7 @@ import { InstallationParams, MemberParams, InviteParams, body, makeApiContext } 
 /** Organization members and invites. */
 export const MemberRoutes = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { router, tenancy, entitlements, authorize } = yield* makeApiContext;
+    const { router, tenancy, entitlements, authorize, audit } = yield* makeApiContext;
 
     yield* router.add(
       "GET",
@@ -41,12 +41,19 @@ export const MemberRoutes = Layer.effectDiscard(
           if (!alreadyExists) {
             yield* entitlements.checkMemberLimit(params.id);
           }
-          return yield* tenancy.addOrInviteMember(
+          const result = yield* tenancy.addOrInviteMember(
             params.id,
             input.email,
             input.role,
             session.userId,
           );
+          yield* audit(session, {
+            installationId: params.id,
+            action: "member.invite",
+            target: normalizedEmail,
+            details: { role: input.role },
+          });
+          return result;
         }),
         201,
       ),
@@ -57,9 +64,15 @@ export const MemberRoutes = Layer.effectDiscard(
       "/api/installations/:id/members/:userId",
       respond(
         Effect.gen(function* () {
-          const { params } = yield* authorize(MemberParams, "admin");
+          const { params, session } = yield* authorize(MemberParams, "admin");
           const input = yield* body(UpdateMemberRoleInput);
           yield* tenancy.updateMemberRole(params.id, params.userId, input.role);
+          yield* audit(session, {
+            installationId: params.id,
+            action: "member.role",
+            target: params.userId,
+            details: { role: input.role },
+          });
           return { updated: true };
         }),
       ),
@@ -69,10 +82,16 @@ export const MemberRoutes = Layer.effectDiscard(
       "DELETE",
       "/api/installations/:id/members/:userId",
       respond(
-        authorize(MemberParams, "admin").pipe(
-          Effect.flatMap(({ params }) => tenancy.removeMember(params.id, params.userId)),
-          Effect.as({ deleted: true }),
-        ),
+        Effect.gen(function* () {
+          const { params, session } = yield* authorize(MemberParams, "admin");
+          yield* tenancy.removeMember(params.id, params.userId);
+          yield* audit(session, {
+            installationId: params.id,
+            action: "member.remove",
+            target: params.userId,
+          });
+          return { deleted: true };
+        }),
       ),
     );
 
@@ -80,10 +99,16 @@ export const MemberRoutes = Layer.effectDiscard(
       "DELETE",
       "/api/installations/:id/invites/:inviteId",
       respond(
-        authorize(InviteParams, "admin").pipe(
-          Effect.flatMap(({ params }) => tenancy.deleteInvite(params.id, params.inviteId)),
-          Effect.as({ deleted: true }),
-        ),
+        Effect.gen(function* () {
+          const { params, session } = yield* authorize(InviteParams, "admin");
+          yield* tenancy.deleteInvite(params.id, params.inviteId);
+          yield* audit(session, {
+            installationId: params.id,
+            action: "invite.revoke",
+            target: params.inviteId,
+          });
+          return { deleted: true };
+        }),
       ),
     );
   }),

@@ -254,6 +254,54 @@ export const usageTotals = (runs: ReadonlyArray<RunFacts>): UsageTotals => {
   };
 };
 
+export type SpendState = "uncapped" | "ok" | "warning" | "over";
+
+export interface SpendStatus {
+  readonly state: SpendState;
+  readonly spentUsd: number;
+  readonly capUsd: number | null;
+  readonly warnPercent: number;
+  readonly overCap: "downgrade" | "pause";
+  /** Spend as a share of the cap (0–∞), or null when uncapped. */
+  readonly ratio: number | null;
+}
+
+export const DEFAULT_SPEND_WARN_PERCENT = 80;
+
+/** Pure: where this month's estimated spend stands against the configured cap. */
+export const spendStatus = (
+  spentUsd: number,
+  settings:
+    | {
+        readonly monthlyCapUsd: number;
+        readonly warnPercent?: number;
+        readonly overCap?: "downgrade" | "pause";
+      }
+    | undefined,
+): SpendStatus => {
+  const spent = Math.round(spentUsd * 10_000) / 10_000;
+  const warnPercent = settings?.warnPercent ?? DEFAULT_SPEND_WARN_PERCENT;
+  const overCap = settings?.overCap ?? "downgrade";
+  if (settings === undefined || !(settings.monthlyCapUsd > 0)) {
+    return { state: "uncapped", spentUsd: spent, capUsd: null, warnPercent, overCap, ratio: null };
+  }
+  const ratio = spent / settings.monthlyCapUsd;
+  return {
+    state: ratio >= 1 ? "over" : ratio * 100 >= warnPercent ? "warning" : "ok",
+    spentUsd: spent,
+    capUsd: settings.monthlyCapUsd,
+    warnPercent,
+    overCap,
+    ratio: Math.round(ratio * 1000) / 1000,
+  };
+};
+
+/** Pure: the first instant of the UTC calendar month containing `now`. */
+export const monthStart = (now: number): Date => {
+  const date = new Date(now);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
+};
+
 export interface TrendBucket {
   readonly bucket: string;
   readonly reviews: number;
