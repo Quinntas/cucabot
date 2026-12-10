@@ -28,6 +28,7 @@
     "start": "bun apps/server/src/main.ts",
     "dev:web": "bun run --cwd apps/web dev",
     "build:web": "bun run --cwd apps/web build",
+    "test:e2e": "bun run --cwd apps/web test:e2e",
     "start:web": "bun run --cwd apps/web start",
     "cli": "bun apps/cli/src/main.ts",
     "build:cli": "bun scripts/build-cli.ts --compile",
