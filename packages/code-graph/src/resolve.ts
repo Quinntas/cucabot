@@ -377,7 +377,8 @@ const resolveRust = (from: string, specifier: string, files: ReadonlySet<string>
     .find((candidate) => files.has(candidate));
 };
 
-const endsWithPath = (file: string, suffix: string) => file === suffix || file.endsWith(`/${suffix}`);
+const endsWithPath = (file: string, suffix: string) =>
+  file === suffix || file.endsWith(`/${suffix}`);
 
 /**
  * A path relative to the importing file, then each root, then (for nested paths only,

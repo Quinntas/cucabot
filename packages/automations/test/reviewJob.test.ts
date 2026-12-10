@@ -19,7 +19,7 @@ import { Memories } from "@cucabot/memory";
 import { type AgentRunInput, Reviewer, ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Effect, Exit, Layer, Option, Redacted } from "effect";
-import { makeJobHandlers, PUSH_REVIEW_DELAY } from "../src/index.ts";
+import { Automations, makeJobHandlers, PUSH_REVIEW_DELAY } from "../src/index.ts";
 
 const user = { login: "ada", id: 1, type: "User" };
 const pull = {
@@ -167,6 +167,7 @@ const runReviewJob = (
     Layer.mock(Memories, {}),
     Layer.mock(Integrations, {}),
     Layer.mock(Insights, { monthlySpend: () => Effect.succeed(spend?.spentUsd ?? 0) }),
+    Layer.mock(Automations, {}),
     Layer.mock(JobQueue, {
       isPullClosed: () => Effect.succeed(false),
       ownsClaim: () => Effect.sync(() => claimState.owned),

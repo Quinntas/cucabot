@@ -60,6 +60,26 @@ export const buildAgentPrompt = (finding: PreparedFinding): string => {
   return lines.join("\n");
 };
 
+/** Pure: the finding as stored on a review run's `details.findings` for the dashboard. */
+export const storedFindingDetail = (finding: PreparedFinding, commentId: number | null = null) => ({
+  fingerprint: finding.fingerprint,
+  path: finding.path,
+  line: finding.line,
+  endLine: finding.endLine,
+  severity: finding.severity,
+  category: finding.category,
+  blocker: finding.blocker,
+  confidence: finding.confidence,
+  title: finding.title,
+  explanation: finding.explanation,
+  impact: finding.impact,
+  suggestion: finding.suggestion,
+  diffSnippet: finding.diffSnippet ?? null,
+  agentPrompt: buildAgentPrompt(finding),
+  placement: finding.placement,
+  commentId,
+});
+
 /** Pure: markdown body of an inline review comment (scannable priority-first layout). */
 export const renderComment = (finding: PreparedFinding, options: RenderOptions): string => {
   const headerTags = [

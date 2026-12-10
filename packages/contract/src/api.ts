@@ -304,6 +304,19 @@ export const SetRepositoryEnabledInput = Schema.Struct({
 });
 export type SetRepositoryEnabledInput = typeof SetRepositoryEnabledInput.Type;
 
+/** Reviews a pull request (open or closed) without posting anything to GitHub. */
+export const DryRunReviewInput = Schema.Struct({
+  number: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+export type DryRunReviewInput = typeof DryRunReviewInput.Type;
+
+export const DryRunReviewResult = Schema.Struct({
+  /** False when a dry run of this pull request is already queued or running. */
+  queued: Schema.Boolean,
+  prNumber: Schema.Int,
+});
+export type DryRunReviewResult = typeof DryRunReviewResult.Type;
+
 export const ApiKeyCredentialInput = Schema.Struct({
   repoId: Schema.optionalKey(Nullable(Schema.Number)),
   provider: ApiKeyProviderId,
@@ -538,7 +551,8 @@ export const ReviewDetailView = Schema.Struct({
   repoFullName: Nullable(Schema.String),
   prNumber: Nullable(Schema.Int),
   prUrl: Nullable(Schema.String),
-  source: Schema.Literals(["pr", "cli"]),
+  /** `dry_run`: a dashboard review of a pull request that posted nothing to GitHub. */
+  source: Schema.Literals(["pr", "cli", "dry_run"]),
   status: AgentRunStatus,
   verdict: Schema.Literals(["ready_to_merge", "needs_changes"]),
   title: Schema.String,

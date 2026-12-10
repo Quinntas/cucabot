@@ -18,7 +18,7 @@ import { JobQueue } from "@cucabot/jobs";
 import { Models } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import {
-  buildAgentPrompt,
+  storedFindingDetail,
   generateSummary,
   renderSummary,
   Reviewer,
@@ -274,24 +274,7 @@ export const CliRoutes = Layer.effectDiscard(
               memoriesApplied: outcome.memoriesApplied,
               usage: outcome.usage,
               secrets: outcome.secrets,
-              findings: outcome.findings.map((finding) => ({
-                fingerprint: finding.fingerprint,
-                path: finding.path,
-                line: finding.line,
-                endLine: finding.endLine,
-                severity: finding.severity,
-                category: finding.category,
-                blocker: finding.blocker,
-                confidence: finding.confidence,
-                title: finding.title,
-                explanation: finding.explanation,
-                impact: finding.impact,
-                suggestion: finding.suggestion,
-                diffSnippet: finding.diffSnippet ?? null,
-                agentPrompt: buildAgentPrompt(finding),
-                placement: finding.placement,
-                commentId: null,
-              })),
+              findings: outcome.findings.map((finding) => storedFindingDetail(finding)),
             },
             durationMillis: outcome.durationMillis,
           });

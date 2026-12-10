@@ -127,19 +127,21 @@ describe("metrics", () => {
   });
 });
 
-describe("calibration", () => {
-  const finding = (category: string, severity: string, status: "fixed" | "dismissed") => ({
-    category,
-    severity,
-    status,
-  });
-  const repeat = <A>(count: number, item: A): ReadonlyArray<A> => Array.from({ length: count }, () => item);
+const closedFinding = (category: string, severity: string, status: "fixed" | "dismissed") => ({
+  category,
+  severity,
+  status,
+});
+const repeat = <A>(count: number, item: A): ReadonlyArray<A> =>
+  Array.from({ length: count }, () => item);
 
+describe("calibration", () => {
   test("severityAcceptance orders by severity", () => {
     expect(
-      severityAcceptance([finding("bug", "low", "dismissed"), finding("bug", "critical", "fixed")]).map(
-        (item) => [item.severity, item.acceptanceRate],
-      ),
+      severityAcceptance([
+        closedFinding("bug", "low", "dismissed"),
+        closedFinding("bug", "critical", "fixed"),
+      ]).map((item) => [item.severity, item.acceptanceRate]),
     ).toEqual([
       ["critical", 1],
       ["low", 0],
@@ -148,10 +150,10 @@ describe("calibration", () => {
 
   test("suggests muting a mostly dismissed category, never security", () => {
     const findings = [
-      ...repeat(6, finding("style", "low", "dismissed")),
-      finding("style", "low", "fixed"),
-      ...repeat(6, finding("security", "medium", "dismissed")),
-      ...repeat(3, finding("bug", "high", "fixed")),
+      ...repeat(6, closedFinding("style", "low", "dismissed")),
+      closedFinding("style", "low", "fixed"),
+      ...repeat(6, closedFinding("security", "medium", "dismissed")),
+      ...repeat(3, closedFinding("bug", "high", "fixed")),
     ];
     expect(calibrationSuggestions(findings)).toEqual([
       {
@@ -163,19 +165,19 @@ describe("calibration", () => {
   });
 
   test("suggests a sensitivity change only with enough closed findings", () => {
-    expect(calibrationSuggestions(repeat(19, finding("bug", "high", "fixed")))).toEqual([]);
-    expect(calibrationSuggestions(repeat(20, finding("bug", "high", "fixed")))).toEqual([
+    expect(calibrationSuggestions(repeat(19, closedFinding("bug", "high", "fixed")))).toEqual([]);
+    expect(calibrationSuggestions(repeat(20, closedFinding("bug", "high", "fixed")))).toEqual([
       {
         kind: "raise_sensitivity",
         reason: "100% of 20 closed findings were acted on, so there's room for more.",
       },
     ]);
     const noisy = [
-      ...repeat(4, finding("bug", "high", "fixed")),
-      ...repeat(4, finding("bug", "high", "dismissed")),
-      ...repeat(4, finding("performance", "medium", "dismissed")),
-      ...repeat(4, finding("architecture", "medium", "dismissed")),
-      ...repeat(4, finding("test", "low", "dismissed")),
+      ...repeat(4, closedFinding("bug", "high", "fixed")),
+      ...repeat(4, closedFinding("bug", "high", "dismissed")),
+      ...repeat(4, closedFinding("performance", "medium", "dismissed")),
+      ...repeat(4, closedFinding("architecture", "medium", "dismissed")),
+      ...repeat(4, closedFinding("test", "low", "dismissed")),
     ];
     expect(calibrationSuggestions(noisy).map((item) => item.kind)).toEqual(["lower_sensitivity"]);
   });

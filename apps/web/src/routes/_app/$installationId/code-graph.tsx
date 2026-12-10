@@ -351,8 +351,8 @@ function CodeGraphPage() {
                   .map((item) => `${item.language} (${item.count} files)`)
                   .join(", ")}{" "}
                 {graph.unsupportedLanguages.length === 1 ? "is" : "are"} still reviewed, just
-                without callers, dependents, and related tests from the graph. Supported: TypeScript,
-                JavaScript, Python, Go, Java, Rust, C#, C/C++, PHP, and Ruby.
+                without callers, dependents, and related tests from the graph. Supported:
+                TypeScript, JavaScript, Python, Go, Java, Rust, C#, C/C++, PHP, and Ruby.
               </AlertDescription>
             </Alert>
           ) : null}

@@ -819,7 +819,7 @@ const makeHarness = (
         Layer.mock(Memories, {
           relevant: () => Effect.succeed([]),
           reinforce: (_installationId, _repoId, fixed) => {
-            reinforced.push(...fixed.map((finding) => finding.title));
+            reinforced.push(...fixed.map((item) => item.title));
             return Effect.succeed(fixed.length);
           },
         }),

@@ -1,5 +1,6 @@
 import type { JobHandlers } from "@cucabot/jobs";
 import { Effect } from "effect";
+import { makeCatchUpHandlers } from "./handlers/catchUp.ts";
 import { makeMaintenanceHandlers } from "./handlers/maintenance.ts";
 import { makePullAgentHandlers } from "./handlers/pullAgents.ts";
 import { makeRepositoryHandlers } from "./handlers/repository.ts";
@@ -16,6 +17,7 @@ export const makeJobHandlers = Effect.gen(function* () {
     ...(yield* makeReviewHandlers),
     ...(yield* makePullAgentHandlers),
     ...(yield* makeMaintenanceHandlers),
+    ...(yield* makeCatchUpHandlers),
   };
   return handlers;
 });

@@ -23,10 +23,42 @@ export const isoWeek = (millis: number): string => {
 
 export const isoDay = (millis: number): string => new Date(millis).toISOString().slice(0, 10);
 
+/**
+ * Enqueues a reconcile pass for every installation, which replays pull request
+ * events GitHub never delivered (downtime, dropped webhooks). `label` makes the
+ * pass idempotent: one per label and installation.
+ */
+export const enqueueReconcile = (label: string) =>
+  Effect.gen(function* () {
+    const tenancy = yield* Tenancy;
+    const queue = yield* JobQueue;
+    const installations = yield* tenancy.listInstallations();
+    yield* Effect.forEach(
+      installations,
+      (installation) =>
+        queue.enqueue(
+          { _tag: "ReconcileOpenPulls", installationId: installation.id },
+          { dedupeKey: `reconcile:${installation.id}:${label}`, once: true },
+        ),
+      { discard: true },
+    );
+  });
+
+/** Pure: UTC hour label (e.g. `2026-12-09T14`). */
+export const isoHour = (millis: number): string => new Date(millis).toISOString().slice(0, 13);
+
 /** Recurring work: weekly dependency bundles and digests, daily memory and rules upkeep. */
 export const makeSchedules = Effect.gen(function* () {
   const tenancy = yield* Tenancy;
   const queue = yield* JobQueue;
+
+  const hourly = Effect.gen(function* () {
+    const hour = isoHour(yield* Clock.currentTimeMillis);
+    yield* enqueueReconcile(hour).pipe(
+      Effect.provideService(Tenancy, tenancy),
+      Effect.provideService(JobQueue, queue),
+    );
+  });
 
   const weekly = Effect.gen(function* () {
     const week = isoWeek(yield* Clock.currentTimeMillis);
@@ -85,6 +117,7 @@ export const makeSchedules = Effect.gen(function* () {
   const tasks: ReadonlyArray<ScheduledTask<never>> = [
     { name: "weekly", cron: "0 9 * * 1", run: weekly },
     { name: "daily", cron: "0 3 * * *", run: daily },
+    { name: "hourly", cron: "17 * * * *", run: hourly },
   ];
   return tasks;
 });

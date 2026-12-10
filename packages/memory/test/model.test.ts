@@ -130,7 +130,14 @@ describe("positive signals", () => {
     });
     expect(
       reinforcedMemories(
-        [{ ...fixed, category: "style", title: "console.log left in", body: "Use the shared logger." }],
+        [
+          {
+            ...fixed,
+            category: "style",
+            title: "console.log left in",
+            body: "Use the shared logger.",
+          },
+        ],
         [convention],
       ),
     ).toHaveLength(1);

@@ -128,7 +128,7 @@ export const StoredSecretDetail = Schema.Struct({
 });
 
 export const StoredReviewDetails = Schema.Struct({
-  source: Schema.optionalKey(Schema.Literals(["pr", "cli"])),
+  source: Schema.optionalKey(Schema.Literals(["pr", "cli", "dry_run"])),
   title: Schema.optionalKey(Schema.String),
   author: Schema.optionalKey(Schema.String),
   headSha: Schema.optionalKey(Schema.String),

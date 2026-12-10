@@ -166,6 +166,8 @@ describe("jobs", () => {
       SyncSharedRules: record("SyncSharedRules"),
       MaintainMemories: record("MaintainMemories"),
       SendDigest: record("SendDigest"),
+      DryRunReview: record("DryRunReview"),
+      ReconcileOpenPulls: record("ReconcileOpenPulls"),
     };
     await Effect.runPromise(dispatch(handlers)({ _tag: "SendDigest", installationId: 1 }));
     expect(seen).toEqual(["SendDigest"]);

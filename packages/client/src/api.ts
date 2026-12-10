@@ -53,6 +53,8 @@ import {
   RepositoryView,
   RerunReviewInput,
   RerunReviewResult,
+  DryRunReviewInput,
+  DryRunReviewResult,
   ReviewDetailView,
   RunView,
   ScopedSettingsView,
@@ -169,6 +171,11 @@ export const createApi = (
       request(Acknowledged, `${installation(id)}/repositories/${repoId}`, {
         method: "PATCH",
         body: encode(SetRepositoryEnabledInput, { enabled }),
+      }),
+    dryRunReview: (id: number, repoId: number, number: number) =>
+      request(DryRunReviewResult, `${installation(id)}/repositories/${repoId}/dry-run`, {
+        method: "POST",
+        body: encode(DryRunReviewInput, { number }),
       }),
     reindex: (id: number, repoId: number) =>
       request(ReindexResult, `${installation(id)}/repositories/${repoId}/reindex`, {

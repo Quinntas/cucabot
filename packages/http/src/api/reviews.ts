@@ -1,4 +1,4 @@
-import { RerunReviewInput, UpdateFindingStatusInput } from "@cucabot/contract";
+import { DryRunReviewInput, RerunReviewInput, UpdateFindingStatusInput } from "@cucabot/contract";
 import { InvalidInputError, NotFoundError } from "@cucabot/core";
 import { Clock, Effect, Layer, Option } from "effect";
 import { HttpServerRequest } from "effect/http";
@@ -6,6 +6,7 @@ import { respond } from "../respond.ts";
 import { runningJobsToActivity } from "../runningJobs.ts";
 import {
   InstallationParams,
+  RepositoryParams,
   ReviewParams,
   ReviewFindingParams,
   StoredReviewDetails,
@@ -16,10 +17,17 @@ import {
   makeApiContext,
 } from "./shared.ts";
 
+/** A dry run's findings live on the run only; the PR's stored findings aren't its own. */
+const isDryRun = (details: unknown) =>
+  Option.match(decodeStoredReviewDetails(details), {
+    onNone: () => false,
+    onSome: (decoded) => decoded.source === "dry_run",
+  });
+
 /** Insights, agent runs, review details, reruns, and finding status. */
 export const ReviewRoutes = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { router, tenancy, entitlements, insights, store, queue, authorize } =
+    const { router, tenancy, entitlements, insights, store, queue, authorize, audit } =
       yield* makeApiContext;
 
     yield* router.add(
@@ -83,7 +91,7 @@ export const ReviewRoutes = Layer.effectDiscard(
               ? yield* store.getPull({ repoId: run.repoId, number: run.prNumber })
               : Option.none();
           const prFindings =
-            run.repoId !== null && run.prNumber !== null
+            run.repoId !== null && run.prNumber !== null && details.source !== "dry_run"
               ? yield* store.findingsFor({ repoId: run.repoId, number: run.prNumber })
               : [];
 
@@ -258,7 +266,7 @@ export const ReviewRoutes = Layer.effectDiscard(
             return yield* new NotFoundError({ entity: "review", id: params.reviewId });
           }
           const run = runOption.value;
-          if (run.repoId === null || run.prNumber === null) {
+          if (run.repoId === null || run.prNumber === null || isDryRun(run.details)) {
             return yield* new InvalidInputError({
               message: "Only pull request reviews can be rerun from the dashboard",
             });
@@ -290,6 +298,43 @@ export const ReviewRoutes = Layer.effectDiscard(
     );
 
     yield* router.add(
+      "POST",
+      "/api/installations/:id/repositories/:repoId/dry-run",
+      respond(
+        Effect.gen(function* () {
+          const { session, params } = yield* authorize(RepositoryParams, "admin");
+          const input = yield* body(DryRunReviewInput);
+          const repository = yield* tenancy.getRepository(params.repoId);
+          if (Option.isNone(repository) || repository.value.installationId !== params.id) {
+            return yield* new NotFoundError({ entity: "repository", id: String(params.repoId) });
+          }
+          const queued = yield* queue.enqueue(
+            {
+              _tag: "DryRunReview",
+              installationId: params.id,
+              repoId: repository.value.id,
+              owner: repository.value.owner,
+              repo: repository.value.name,
+              number: input.number,
+              requestedBy: session.name,
+            },
+            { dedupeKey: `dry-run:${repository.value.id}:${input.number}` },
+          );
+          if (queued) {
+            yield* audit(session, {
+              installationId: params.id,
+              repoId: repository.value.id,
+              action: "review.dry_run",
+              target: `${repository.value.owner}/${repository.value.name}#${input.number}`,
+            });
+          }
+          return { queued, prNumber: input.number };
+        }),
+        202,
+      ),
+    );
+
+    yield* router.add(
       "PATCH",
       "/api/installations/:id/reviews/:reviewId/findings/:fingerprint",
       respond(
@@ -304,6 +349,7 @@ export const ReviewRoutes = Layer.effectDiscard(
           if (
             run.repoId === null ||
             run.prNumber === null ||
+            isDryRun(run.details) ||
             store.setStatusByFingerprint === undefined
           ) {
             return yield* new NotFoundError({ entity: "finding", id: params.fingerprint });

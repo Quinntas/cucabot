@@ -61,6 +61,8 @@ export class ReviewStore extends Context.Service<
       options?: { readonly allowReopen?: boolean },
     ): Effect.Effect<PullRequestRow, DbError>;
     getPull(key: PullKey): Effect.Effect<Option.Option<PullRequestRow>, DbError>;
+    /** Pull requests in a repository that are tracked as open. */
+    openPulls(repoId: number): Effect.Effect<ReadonlyArray<PullRequestRow>, DbError>;
     markReviewed(
       key: PullKey,
       sha: string,
@@ -159,6 +161,13 @@ export class ReviewStore extends Context.Service<
             Effect.mapError(dbError),
           );
       };
+
+      const openPulls = (repoId: number) =>
+        db
+          .select()
+          .from(pullRequests)
+          .where(and(eq(pullRequests.repoId, repoId), eq(pullRequests.state, "open")))
+          .pipe(Effect.mapError(dbError));
 
       const getPull = (key: PullKey) =>
         db
@@ -360,6 +369,7 @@ export class ReviewStore extends Context.Service<
           );
 
       return ReviewStore.of({
+        openPulls,
         upsertPull,
         getPull,
         markReviewed,

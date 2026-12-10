@@ -240,7 +240,9 @@ export const unsupportedLanguageCounts = (
   }
   return [...counts.entries()]
     .map(([language, count]) => ({ language, count }))
-    .toSorted((left, right) => right.count - left.count || left.language.localeCompare(right.language));
+    .toSorted(
+      (left, right) => right.count - left.count || left.language.localeCompare(right.language),
+    );
 };
 
 const TEST_PATTERNS: ReadonlyArray<RegExp> = [

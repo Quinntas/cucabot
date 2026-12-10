@@ -31,7 +31,10 @@ export interface IndexInput {
 
 export interface IndexStats {
   /** Source files the bundled grammars can't parse; reviewed without graph context. */
-  readonly unsupportedLanguages: ReadonlyArray<{ readonly language: string; readonly count: number }>;
+  readonly unsupportedLanguages: ReadonlyArray<{
+    readonly language: string;
+    readonly count: number;
+  }>;
   readonly parsed: number;
   readonly skipped: number;
   readonly removed: number;

@@ -153,9 +153,7 @@ describe("Parser: C#, C/C++, PHP and Ruby", () => {
         "static int helper() { return 1; }",
       ].join("\n"),
     );
-    expect(
-      facts.symbols.map((symbol) => [symbol.name, symbol.kind, symbol.exported]),
-    ).toEqual([
+    expect(facts.symbols.map((symbol) => [symbol.name, symbol.kind, symbol.exported])).toEqual([
       ["Foo", "class", true],
       ["run", "method", true],
       ["helper", "function", false],

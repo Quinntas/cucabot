@@ -104,6 +104,17 @@ export const SendDigest = Schema.TaggedStruct("SendDigest", {
   installationId: Schema.Number,
 });
 
+/** Reviews a pull request without posting anything to GitHub; results show in the dashboard. */
+export const DryRunReview = Schema.TaggedStruct("DryRunReview", {
+  ...PullScope,
+  requestedBy: Schema.optionalKey(Schema.String),
+});
+
+/** Catches up on pull request events whose webhook deliveries never arrived. */
+export const ReconcileOpenPulls = Schema.TaggedStruct("ReconcileOpenPulls", {
+  installationId: Schema.Number,
+});
+
 export const Job = Schema.Union([
   SyncInstallation,
   IndexRepository,
@@ -120,6 +131,8 @@ export const Job = Schema.Union([
   SyncSharedRules,
   MaintainMemories,
   SendDigest,
+  DryRunReview,
+  ReconcileOpenPulls,
 ]);
 export type Job = typeof Job.Type;
 export type JobTag = Job["_tag"];
