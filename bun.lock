@@ -373,6 +373,9 @@
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
       },
+      "devDependencies": {
+        "@cucabot/config": "workspace:*",
+      },
     },
     "packages/ui": {
       "name": "@cucabot/ui",
