@@ -32,6 +32,7 @@ import { CalibrationCard } from "#components/calibration-card";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { KpiCard } from "#components/kpi-card";
 import { Page, PageHeader } from "#components/page";
+import { SetupChecklist } from "#components/setup-checklist";
 import { EmptyState } from "#components/states";
 import { DAY_RANGES, OverviewSearch } from "#lib/search";
 
@@ -165,6 +166,7 @@ function OverviewPage() {
           />
         }
       />
+      <SetupChecklist installationId={installationId} repositories={repositories} />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <KpiCard
           label="Pull requests"
