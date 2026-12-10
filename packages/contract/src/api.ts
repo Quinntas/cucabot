@@ -317,6 +317,60 @@ export const DryRunReviewResult = Schema.Struct({
 });
 export type DryRunReviewResult = typeof DryRunReviewResult.Type;
 
+// ── Operations ─────────────────────────────────────────────────────────────
+
+/** Who changed which setting, secret, credential, member, or repository, and when. */
+export const AuditEntryView = Schema.Struct({
+  id: Schema.String,
+  repoId: Nullable(Schema.Number),
+  actorName: Schema.String,
+  action: Schema.String,
+  target: Nullable(Schema.String),
+  details: Schema.Record(Schema.String, Schema.Unknown),
+  createdAt: Timestamp,
+});
+export type AuditEntryView = typeof AuditEntryView.Type;
+
+export const AuditLogPage = Schema.Struct({
+  entries: Schema.Array(AuditEntryView),
+  /** Pass as `before` to load older entries; null on the last page. */
+  nextBefore: Nullable(Timestamp),
+});
+export type AuditLogPage = typeof AuditLogPage.Type;
+
+/** One recent delivery of the GitHub App webhook for this installation. */
+export const WebhookDeliveryView = Schema.Struct({
+  id: Schema.Number,
+  guid: Schema.String,
+  deliveredAt: Timestamp,
+  redelivery: Schema.Boolean,
+  /** GitHub's status text, e.g. `OK` or `Invalid HTTP Response: 503`. */
+  status: Schema.String,
+  statusCode: Schema.Number,
+  ok: Schema.Boolean,
+  event: Schema.String,
+  action: Nullable(Schema.String),
+  repositoryId: Nullable(Schema.Number),
+  durationSeconds: Schema.Number,
+});
+export type WebhookDeliveryView = typeof WebhookDeliveryView.Type;
+
+export const RedeliverResult = Schema.Struct({ redelivered: Schema.Boolean });
+export type RedeliverResult = typeof RedeliverResult.Type;
+
+/** This month's estimated LLM spend against the installation's cap. */
+export const SpendStatusView = Schema.Struct({
+  state: Schema.Literals(["uncapped", "ok", "warning", "over"]),
+  spentUsd: Schema.Number,
+  capUsd: Nullable(Schema.Number),
+  warnPercent: Schema.Number,
+  overCap: Schema.Literals(["downgrade", "pause"]),
+  ratio: Nullable(Schema.Number),
+  /** Start of the current UTC month, when the spend resets. */
+  since: Timestamp,
+});
+export type SpendStatusView = typeof SpendStatusView.Type;
+
 export const ApiKeyCredentialInput = Schema.Struct({
   repoId: Schema.optionalKey(Nullable(Schema.Number)),
   provider: ApiKeyProviderId,

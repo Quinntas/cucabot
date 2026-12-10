@@ -35,6 +35,9 @@ export const queryKeys = {
   codeGraph: (id: number, repoId: number, query = "") =>
     ["installations", id, "repositories", repoId, "graph", query] as const,
   billing: (id: number) => ["installations", id, "billing"] as const,
+  auditLog: (id: number) => ["installations", id, "audit-log"] as const,
+  webhookDeliveries: (id: number) => ["installations", id, "webhook-deliveries"] as const,
+  spend: (id: number) => ["installations", id, "spend"] as const,
   adminInstallations: ["admin", "installations"] as const,
 };
 
@@ -72,6 +75,18 @@ export const createQueries = (api: Api) => ({
     queryOptions({ queryKey: queryKeys.sharedRules(id), queryFn: () => api.sharedRules(id) }),
   members: (id: number) =>
     queryOptions({ queryKey: queryKeys.members(id), queryFn: () => api.members(id) }),
+  webhookDeliveries: (id: number) =>
+    queryOptions({
+      queryKey: queryKeys.webhookDeliveries(id),
+      queryFn: () => api.webhookDeliveries(id),
+      staleTime: MINUTE,
+    }),
+  spend: (id: number) =>
+    queryOptions({
+      queryKey: queryKeys.spend(id),
+      queryFn: () => api.spend(id),
+      staleTime: MINUTE,
+    }),
   insights: (id: number, days: number, repoId?: number) =>
     queryOptions({
       queryKey: queryKeys.insights(id, days, repoId),

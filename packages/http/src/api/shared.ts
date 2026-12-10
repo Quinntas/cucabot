@@ -167,6 +167,15 @@ export const InsightsQuery = Schema.Struct({
   days: Schema.optionalKey(Schema.NumberFromString),
   repoId: Schema.optionalKey(Schema.NumberFromString),
 });
+export const AuditLogQuery = Schema.Struct({
+  limit: Schema.optionalKey(Schema.NumberFromString),
+  before: Schema.optionalKey(Schema.String),
+});
+export const DeliveryParams = Schema.Struct({
+  id: Schema.NumberFromString,
+  deliveryId: Schema.NumberFromString,
+});
+
 export const RunsQuery = Schema.Struct({
   kind: Schema.optionalKey(AgentRunKind),
   limit: Schema.optionalKey(Schema.NumberFromString),
@@ -383,5 +392,6 @@ export const makeApiContext = Effect.gen(function* () {
     authorize,
     scopedSettingsView,
     audit,
+    auditLog,
   };
 });

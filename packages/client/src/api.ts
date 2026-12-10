@@ -55,6 +55,10 @@ import {
   RerunReviewResult,
   DryRunReviewInput,
   DryRunReviewResult,
+  AuditLogPage,
+  WebhookDeliveryView,
+  RedeliverResult,
+  SpendStatusView,
   ReviewDetailView,
   RunView,
   ScopedSettingsView,
@@ -172,6 +176,15 @@ export const createApi = (
         method: "PATCH",
         body: encode(SetRepositoryEnabledInput, { enabled }),
       }),
+    auditLog: (id: number, before?: string) =>
+      request(AuditLogPage, `${installation(id)}/audit-log`, { query: { before } }),
+    webhookDeliveries: (id: number) =>
+      request(Schema.Array(WebhookDeliveryView), `${installation(id)}/webhook-deliveries`),
+    redeliverWebhook: (id: number, deliveryId: number) =>
+      request(RedeliverResult, `${installation(id)}/webhook-deliveries/${deliveryId}/redeliver`, {
+        method: "POST",
+      }),
+    spend: (id: number) => request(SpendStatusView, `${installation(id)}/spend`),
     dryRunReview: (id: number, repoId: number, number: number) =>
       request(DryRunReviewResult, `${installation(id)}/repositories/${repoId}/dry-run`, {
         method: "POST",

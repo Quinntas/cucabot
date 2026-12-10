@@ -1,4 +1,5 @@
 import { Layer } from "effect";
+import { AdminRoutes } from "./api/admin.ts";
 import { CredentialRoutes } from "./api/credentials.ts";
 import { GuidelineRoutes } from "./api/guidelines.ts";
 import { InstallationRoutes } from "./api/installations.ts";
@@ -23,4 +24,5 @@ export const ApiRoutes = Layer.mergeAll(
   GuidelineRoutes,
   MemberRoutes,
   ReviewRoutes,
+  AdminRoutes,
 );

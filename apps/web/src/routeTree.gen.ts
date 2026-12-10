@@ -31,6 +31,7 @@ import { Route as AppInstallationIdIntegrationsRouteImport } from './routes/_app
 import { Route as AppInstallationIdMembersRouteImport } from './routes/_app/$installationId/members'
 import { Route as AppInstallationIdMemoryRouteImport } from './routes/_app/$installationId/memory'
 import { Route as AppInstallationIdModelsRouteImport } from './routes/_app/$installationId/models'
+import { Route as AppInstallationIdOperationsRouteImport } from './routes/_app/$installationId/operations'
 import { Route as AppInstallationIdRepositoriesRouteImport } from './routes/_app/$installationId/repositories'
 import { Route as AppInstallationIdSettingsRouteImport } from './routes/_app/$installationId/settings'
 import { Route as AppAdminPlansRouteImport } from './routes/_app/admin/plans'
@@ -151,6 +152,12 @@ const AppInstallationIdModelsRoute = AppInstallationIdModelsRouteImport.update({
   path: '/models',
   getParentRoute: () => AppInstallationIdRoute,
 } as any)
+const AppInstallationIdOperationsRoute =
+  AppInstallationIdOperationsRouteImport.update({
+    id: '/operations',
+    path: '/operations',
+    getParentRoute: () => AppInstallationIdRoute,
+  } as any)
 const AppInstallationIdRepositoriesRoute =
   AppInstallationIdRepositoriesRouteImport.update({
     id: '/repositories',
@@ -196,6 +203,7 @@ export interface FileRoutesByFullPath {
   '/$installationId/members': typeof AppInstallationIdMembersRoute
   '/$installationId/memory': typeof AppInstallationIdMemoryRoute
   '/$installationId/models': typeof AppInstallationIdModelsRoute
+  '/$installationId/operations': typeof AppInstallationIdOperationsRoute
   '/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
   '/$installationId/settings': typeof AppInstallationIdSettingsRoute
   '/admin/plans': typeof AppAdminPlansRoute
@@ -222,6 +230,7 @@ export interface FileRoutesByTo {
   '/$installationId/members': typeof AppInstallationIdMembersRoute
   '/$installationId/memory': typeof AppInstallationIdMemoryRoute
   '/$installationId/models': typeof AppInstallationIdModelsRoute
+  '/$installationId/operations': typeof AppInstallationIdOperationsRoute
   '/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
   '/$installationId/settings': typeof AppInstallationIdSettingsRoute
   '/admin/plans': typeof AppAdminPlansRoute
@@ -251,6 +260,7 @@ export interface FileRoutesById {
   '/_app/$installationId/members': typeof AppInstallationIdMembersRoute
   '/_app/$installationId/memory': typeof AppInstallationIdMemoryRoute
   '/_app/$installationId/models': typeof AppInstallationIdModelsRoute
+  '/_app/$installationId/operations': typeof AppInstallationIdOperationsRoute
   '/_app/$installationId/repositories': typeof AppInstallationIdRepositoriesRoute
   '/_app/$installationId/settings': typeof AppInstallationIdSettingsRoute
   '/_app/admin/plans': typeof AppAdminPlansRoute
@@ -280,6 +290,7 @@ export interface FileRouteTypes {
     | '/$installationId/members'
     | '/$installationId/memory'
     | '/$installationId/models'
+    | '/$installationId/operations'
     | '/$installationId/repositories'
     | '/$installationId/settings'
     | '/admin/plans'
@@ -306,6 +317,7 @@ export interface FileRouteTypes {
     | '/$installationId/members'
     | '/$installationId/memory'
     | '/$installationId/models'
+    | '/$installationId/operations'
     | '/$installationId/repositories'
     | '/$installationId/settings'
     | '/admin/plans'
@@ -334,6 +346,7 @@ export interface FileRouteTypes {
     | '/_app/$installationId/members'
     | '/_app/$installationId/memory'
     | '/_app/$installationId/models'
+    | '/_app/$installationId/operations'
     | '/_app/$installationId/repositories'
     | '/_app/$installationId/settings'
     | '/_app/admin/plans'
@@ -509,6 +522,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInstallationIdModelsRouteImport
       parentRoute: typeof AppInstallationIdRoute
     }
+    '/_app/$installationId/operations': {
+      id: '/_app/$installationId/operations'
+      path: '/operations'
+      fullPath: '/$installationId/operations'
+      preLoaderRoute: typeof AppInstallationIdOperationsRouteImport
+      parentRoute: typeof AppInstallationIdRoute
+    }
     '/_app/$installationId/repositories': {
       id: '/_app/$installationId/repositories'
       path: '/repositories'
@@ -551,6 +571,7 @@ interface AppInstallationIdRouteChildren {
   AppInstallationIdMembersRoute: typeof AppInstallationIdMembersRoute
   AppInstallationIdMemoryRoute: typeof AppInstallationIdMemoryRoute
   AppInstallationIdModelsRoute: typeof AppInstallationIdModelsRoute
+  AppInstallationIdOperationsRoute: typeof AppInstallationIdOperationsRoute
   AppInstallationIdRepositoriesRoute: typeof AppInstallationIdRepositoriesRoute
   AppInstallationIdSettingsRoute: typeof AppInstallationIdSettingsRoute
   AppInstallationIdIndexRoute: typeof AppInstallationIdIndexRoute
@@ -568,6 +589,7 @@ const AppInstallationIdRouteChildren: AppInstallationIdRouteChildren = {
   AppInstallationIdMembersRoute: AppInstallationIdMembersRoute,
   AppInstallationIdMemoryRoute: AppInstallationIdMemoryRoute,
   AppInstallationIdModelsRoute: AppInstallationIdModelsRoute,
+  AppInstallationIdOperationsRoute: AppInstallationIdOperationsRoute,
   AppInstallationIdRepositoriesRoute: AppInstallationIdRepositoriesRoute,
   AppInstallationIdSettingsRoute: AppInstallationIdSettingsRoute,
   AppInstallationIdIndexRoute: AppInstallationIdIndexRoute,
