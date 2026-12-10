@@ -3,6 +3,7 @@ import type { PullRequest } from "@cucabot/github";
 import {
   MAX_REPLAYS_PER_REPO,
   MISSED_OPEN_WINDOW_MILLIS,
+  OPEN_PULLS_LIST_CAP,
   planReconcile,
 } from "../src/reconcile.ts";
 
@@ -62,6 +63,22 @@ describe("planReconcile", () => {
       now: NOW,
     });
     expect(describeSteps(steps)).toEqual(["closed #5"]);
+  });
+
+  test("a capped open list doesn't close tracked PRs older than its oldest entry", () => {
+    const open = Array.from({ length: OPEN_PULLS_LIST_CAP }, (_, index) =>
+      pullAt(1000 + index, NOW - 86_400_000, `sha${1000 + index}`),
+    );
+    const steps = planReconcile({
+      open,
+      tracked: [
+        { number: 5, headSha: "old" },
+        { number: 1100, headSha: "sha1100" },
+        { number: 2000, headSha: "x" },
+      ],
+      now: NOW,
+    });
+    expect(describeSteps(steps)).toEqual(["closed #2000"]);
   });
 
   test("caps the replays per repository", () => {

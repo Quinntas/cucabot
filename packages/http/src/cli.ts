@@ -15,7 +15,6 @@ import {
 import { InvalidInputError, NotFoundError, truncate } from "@cucabot/core";
 import { GitHubApp, parseUnifiedDiff, renderNumberedDiff } from "@cucabot/github";
 import { JobQueue } from "@cucabot/jobs";
-import { Models } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import {
   storedFindingDetail,
@@ -32,6 +31,7 @@ import { randomUUID } from "node:crypto";
 import { currentUser } from "./auth.ts";
 import { makeRateLimiter, RateLimitedError } from "./rateLimit.ts";
 import { respond } from "./respond.ts";
+import { makeGatedModels } from "./spend.ts";
 
 const TokenParams = Schema.Struct({ tokenId: Schema.String });
 const body = <A>(schema: Schema.Codec<A, unknown>) => HttpServerRequest.schemaBodyJson(schema);
@@ -51,7 +51,7 @@ export const CliRoutes = Layer.effectDiscard(
     const appConfig = yield* AppConfig;
     const tenancy = yield* Tenancy;
     const entitlements = yield* Entitlements;
-    const models = yield* Models;
+    const gatedModel = yield* makeGatedModels;
     const reviewer = yield* Reviewer;
     const store = yield* ReviewStore;
     const graph = yield* CodeGraph;
@@ -222,12 +222,7 @@ export const CliRoutes = Layer.effectDiscard(
             input.installationId,
             requestedConfig,
           );
-          const llm = yield* models.forInstallation(
-            input.installationId,
-            "review",
-            config.models.review,
-            input.repoId,
-          );
+          const llm = yield* gatedModel(input.installationId, "review", config, input.repoId);
           const fallbackReadFile = yield* fallbackReaderFor(input.installationId, input.repoId);
           const instructionFiles = (input.instructionFiles ?? []).map((file) => ({
             path: file.path,
@@ -324,12 +319,7 @@ export const CliRoutes = Layer.effectDiscard(
             return yield* new InvalidInputError({ message: "Diff contains no changed files" });
           }
           const config = yield* resolveConfig(input.installationId, input.repoId);
-          const llm = yield* models.forInstallation(
-            input.installationId,
-            "fast",
-            config.models.fast,
-            input.repoId,
-          );
+          const llm = yield* gatedModel(input.installationId, "fast", config, input.repoId);
           const fileMap = toFileMap(input.files);
           const graphContext =
             input.repoId === undefined
@@ -389,12 +379,7 @@ export const CliRoutes = Layer.effectDiscard(
             return yield* new InvalidInputError({ message: "Diff contains no changed files" });
           }
           const config = yield* resolveConfig(input.installationId, input.repoId);
-          const llm = yield* models.forInstallation(
-            input.installationId,
-            "review",
-            config.models.review,
-            input.repoId,
-          );
+          const llm = yield* gatedModel(input.installationId, "review", config, input.repoId);
           const fileMap = toFileMap(input.files);
           const graphContext =
             input.repoId === undefined
@@ -453,12 +438,7 @@ export const CliRoutes = Layer.effectDiscard(
           yield* tenancy.requireMember(session.userId, input.installationId);
           yield* entitlements.checkQuota(input.installationId, "agentRuns");
           const config = yield* resolveConfig(input.installationId, input.repoId);
-          const llm = yield* models.forInstallation(
-            input.installationId,
-            "review",
-            config.models.review,
-            input.repoId,
-          );
+          const llm = yield* gatedModel(input.installationId, "review", config, input.repoId);
           const files = input.diff === undefined ? [] : parseUnifiedDiff(input.diff);
           const fileMap = toFileMap(input.files);
           const [graphContext, learned] = yield* Effect.all([

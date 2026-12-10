@@ -110,6 +110,34 @@ describe("positive signals", () => {
     ).toEqual([]);
   });
 
+  test("suppression rules and low-confidence memories are never reinforced", () => {
+    expect(
+      reinforcedMemories(
+        [fixed],
+        [
+          memory({
+            id: "quiet",
+            pattern: "Do not flag missing null checks on the findUser result in checkout",
+          }),
+          memory({
+            id: "intent",
+            pattern: "It is intentional that findUser results skip null checks",
+          }),
+          memory({ id: "weak", state: "low_confidence", confidence: 0.2 }),
+        ],
+      ),
+    ).toEqual([]);
+  });
+
+  test("common words alone don't count as a match", () => {
+    expect(
+      reinforcedMemories(
+        [{ ...fixed, title: "This should not be done before that", body: "Make sure of it." }],
+        [memory({ pattern: "This should always be done before that, make sure" })],
+      ),
+    ).toEqual([]);
+  });
+
   test("org norms, disabled and archived memories are never reinforced", () => {
     expect(
       reinforcedMemories(

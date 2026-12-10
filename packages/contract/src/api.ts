@@ -333,8 +333,8 @@ export type AuditEntryView = typeof AuditEntryView.Type;
 
 export const AuditLogPage = Schema.Struct({
   entries: Schema.Array(AuditEntryView),
-  /** Pass as `before` to load older entries; null on the last page. */
-  nextBefore: Nullable(Timestamp),
+  /** Opaque cursor: pass as `before` to load older entries; null on the last page. */
+  nextBefore: Nullable(Schema.String),
 });
 export type AuditLogPage = typeof AuditLogPage.Type;
 

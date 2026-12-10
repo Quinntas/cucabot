@@ -4,7 +4,7 @@ import { Db, installations, repositories, runMigrations, user } from "@cucabot/d
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Option, Redacted } from "effect";
 import { tmpdir } from "node:os";
-import { AuditLog } from "../src/index.ts";
+import { AuditLog, decodeAuditCursor, encodeAuditCursor } from "../src/index.ts";
 
 const databaseUrl = process.env["TEST_DATABASE_URL"];
 
@@ -67,12 +67,12 @@ describe.skipIf(databaseUrl === undefined)("AuditLog (Postgres)", () => {
             target: "acme/app",
             details: { changed: ["reviews.sensitivity"] },
           });
-          yield* Effect.sleep("5 millis");
         }
         const firstPage = yield* audit.list(installationId, { limit: 2 });
         const last = firstPage.at(-1);
+        const cursor = last === undefined ? undefined : decodeAuditCursor(encodeAuditCursor(last));
         const secondPage =
-          last === undefined ? [] : yield* audit.list(installationId, { before: last.createdAt });
+          cursor === undefined ? [] : yield* audit.list(installationId, { before: cursor });
         const otherInstallation = yield* audit.list(installationId + 1);
         const [repository] = yield* db
           .select({ unsupported: repositories.unsupportedLanguages })
@@ -84,18 +84,25 @@ describe.skipIf(databaseUrl === undefined)("AuditLog (Postgres)", () => {
       }).pipe(Effect.provide(layer)),
     );
 
-    expect(outcome.firstPage.map((entry) => entry.action)).toEqual([
+    // Entries can share a millisecond, so check the pages cover every entry exactly once.
+    const pages = [...outcome.firstPage, ...outcome.secondPage];
+    expect(outcome.firstPage).toHaveLength(2);
+    expect(pages.map((entry) => entry.action).toSorted()).toEqual([
       "repository.enable",
+      "secret.set",
       "settings.update",
     ]);
-    expect(outcome.firstPage[0]?.repoId).toBeNumber();
-    expect(outcome.firstPage[0]?.actorId).toStartWith("audit-user-");
-    expect(outcome.firstPage[0]).toMatchObject({
+    expect(new Set(pages.map((entry) => entry.id)).size).toBe(3);
+    const times = pages.map((entry) => entry.createdAt.getTime());
+    expect(times).toEqual(times.toSorted((left, right) => right - left));
+    const enable = pages.find((entry) => entry.action === "repository.enable");
+    expect(enable?.repoId).toBeNumber();
+    expect(enable?.actorId).toStartWith("audit-user-");
+    expect(enable).toMatchObject({
       actorName: "Ada",
       target: "acme/app",
       details: { changed: ["reviews.sensitivity"] },
     });
-    expect(outcome.secondPage.map((entry) => entry.action)).toEqual(["secret.set"]);
     expect(outcome.otherInstallation).toEqual([]);
     expect(outcome.repository?.unsupported).toEqual([]);
   });

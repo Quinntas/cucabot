@@ -1,7 +1,7 @@
 import { InvalidInputError, NotFoundError } from "@cucabot/core";
 import type { HookDelivery } from "@cucabot/github";
 import { monthStart, spendStatus } from "@cucabot/insights";
-import { AUDIT_PAGE_MAX } from "@cucabot/tenancy";
+import { AUDIT_PAGE_MAX, decodeAuditCursor, encodeAuditCursor } from "@cucabot/tenancy";
 import { Clock, Effect, Layer } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { respond } from "../respond.ts";
@@ -37,9 +37,11 @@ export const AdminRoutes = Layer.effectDiscard(
           const { params } = yield* authorize(InstallationParams, "admin");
           const query = yield* HttpServerRequest.schemaSearchParams(AuditLogQuery);
           const limit = Math.min(AUDIT_PAGE_MAX, Math.max(1, query.limit ?? AUDIT_PAGE_DEFAULT));
-          const before = query.before === undefined ? undefined : new Date(query.before);
-          if (before !== undefined && Number.isNaN(before.getTime())) {
-            return yield* new InvalidInputError({ message: "`before` must be an ISO timestamp" });
+          const before = query.before === undefined ? undefined : decodeAuditCursor(query.before);
+          if (query.before !== undefined && before === undefined) {
+            return yield* new InvalidInputError({
+              message: "`before` must be the `nextBefore` value of the previous page",
+            });
           }
           const entries = yield* auditLog.list(params.id, {
             limit,
@@ -57,7 +59,7 @@ export const AdminRoutes = Layer.effectDiscard(
               createdAt: entry.createdAt.toISOString(),
             })),
             nextBefore:
-              entries.length === limit && last !== undefined ? last.createdAt.toISOString() : null,
+              entries.length === limit && last !== undefined ? encodeAuditCursor(last) : null,
           };
         }),
       ),

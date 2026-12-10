@@ -415,7 +415,9 @@ const resolvePhp = (from: string, specifier: string, files: ReadonlySet<string>)
     return resolveRelativeOrSuffix(from, specifier, files);
   }
   const segments = specifier.replace(/^\\/, "").split("\\");
-  return Array.from({ length: segments.length }, (_, index) => segments.slice(index).join("/"))
+  // A bare class name (`User`) would match any `User.php`, so keep at least two segments.
+  const starts = Math.max(1, segments.length - 1);
+  return Array.from({ length: starts }, (_, index) => segments.slice(index).join("/"))
     .map((suffix) => [...files].find((file) => endsWithPath(file, `${suffix}.php`)))
     .find(Predicate.isNotUndefined);
 };

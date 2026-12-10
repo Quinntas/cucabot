@@ -13,6 +13,7 @@ import { buildAgentPrompt } from "@cucabot/review";
 import { Clock, Effect, Layer, Option } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { respond } from "../respond.ts";
+import { makeGatedModels } from "../spend.ts";
 import {
   InstallationParams,
   GuidelineParams,
@@ -32,13 +33,13 @@ export const GuidelineRoutes = Layer.effectDiscard(
       tenancy,
       entitlements,
       guidelines,
-      models,
       reviewer,
       store,
       queue,
       remapHistory,
       authorize,
     } = yield* makeApiContext;
+    const gatedModel = yield* makeGatedModels;
 
     yield* router.add(
       "GET",
@@ -169,12 +170,7 @@ export const GuidelineRoutes = Layer.effectDiscard(
                   reviews: { ...baseConfig.reviews, sensitivity: input.sensitivity },
                 },
           );
-          const llm = yield* models.forInstallation(
-            params.id,
-            "review",
-            config.models.review,
-            repoId,
-          );
+          const llm = yield* gatedModel(params.id, "review", config, repoId);
           const outcome = yield* reviewer.reviewLocalDiff({
             installationId: params.id,
             ...(repoId === undefined ? {} : { repoId }),

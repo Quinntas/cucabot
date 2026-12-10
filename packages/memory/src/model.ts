@@ -100,6 +100,66 @@ const sameCategory = (memoryCategory: string, findingCategory: string) =>
   memoryCategory === findingCategory ||
   (memoryCategory === "convention" && CONVENTION_CATEGORIES.has(findingCategory));
 
+/** Common words that say nothing about what a rule is about. */
+const STOPWORDS: ReadonlySet<string> = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "that",
+  "this",
+  "these",
+  "those",
+  "from",
+  "into",
+  "when",
+  "then",
+  "than",
+  "not",
+  "are",
+  "was",
+  "were",
+  "has",
+  "have",
+  "its",
+  "any",
+  "all",
+  "can",
+  "should",
+  "must",
+  "always",
+  "never",
+  "before",
+  "after",
+  "only",
+  "also",
+  "instead",
+  "flag",
+  "don",
+  "dont",
+  "does",
+  "use",
+  "using",
+  "used",
+  "code",
+  "file",
+  "files",
+  "make",
+  "sure",
+]);
+
+const contentWords = (text: string): ReadonlySet<string> =>
+  new Set([...tokenize(text)].filter((word) => !STOPWORDS.has(word)));
+
+/**
+ * Pure: a rule that tells the reviewer to stay quiet ("Do not flag …", learned from
+ * dismissed findings). A fix of the very thing it suppresses is evidence against it,
+ * so it must never be reinforced by one.
+ */
+export const isSuppressionRule = (pattern: string): boolean =>
+  /^\s*(do\s+not|don['’]?t|never)\s+(flag|report|comment|warn|mention|suggest)\b/i.test(pattern) ||
+  /\bintentional\b/i.test(pattern);
+
 export interface FixedFindingSignal {
   readonly path: string;
   readonly category: string;
@@ -111,18 +171,27 @@ export interface FixedFindingSignal {
  * Pure: repo memories that a finding the author fixed in a later push backs up.
  * A fix is a positive signal: the rule caught something the team agreed was worth
  * changing. A memory counts when its category and path scope match and the finding
- * repeats most of its rule words. Org norms, disabled and archived memories are left out.
+ * repeats most of its rule words (ignoring common words, and at least two of them).
+ * Left out: org norms, disabled, archived and low-confidence memories, and
+ * suppression rules ("Do not flag …").
  */
 export const reinforcedMemories = (
   findings: ReadonlyArray<FixedFindingSignal>,
   memories: ReadonlyArray<Memory>,
 ): ReadonlyArray<Memory> =>
   memories.filter((memory) => {
-    if (memory.repoId === null || memory.disabled || memory.state === "archived") {
+    if (
+      memory.repoId === null ||
+      memory.disabled ||
+      memory.state === "archived" ||
+      memory.state === "low_confidence" ||
+      isSuppressionRule(memory.pattern)
+    ) {
       return false;
     }
-    const words = tokenize(memory.pattern);
-    if (words.size === 0) {
+    const words = contentWords(memory.pattern);
+    const needed = Math.max(2, Math.ceil(words.size * REINFORCE_THRESHOLD));
+    if (words.size < 2) {
       return false;
     }
     const pathGlob = memory.pathGlob;
@@ -133,9 +202,8 @@ export const reinforcedMemories = (
       if (pathGlob !== null && !matchesGlob(pathGlob, finding.path)) {
         return false;
       }
-      const text = tokenize(`${finding.title} ${finding.body}`);
-      const shared = [...words].filter((word) => text.has(word)).length;
-      return shared / words.size >= REINFORCE_THRESHOLD;
+      const text = contentWords(`${finding.title} ${finding.body}`);
+      return [...words].filter((word) => text.has(word)).length >= needed;
     });
   });
 

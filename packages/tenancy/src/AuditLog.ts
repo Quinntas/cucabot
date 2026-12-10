@@ -1,5 +1,5 @@
 import { auditLog, Db, dbError, type DbError } from "@cucabot/db";
-import { and, desc, eq, lt } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { Context, Effect, Layer } from "effect";
 
 export interface AuditActor {
@@ -31,6 +31,28 @@ export interface AuditEntry {
 
 export const AUDIT_PAGE_MAX = 200;
 
+/** Where the previous page ended: the last entry's time (to the millisecond) and id. */
+export interface AuditCursor {
+  readonly createdAt: Date;
+  readonly id: string;
+}
+
+/** Pure: an opaque `before` value for the next page. */
+export const encodeAuditCursor = (entry: AuditCursor): string =>
+  `${entry.createdAt.toISOString()}~${entry.id}`;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Pure: parses `encodeAuditCursor` output; undefined when it isn't one. */
+export const decodeAuditCursor = (value: string): AuditCursor | undefined => {
+  const [iso, id] = value.split("~");
+  if (iso === undefined || id === undefined || !UUID.test(id)) {
+    return undefined;
+  }
+  const createdAt = new Date(iso);
+  return Number.isNaN(createdAt.getTime()) ? undefined : { createdAt, id };
+};
+
 /** Records who changed what in an installation, for admins and compliance reviews. */
 export class AuditLog extends Context.Service<
   AuditLog,
@@ -38,7 +60,7 @@ export class AuditLog extends Context.Service<
     record(entry: AuditEntryInput): Effect.Effect<void, DbError>;
     list(
       installationId: number,
-      options?: { readonly limit?: number; readonly before?: Date },
+      options?: { readonly limit?: number; readonly before?: AuditCursor },
     ): Effect.Effect<ReadonlyArray<AuditEntry>, DbError>;
   }
 >()("@cucabot/tenancy/AuditLog") {
@@ -61,9 +83,11 @@ export class AuditLog extends Context.Service<
           })
           .pipe(Effect.asVoid, Effect.mapError(dbError));
 
+      const createdAtMillis = sql`date_trunc('milliseconds', ${auditLog.createdAt})`;
+
       const list = (
         installationId: number,
-        options?: { readonly limit?: number; readonly before?: Date },
+        options?: { readonly limit?: number; readonly before?: AuditCursor },
       ) =>
         db
           .select({
@@ -82,10 +106,12 @@ export class AuditLog extends Context.Service<
               ? eq(auditLog.installationId, installationId)
               : and(
                   eq(auditLog.installationId, installationId),
-                  lt(auditLog.createdAt, options.before),
+                  // Keyset on (time to the millisecond, id): JS dates drop Postgres's
+                  // microseconds, so a plain `created_at <` could skip entries.
+                  sql`(${createdAtMillis}, ${auditLog.id}) < (${options.before.createdAt.toISOString()}::timestamptz, ${options.before.id}::uuid)`,
                 ),
           )
-          .orderBy(desc(auditLog.createdAt))
+          .orderBy(desc(createdAtMillis), desc(auditLog.id))
           .limit(Math.min(AUDIT_PAGE_MAX, Math.max(1, options?.limit ?? 100)))
           .pipe(Effect.mapError(dbError));
 

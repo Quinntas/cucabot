@@ -21,6 +21,7 @@ const STATUS_BY_TAG: Readonly<Record<string, number>> = {
   BillingWebhookError: 401,
   PlanFeatureError: 402,
   PlanLimitError: 402,
+  SpendCapError: 402,
   OverRepoLimitError: 402,
   ForbiddenError: 403,
   NotFoundError: 404,

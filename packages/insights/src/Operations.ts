@@ -12,7 +12,6 @@ export interface HealthReport {
     readonly database: {
       readonly ok: boolean;
       readonly latencyMs: number;
-      readonly error?: string;
     };
     readonly queue: {
       readonly ok: boolean;
@@ -187,6 +186,9 @@ export class Operations extends Context.Service<
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
           const queue = yield* Effect.result(queueState);
+          if (queue._tag === "Failure") {
+            yield* Effect.logWarning("Health check: database query failed", queue.failure.message);
+          }
           const latencyMs = (yield* Clock.currentTimeMillis) - startedAt;
           const checks: HealthReport["checks"] =
             queue._tag === "Success"
@@ -200,7 +202,7 @@ export class Operations extends Context.Service<
                   },
                 }
               : {
-                  database: { ok: false, latencyMs, error: queue.failure.message },
+                  database: { ok: false, latencyMs },
                   queue: { ok: false, ready: 0, running: 0, oldestReadySeconds: null },
                 };
           return { status: healthStatus(checks), checks };

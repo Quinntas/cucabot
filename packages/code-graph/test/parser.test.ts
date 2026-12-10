@@ -307,6 +307,9 @@ describe("resolveImport", () => {
     expect(resolveImport("php", "app/Services/Billing.php", "App\\Models\\Invoice", files)).toBe(
       "app/Models/Invoice.php",
     );
+    expect(
+      resolveImport("php", "app/Services/Billing.php", "Vendor\\Other\\Invoice", files),
+    ).toBeUndefined();
     expect(resolveImport("php", "app/Services/Billing.php", "lib/helpers.php", files)).toBe(
       "lib/helpers.php",
     );

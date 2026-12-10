@@ -4,6 +4,8 @@ import type { PullRequest } from "@cucabot/github";
 export const MISSED_OPEN_WINDOW_MILLIS = 6 * 60 * 60 * 1000;
 /** Most events replayed per repository in one pass, so a long outage can't flood the queue. */
 export const MAX_REPLAYS_PER_REPO = 20;
+/** `GitHubClient.listOpenPulls` returns at most this many PRs, newest first. */
+export const OPEN_PULLS_LIST_CAP = 300;
 
 export interface TrackedPull {
   readonly number: number;
@@ -21,6 +23,8 @@ export type ReconcileStep =
  * - a tracked PR whose head moved without us seeing it → `synchronize`
  * - a PR tracked as open that GitHub no longer lists as open → `closed`
  * Older untracked PRs are left alone (they predate enabling the repository).
+ * When the open list hit its cap, tracked PRs older than the oldest listed one may
+ * still be open, so they are not treated as closed.
  */
 export const planReconcile = (input: {
   readonly open: ReadonlyArray<PullRequest>;
@@ -39,8 +43,10 @@ export const planReconcile = (input: {
     }
     return row.headSha === pull.head.sha ? [] : [{ action: "synchronize", pull }];
   });
+  const truncated = input.open.length >= OPEN_PULLS_LIST_CAP;
+  const oldestListed = Math.min(...input.open.map((pull) => pull.number));
   const closed = input.tracked
-    .filter((row) => !openNumbers.has(row.number))
+    .filter((row) => !openNumbers.has(row.number) && (!truncated || row.number > oldestListed))
     .map((row): ReconcileStep => ({ action: "closed", number: row.number }));
   return [...forOpen, ...closed].slice(0, MAX_REPLAYS_PER_REPO);
 };

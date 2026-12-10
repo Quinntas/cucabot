@@ -268,6 +268,27 @@ export interface SpendStatus {
 
 export const DEFAULT_SPEND_WARN_PERCENT = 80;
 
+export type SpendDecision =
+  | { readonly _tag: "Use"; readonly tier: "review" | "fast" }
+  | { readonly _tag: "Pause"; readonly message: string };
+
+/**
+ * Pure: which model tier LLM work may use under the spend cap. Over the cap,
+ * `pause` stops it and `downgrade` (the default) moves review work to the fast model.
+ */
+export const spendDecision = (status: SpendStatus, tier: "review" | "fast"): SpendDecision => {
+  if (status.state !== "over") {
+    return { _tag: "Use", tier };
+  }
+  if (status.overCap === "pause") {
+    return {
+      _tag: "Pause",
+      message: `The monthly LLM spend cap ($${(status.capUsd ?? 0).toFixed(2)}) is reached. An admin can raise it on the Operations page.`,
+    };
+  }
+  return { _tag: "Use", tier: "fast" };
+};
+
 /** Pure: where this month's estimated spend stands against the configured cap. */
 export const spendStatus = (
   spentUsd: number,

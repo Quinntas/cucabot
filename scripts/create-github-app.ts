@@ -7,7 +7,7 @@
  *   bun scripts/create-github-app.ts --public-url https://cucabot.example.com [--org acme]
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   apiUrlFor,
@@ -119,6 +119,8 @@ const server = Bun.serve({
       } else {
         const existing = existsSync(envFile) ? readFileSync(envFile, "utf8") : "";
         writeFileSync(envFile, mergeEnv(existing, entries), { mode: 0o600 });
+        // `mode` only applies to new files; the file now holds the App's private key.
+        chmodSync(envFile, 0o600);
         process.stdout.write(`Wrote the GitHub App credentials to ${envFile}\n`);
       }
       const install = `${githubUrl.replace(/\/+$/, "")}/apps/${encodeURIComponent(conversion.slug)}/installations/new`;

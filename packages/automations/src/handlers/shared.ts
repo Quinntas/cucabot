@@ -10,13 +10,20 @@ import type { AgentRunKind, AgentRunStatus, DbError } from "@cucabot/db";
 import { Checkout, GitHubApp, type RepoCoordinates } from "@cucabot/github";
 import { Guidelines } from "@cucabot/guidelines";
 import { Integrations } from "@cucabot/integrations";
-import { Insights, spendStatus } from "@cucabot/insights";
+import { Insights, spendDecision, spendStatus } from "@cucabot/insights";
 import { JobQueue, NonRetryableError } from "@cucabot/jobs";
-import { Models, type ModelTier } from "@cucabot/llm";
+import {
+  addUsage,
+  EMPTY_USAGE,
+  type Llm,
+  Models,
+  type ModelTier,
+  readLlmUsage,
+} from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
 import { Reviewer, ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
-import { Clock, Effect, Option } from "effect";
+import { Clock, Context, Effect, Option } from "effect";
 import { loadRepoConfig } from "../repoConfig.ts";
 import { renderStatusNotice, updateReviewStatus, upsertStatusComment } from "../status.ts";
 
@@ -26,6 +33,11 @@ export interface RepoJob {
   readonly owner: string;
   readonly repo: string;
 }
+
+/** Model handles created during one recorded run, so the run can report what it spent. */
+const RunLlms = Context.Reference<Set<Llm> | undefined>("@cucabot/automations/RunLlms", {
+  defaultValue: () => undefined,
+});
 
 export interface RunReport {
   readonly status?: AgentRunStatus;
@@ -108,19 +120,17 @@ export const makeHandlerContext = Effect.gen(function* () {
       if (spend === undefined) {
         return tier;
       }
-      const status = spendStatus(yield* insights.monthlySpend(installationId), spend);
-      if (status.state !== "over") {
-        return tier;
+      const decision = spendDecision(
+        spendStatus(yield* insights.monthlySpend(installationId), spend),
+        tier,
+      );
+      if (decision._tag === "Pause") {
+        return yield* new NonRetryableError({ message: decision.message });
       }
-      if (status.overCap === "pause") {
-        return yield* new NonRetryableError({
-          message: `The monthly LLM spend cap ($${spend.monthlyCapUsd.toFixed(2)}) is reached. An admin can raise it on the Operations page.`,
-        });
-      }
-      if (tier === "review") {
+      if (decision.tier !== tier) {
         yield* Effect.logInfo("Monthly spend cap reached: using the fast model for review work");
       }
-      return "fast" satisfies ModelTier;
+      return decision.tier satisfies ModelTier;
     });
 
   const llmFor = (installationId: number, tier: ModelTier, config: RepoConfig, repoId?: number) =>
@@ -133,6 +143,7 @@ export const makeHandlerContext = Effect.gen(function* () {
           repoId,
         ),
       ),
+      Effect.tap((llm) => RunLlms.pipe(Effect.map((llms) => llms?.add(llm)))),
       Effect.catchTag("CredentialError", (error) =>
         Effect.fail(new NonRetryableError({ message: error.message })),
       ),
@@ -153,29 +164,42 @@ export const makeHandlerContext = Effect.gen(function* () {
         ...(job.number === undefined ? {} : { prNumber: job.number }),
         kind,
       };
+      // Every model call counts toward the monthly spend, even when the handler
+      // doesn't report usage itself or the run fails partway.
+      const llms = new Set<Llm>();
+      const spent = () => [...llms].map(readLlmUsage).reduce(addUsage, EMPTY_USAGE);
       return yield* work.pipe(
+        Effect.provideService(RunLlms, llms),
         Effect.tap((report) =>
           elapsed.pipe(
-            Effect.flatMap((durationMillis) =>
-              store.recordRun({
+            Effect.flatMap((durationMillis) => {
+              const usage = spent();
+              const details =
+                report.details?.["usage"] !== undefined || usage.calls === 0
+                  ? report.details
+                  : { ...report.details, usage };
+              return store.recordRun({
                 ...scope,
                 ...report,
+                ...(details === undefined ? {} : { details }),
                 status: report.status ?? "succeeded",
                 durationMillis,
-              }),
-            ),
+              });
+            }),
           ),
         ),
         Effect.tapError((error) =>
           elapsed.pipe(
-            Effect.flatMap((durationMillis) =>
-              store.recordRun({
+            Effect.flatMap((durationMillis) => {
+              const usage = spent();
+              return store.recordRun({
                 ...scope,
                 status: "failed",
                 summary: String(error).slice(0, 500),
+                ...(usage.calls === 0 ? {} : { details: { usage } }),
                 durationMillis,
-              }),
-            ),
+              });
+            }),
             Effect.ignore,
           ),
         ),

@@ -2,7 +2,7 @@ import { Automations } from "@cucabot/automations";
 import { Billing } from "@cucabot/billing";
 import { Clock, Effect, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
-import { clientAddress, makeRateLimiter } from "./rateLimit.ts";
+import { clientAddress, makeRateLimiter, RateLimitedError } from "./rateLimit.ts";
 import { errorResponse } from "./respond.ts";
 
 /** Webhook ingestion routes for GitHub App and Polar.sh billing events. */
@@ -11,19 +11,12 @@ export const WebhookRoutes = Layer.effectDiscard(
     const automations = yield* Automations;
     const billing = yield* Billing;
     const router = yield* HttpRouter.HttpRouter;
-    // Signed deliveries from GitHub are never limited. An address that keeps sending
-    // bad signatures is turned away for a while without doing any work.
+    // Only requests that fail signature checks count, so signed GitHub deliveries
+    // are never limited. Checking an HMAC is cheap; the limit just slows guessing.
     const badSignatures = makeRateLimiter({ windowMillis: 60_000, limit: 20 });
 
     yield* router.add("POST", "/webhooks/github", (request) =>
       Effect.gen(function* () {
-        const address = clientAddress(request.headers);
-        if (badSignatures.blocked(address, yield* Clock.currentTimeMillis)) {
-          return HttpServerResponse.jsonUnsafe(
-            { error: "Too many invalid webhook signatures" },
-            { status: 429 },
-          );
-        }
         const body = yield* request.text;
         const actions = yield* automations
           .ingest({
@@ -33,10 +26,20 @@ export const WebhookRoutes = Layer.effectDiscard(
             body,
           })
           .pipe(
-            Effect.tapError((error) =>
-              error._tag === "WebhookError"
-                ? Clock.currentTimeMillis.pipe(Effect.map((now) => badSignatures.hit(address, now)))
-                : Effect.void,
+            Effect.catchTag("WebhookError", (error) =>
+              Effect.gen(function* () {
+                // Without a forwarded address every caller would share one key, so skip it.
+                const address = clientAddress(request.headers);
+                if (
+                  address !== "unknown" &&
+                  !badSignatures.hit(address, yield* Clock.currentTimeMillis)
+                ) {
+                  return yield* new RateLimitedError({
+                    message: "Too many invalid webhook signatures",
+                  });
+                }
+                return yield* error;
+              }),
             ),
           );
         return HttpServerResponse.jsonUnsafe({ accepted: true, actions }, { status: 202 });

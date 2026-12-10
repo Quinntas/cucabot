@@ -72,6 +72,16 @@ const settings = (overrides: Partial<ReviewSettings> = {}): ReviewSettings => ({
   ...overrides,
 });
 
+/** One finding per run: nearby findings in one category would be deduplicated. */
+const keptWhenMuted = (overrides: Partial<ReviewFinding>) =>
+  postProcess({
+    findings: [finding(overrides)],
+    files: [file],
+    settings: settings({ mutedCategories: ["performance", "security"] }),
+    dismissed: new Set(),
+    previouslyRaised: new Set(),
+  }).length === 1;
+
 describe("postProcess", () => {
   test("keeps valid findings inline and anchors near lines", () => {
     const prepared = postProcess({
@@ -111,6 +121,14 @@ describe("postProcess", () => {
       previouslyRaised: new Set(),
     });
     expect(prepared?.anchorLine).toBe(10);
+  });
+
+  test("muted categories drop findings, except blockers, security and critical ones", () => {
+    expect(keptWhenMuted({ category: "performance" })).toBe(false);
+    expect(keptWhenMuted({ category: "performance", blocker: true })).toBe(true);
+    expect(keptWhenMuted({ category: "performance", severity: "critical" })).toBe(true);
+    expect(keptWhenMuted({ category: "security" })).toBe(true);
+    expect(keptWhenMuted({ category: "bug" })).toBe(true);
   });
 
   test("drops dismissed fingerprints, low-confidence and style findings at medium", () => {
