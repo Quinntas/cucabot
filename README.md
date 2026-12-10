@@ -20,14 +20,15 @@ and Agent Skill.
 | **Reviews** | Full PR reviews (batched by LLM token budget, with configurable file, line and comment limits for very large PRs) · auto review on open (optional on push / draft / after CI) · multi-pass (correctness, security, design) · severity + blocker + confidence · committable suggestions · **Ready to Merge / Needs Changes** · checkbox re-review · optional approve / request changes · GitHub check run |
 | **Summaries** | Sticky Optibot-style PR summaries (`basic` default, optional `detailed` walkthrough) |
 | **Noise control & threads** | Sensitivity (`low`/`medium`/`high`) · skip globs · excluded labels/users · resolve a thread or react 👎 to dismiss · suppress repeated issues · outside-diff findings · optional automatic follow-up replies in the same review thread (`reviews.replyToThreads`) |
-| **Code graph** | tree-sitter (TS/TSX/JS/Python/Go/Java/Rust) symbols, imports, calls, heritage, test links · incremental re-index on push · callers, outbound definitions, import dependents, and related tests injected into every review |
+| **Code graph** | tree-sitter (TS/TSX/JS/Python/Go/Java/Rust/C#/C/C++/PHP/Ruby) symbols, imports, calls, heritage, test links · incremental re-index on push · callers, outbound definitions, import dependents, and related tests injected into every review · the dashboard lists languages it can't graph yet (Kotlin, Swift, …), which are still reviewed |
 | **Guidelines** | Directory-scoped `REVIEW.md` (deeper wins) · file-pattern instructions · org-wide or per-repo shared rules repo (owner / pick / excluded) · read from the base branch only |
-| **Review memory** | Learns immediately when a review thread with replies is resolved (even if the PR is never merged) and from fixed findings on merged PRs · confidence grows with repetition · aging / archived / protected lifecycle · org-wide norms promoted from ≥2 repos |
+| **Review memory** | Learns immediately when a review thread with replies is resolved (even if the PR is never merged) and from fixed findings on merged PRs · findings fixed in a later push reinforce the memories behind them · confidence grows with repetition · aging / archived / protected lifecycle · org-wide norms promoted from ≥2 repos |
 | **Agents** | CI fixer (logs → root cause → minimal patch → commit) · review fixer (`fix this`) · weekly Dependabot/Renovate bundle · release notes · SOC 2 compliance scan · PR thread Q&A |
 | **Security** | Deterministic secret scanner on added lines (provider tokens, keys, connection strings, high-entropy assignments) |
 | **Integrations** | Jira issue-key validation · ClickUp task validation · Notion PR summary sync · weekly Slack digest |
 | **CLI & Agent Skill** | Thin Bun client with browser-once login (90-day token) for local reviews, summaries, security scans, code-graph impact, codebase Q&A, remote PR commands, and repo enable/disable |
-| **Insights & orgs** | PR cycle time, activity log, contributors, finding acceptance rate, agent runs, model usage, and organization member management |
+| **Insights & orgs** | PR cycle time, activity log, contributors, finding acceptance rate by category and severity with calibration suggestions (mute noisy categories, adjust sensitivity), agent runs, model usage, and organization member management |
+| **Operations** | Monthly LLM spend cap with a warning banner (switch to the fast model or pause when over) · `/health` and Prometheus `/metrics` · webhook delivery list with redeliver · hourly and startup catch-up of missed pull request events · rate limits on CLI LLM calls and bad webhook signatures · audit log of settings, secret, credential, member, and repository changes |
 
 ## PR Commands
 
@@ -145,6 +146,8 @@ Credentials can be scoped org-wide or per-repository; `.cucabot.json` can also o
 
 ## Architecture
 
+Deeper notes: [review pipeline](docs/architecture/review-pipeline.md), [job queue](docs/architecture/job-queue.md), and [memory lifecycle](docs/architecture/memory-lifecycle.md).
+
 ```text
 brand.config.json        centralized product, CLI, env, token, and skill names
 scripts/sync-brand.ts    syncs brand.config.json into package.json, skill, and plugin manifests
@@ -185,7 +188,12 @@ packages/
 
 ### 1. Create a GitHub App
 
-In GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**:
+**One click:** run `bun run setup:github-app --public-url <PUBLIC_URL>` (add `--org <login>` for an
+organization). It opens GitHub with the permissions and events below filled in, then writes
+`GITHUB_APP_ID`, the private key, webhook secret, and OAuth client to `.env`. Add `--print` to print
+them instead, or `--github-url https://HOST` for GitHub Enterprise Server.
+
+**By hand:** in GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**:
 
 - **Callback URL:** `<PUBLIC_URL>/api/auth/callback/github`
 - **Webhook URL:** `<PUBLIC_URL>/webhooks/github` (for local testing, you can forward webhooks with `smee.io`)
@@ -259,15 +267,16 @@ cucabot to monitor. Use the **Scope** selector in the sidebar to switch between 
 
 | Page | Purpose |
 | --- | --- |
-| **Overview** | KPIs (7/14/30/90d): PRs, time to first review/merge, findings, acceptance rate, severity/category breakdown, contributors |
+| **Overview** | First-run checklist · KPIs (7/14/30/90d): PRs, time to first review/merge, findings, acceptance rate, severity/category breakdown, contributors · severity calibration with one-click suggestions |
 | **Activity** | Live feed of review, summary, Q&A, memory, CI fix, and indexing runs |
-| **Repositories** | Opt-in enable/disable toggle per repo, code-graph status, and manual re-index |
+| **Repositories** | Opt-in enable/disable toggle per repo, code-graph status, manual re-index, and **Dry run**: review any past or open PR with the current settings without posting to GitHub |
 | **Settings** | Reviews (triggers, sensitivity, approvals, thread follow-ups), exclusions, agents & summaries, code graph (org or per-repo) |
 | **Models** | Connect GitHub/Google accounts, add API keys or account credentials, pick review & fast models (org or per-repo) |
 | **Guidelines** | Shared rules repo, rule modes (`pick` / `always` / `excluded`), copy rules across repos |
 | **Memory** | Learned repo & org-norm patterns: edit, pin, disable, archive, or copy across repos |
 | **Integrations** | Jira, ClickUp, Notion, and Slack settings & encrypted secrets (org or per-repo) |
 | **Members** | Invite team members and manage admin/member roles |
+| **Operations** | Monthly LLM spend and cap, recent webhook deliveries with redeliver, and the audit log |
 | **CLI Tokens** | Personal and CI token management |
 | **Docs** | Repository setup, in-repo guidelines, CLI installation, MCP server, and Agent Skill commands |
 
@@ -289,6 +298,7 @@ Read from the repository's base branch. Overrides org defaults and per-repo dash
     "suppressRepeated": false,
     "replyToThreads": false,
     "sensitivity": "medium",
+    "mutedCategories": [], // drop findings in these categories (blockers still show), e.g. ["style"]
     "skipFiles": [],
     "excludedLabels": [],
     "excludedUsers": [],
@@ -351,6 +361,9 @@ accept `?repoId=<id>` for per-repository overrides.
 | `GET\|PATCH\|DELETE /api/installations/:id/shared-rules` · `POST …/remap` · `POST …/copy` | Shared rules & cross-repo copy |
 | `GET\|POST /api/installations/:id/members` · `PATCH\|DELETE …/members/:userId` | Organization member & invite management |
 | `GET /api/installations/:id/insights?days=30` · `GET …/runs` | Insights and agent runs |
+| `POST /api/installations/:id/repositories/:repoId/dry-run` | Review a PR without posting to GitHub (admin) |
+| `GET /api/installations/:id/spend` · `GET …/audit-log` · `GET …/webhook-deliveries` · `POST …/webhook-deliveries/:deliveryId/redeliver` | Spend status, audit log, and webhook deliveries (admin, except spend) |
+| `GET /health` · `GET /metrics` | Dependency health (503 when the database is down) and Prometheus metrics (`Authorization: Bearer $METRICS_TOKEN` when set) |
 | `GET\|POST /api/cli/tokens` · `DELETE /api/cli/tokens/:tokenId` | Personal & CI CLI token management |
 | `POST /api/cli/resolve-repo` · `POST /api/cli/{review,summary,compliance,ask,graph/impact,pr}` | Thin CLI server execution endpoints |
 
@@ -358,6 +371,7 @@ accept `?repoId=<id>` for per-repository overrides.
 
 ```bash
 bun run check          # oxfmt --check · oxlint --type-aware · tsc (TS 7 strict) · bun test
+bun run test:e2e       # Playwright smoke tests for the dashboard (first run: bunx playwright install chromium)
 bun run format         # oxfmt
 bun run cli -- --help  # run CLI from source
 bun run brand:sync     # sync brand.config.json to generated manifests & skill
