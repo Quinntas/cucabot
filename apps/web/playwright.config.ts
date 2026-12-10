@@ -15,6 +15,9 @@ export default defineConfig({
   forbidOnly: process.env["CI"] !== undefined,
   retries: process.env["CI"] === undefined ? 0 : 2,
   reporter: process.env["CI"] === undefined ? "list" : "github",
+  // The dev server compiles each route on its first visit, which can take
+  // several seconds while parallel workers share it.
+  expect: { timeout: 15_000 },
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: "retain-on-failure",
