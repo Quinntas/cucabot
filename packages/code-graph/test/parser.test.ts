@@ -310,6 +310,8 @@ describe("resolveImport", () => {
     expect(
       resolveImport("php", "app/Services/Billing.php", "Vendor\\Other\\Invoice", files),
     ).toBeUndefined();
+    // `use Invoice;` names a global class, not app/Models/Invoice.php.
+    expect(resolveImport("php", "app/Services/Billing.php", "Invoice", files)).toBeUndefined();
     expect(resolveImport("php", "app/Services/Billing.php", "lib/helpers.php", files)).toBe(
       "lib/helpers.php",
     );

@@ -31,7 +31,7 @@ export interface AuditEntry {
 
 export const AUDIT_PAGE_MAX = 200;
 
-/** Where the previous page ended: the last entry's time (to the millisecond) and id. */
+/** Where the previous page ended: the last entry's time and id. */
 export interface AuditCursor {
   readonly createdAt: Date;
   readonly id: string;
@@ -83,8 +83,6 @@ export class AuditLog extends Context.Service<
           })
           .pipe(Effect.asVoid, Effect.mapError(dbError));
 
-      const createdAtMillis = sql`date_trunc('milliseconds', ${auditLog.createdAt})`;
-
       const list = (
         installationId: number,
         options?: { readonly limit?: number; readonly before?: AuditCursor },
@@ -106,12 +104,12 @@ export class AuditLog extends Context.Service<
               ? eq(auditLog.installationId, installationId)
               : and(
                   eq(auditLog.installationId, installationId),
-                  // Keyset on (time to the millisecond, id): JS dates drop Postgres's
-                  // microseconds, so a plain `created_at <` could skip entries.
-                  sql`(${createdAtMillis}, ${auditLog.id}) < (${options.before.createdAt.toISOString()}::timestamptz, ${options.before.id}::uuid)`,
+                  // Keyset on (created_at, id); created_at has millisecond precision,
+                  // so the cursor's JS Date matches the stored value exactly.
+                  sql`(${auditLog.createdAt}, ${auditLog.id}) < (${options.before.createdAt.toISOString()}::timestamptz, ${options.before.id}::uuid)`,
                 ),
           )
-          .orderBy(desc(createdAtMillis), desc(auditLog.id))
+          .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
           .limit(Math.min(AUDIT_PAGE_MAX, Math.max(1, options?.limit ?? 100)))
           .pipe(Effect.mapError(dbError));
 

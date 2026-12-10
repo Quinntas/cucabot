@@ -62,7 +62,8 @@
         "n|tbl|public.audit_log",
         "n|sch|public",
         "n|col|public.audit_log.installation_id",
-        "n|col|public.audit_log.created_at"
+        "n|col|public.audit_log.created_at",
+        "n|col|public.audit_log.id"
       ]
     },
     {
@@ -256,7 +257,7 @@
         "schema": "public",
         "table": "audit_log",
         "name": "created_at",
-        "type": "timestamp with time zone",
+        "type": "timestamp(3) with time zone",
         "typeSchema": null,
         "notNull": true,
         "dimensions": 0,
@@ -299,6 +300,13 @@
           },
           {
             "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
             "isExpression": false,
             "asc": true,
             "nullsFirst": false,

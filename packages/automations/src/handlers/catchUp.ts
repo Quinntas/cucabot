@@ -123,11 +123,11 @@ export const makeCatchUpHandlers = Effect.gen(function* () {
         (stored) =>
           Effect.gen(function* () {
             const coordinates = { owner: stored.owner, repo: stored.name };
-            const [repository, open, tracked] = yield* Effect.all([
-              client.getRepository(coordinates),
-              client.listOpenPulls(coordinates),
-              store.openPulls(stored.id),
-            ]);
+            // Tracked rows first: a push that lands in between then only looks newer
+            // on GitHub (replayed once, deduped), never older than what we stored.
+            const tracked = yield* store.openPulls(stored.id);
+            const repository = yield* client.getRepository(coordinates);
+            const open = yield* client.listOpenPulls(coordinates);
             const steps = planReconcile({ open, tracked, now: yield* Clock.currentTimeMillis });
             yield* Effect.forEach(
               steps,

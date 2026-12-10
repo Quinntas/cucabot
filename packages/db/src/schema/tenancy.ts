@@ -6,6 +6,7 @@ import {
   pgTable,
   primaryKey,
   text,
+  timestamp,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -167,7 +168,12 @@ export const auditLog = pgTable(
     action: text("action").notNull(),
     target: text("target"),
     details: jsonb("details").$type<Readonly<Record<string, unknown>>>().notNull().default({}),
-    createdAt: createdAt(),
+    /** Millisecond precision so a JS Date round-trips exactly in the page cursor. */
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date", precision: 3 })
+      .notNull()
+      .defaultNow(),
   },
-  (table) => [index("audit_log_installation_idx").on(table.installationId, table.createdAt)],
+  (table) => [
+    index("audit_log_installation_idx").on(table.installationId, table.createdAt, table.id),
+  ],
 );

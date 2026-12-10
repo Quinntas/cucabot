@@ -15,6 +15,7 @@ import {
 import { InvalidInputError, NotFoundError, truncate } from "@cucabot/core";
 import { GitHubApp, parseUnifiedDiff, renderNumberedDiff } from "@cucabot/github";
 import { JobQueue } from "@cucabot/jobs";
+import { readLlmUsage } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import {
   storedFindingDetail,
@@ -346,7 +347,7 @@ export const CliRoutes = Layer.effectDiscard(
             status: "succeeded",
             model: llm.model,
             summary: "CLI local summary",
-            details: { source: "cli" },
+            details: { source: "cli", usage: readLlmUsage(llm) },
             durationMillis,
           });
           return {
@@ -411,7 +412,7 @@ export const CliRoutes = Layer.effectDiscard(
             status: "succeeded",
             model: llm.model,
             summary: `${report.findings.length} compliance finding(s) (CLI)`,
-            details: { source: "cli" },
+            details: { source: "cli", usage: readLlmUsage(llm) },
             durationMillis,
           });
           return {
@@ -481,7 +482,7 @@ export const CliRoutes = Layer.effectDiscard(
             status: "succeeded",
             model: llm.model,
             summary: "CLI question answered",
-            details: { source: "cli" },
+            details: { source: "cli", usage: readLlmUsage(llm) },
             durationMillis,
           });
           return { answer, model: llm.model };

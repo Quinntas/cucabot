@@ -1,7 +1,7 @@
 import { NotFoundError } from "@cucabot/core";
 import { Db, dbError, type DbError, memories } from "@cucabot/db";
 import type { Llm, LlmError } from "@cucabot/llm";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { Clock, Context, Effect, Layer } from "effect";
 import {
   confidenceFor,
@@ -318,8 +318,10 @@ export class Memories extends Context.Service<
             db
               .update(memories)
               .set({
-                observations: memory.observations + 1,
-                confidence: Math.max(memory.confidence, confidenceFor(memory.observations + 1)),
+                // Increment in SQL so two fixes landing at once both count. The
+                // confidence expression reads the pre-update row, like confidenceFor.
+                observations: sql`${memories.observations} + 1`,
+                confidence: sql`greatest(${memories.confidence}, 1 - power(0.5, greatest(1, ${memories.observations} + 1)))`,
                 lastSeenAt: now,
                 ...(memory.state === "protected" ? {} : { state: "active" as const }),
               })

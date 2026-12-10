@@ -27,7 +27,9 @@ Each candidate is matched against existing memories (`findMatch`, word overlap â
 
 ## Positive signals
 
-When a later push fixes a finding (step 5 of the [review pipeline](review-pipeline.md#5-verification-reviewerverifyts)), `Memories.reinforce` adds an observation to the repo memories that finding backs up. A memory counts when it is enabled and not archived, its category matches (a `convention` memory also matches style, maintainability, architecture, and test findings), its path glob matches the file, and the finding repeats at least half of the rule's words (`REINFORCE_THRESHOLD`). Rules that keep catching real problems become more confident without anyone editing them.
+When a later push fixes a finding (step 5 of the [review pipeline](review-pipeline.md#5-verification-reviewerverifyts)), `Memories.reinforce` adds an observation to the repo memories that finding backs up. A memory counts when it is enabled and not archived, its category matches (a `convention` memory also matches style, maintainability, architecture, and test findings), its path glob matches the file, and the finding repeats at least half of the rule's content words (`REINFORCE_THRESHOLD`, ignoring common words, and never fewer than two). Low-confidence memories and suppression rules ("Do not flag â€¦") are never reinforced, because a fix of what they suppress is evidence against them. The increment happens in SQL (`observations = observations + 1`), so concurrent jobs don't lose counts. Rules that keep catching real problems become more confident without anyone editing them.
+
+A fixed finding can count twice: once here when the fix is pushed, and again at merge time when `learn` folds fixed and resolved findings into memory. That is deliberate. A fix that survives to merge is stronger evidence than one that is still in review.
 
 ## Using memories in reviews
 
