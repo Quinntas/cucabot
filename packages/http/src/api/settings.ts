@@ -1,0 +1,90 @@
+import { SecretInput } from "@cucabot/contract";
+import { InstallationSettings } from "@cucabot/tenancy";
+import { Effect, Layer, Redacted } from "effect";
+import { HttpServerRequest } from "effect/http";
+import { respond } from "../respond.ts";
+import {
+  InstallationParams,
+  SecretParams,
+  RepoScopeQuery,
+  body,
+  newlyEnabledGatedFeatures,
+  secretFeatureFor,
+  makeApiContext,
+} from "./shared.ts";
+
+/** Scoped org/repo settings and encrypted secrets. */
+export const SettingsRoutes = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const { router, tenancy, entitlements, queue, authorize, scopedSettingsView } =
+      yield* makeApiContext;
+
+    yield* router.add(
+      "GET",
+      "/api/installations/:id/settings",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams);
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
+          return yield* scopedSettingsView(params.id, query.repoId);
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "PUT",
+      "/api/installations/:id/settings",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams, "admin");
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
+          const settings = yield* body(InstallationSettings);
+          const previous =
+            query.repoId === undefined
+              ? yield* tenancy.settings(params.id)
+              : yield* tenancy.repoSettings(query.repoId);
+          for (const feature of newlyEnabledGatedFeatures(previous, settings)) {
+            yield* entitlements.requireFeature(params.id, feature);
+          }
+          if (query.repoId === undefined) {
+            yield* tenancy.updateSettings(params.id, settings);
+            if (settings.sharedRules !== undefined) {
+              yield* queue.enqueue({ _tag: "SyncSharedRules", installationId: params.id });
+            }
+          } else {
+            yield* tenancy.updateRepoSettings(params.id, query.repoId, settings);
+          }
+          return yield* scopedSettingsView(params.id, query.repoId);
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "PUT",
+      "/api/installations/:id/secrets/:name",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(SecretParams, "admin");
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
+          const { value } = yield* body(SecretInput);
+          yield* entitlements.requireFeature(params.id, secretFeatureFor(params.name));
+          yield* tenancy.putSecret(params.id, params.name, Redacted.make(value), query.repoId);
+          return { saved: params.name };
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "DELETE",
+      "/api/installations/:id/secrets/:name",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(SecretParams, "admin");
+          const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
+          yield* tenancy.deleteSecret(params.id, params.name, query.repoId);
+          return { deleted: true };
+        }),
+      ),
+    );
+  }),
+);
