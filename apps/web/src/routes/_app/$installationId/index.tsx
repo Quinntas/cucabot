@@ -121,22 +121,28 @@ const contributorColumns = contributorColumn.columns([
 function ChartCard({
   title,
   description,
+  fill = false,
   children,
 }: {
   readonly title: string;
   readonly description: string;
+  /** Grow to share the height of a stacked column (pair with `FILL_CHART`). */
+  readonly fill?: boolean;
   readonly children: React.ReactNode;
 }) {
   return (
-    <Card>
+    <Card className={fill ? "flex-1" : undefined}>
       <CardHeader>
         <CardTitle className="text-base">{title}</CardTitle>
         <CardDescription>{description}</CardDescription>
       </CardHeader>
-      <CardContent>{children}</CardContent>
+      <CardContent className={fill ? "flex flex-1 flex-col" : undefined}>{children}</CardContent>
     </Card>
   );
 }
+
+/** Chart classes that grow into a `fill` ChartCard, never shorter than the default. */
+const FILL_CHART = "h-auto min-h-56 flex-1 aspect-auto";
 
 function OverviewPage() {
   const { installationId } = Route.useParams();
@@ -148,6 +154,13 @@ function OverviewPage() {
   const activeRepo = repositories.find((candidate) => candidate.id === repo);
   const { cycleTime, findings, pulls } = data;
   const effectiveDays = data.sinceDays;
+  // Seven KPIs leave one orphaned in a 3-column grid; with spend, use 4 columns
+  // and let the spend card span two so every row is full.
+  const showSpend =
+    data.usage !== undefined && data.usage.inputTokens + data.usage.outputTokens > 0;
+  const showTrend = data.trends !== undefined && data.trends.length > 0;
+  const showCalibration =
+    data.categoryAcceptance !== undefined && data.categoryAcceptance.length > 0;
 
   return (
     <Page>
@@ -167,7 +180,13 @@ function OverviewPage() {
         }
       />
       <SetupChecklist installationId={installationId} repositories={repositories} />
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      <div
+        className={
+          showSpend
+            ? "grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
+            : "grid gap-4 sm:grid-cols-2 xl:grid-cols-3"
+        }
+      >
         <KpiCard
           label="Pull requests"
           value={formatNumber(pulls.opened)}
@@ -194,8 +213,9 @@ function OverviewPage() {
           hint="(fixed + resolved) ÷ closed"
           icon={CheckCheck}
         />
-        {data.usage !== undefined && data.usage.inputTokens + data.usage.outputTokens > 0 ? (
+        {showSpend && data.usage !== undefined ? (
           <KpiCard
+            className="sm:col-span-2"
             label="Estimated LLM spend"
             value={`$${data.usage.estimatedCostUsd.toFixed(2)}`}
             hint={`${formatNumber(data.usage.inputTokens + data.usage.outputTokens)} tokens${
@@ -218,48 +238,54 @@ function OverviewPage() {
               <FindingsByCategoryChart byCategory={findings.byCategory} />
             </ChartCard>
           </div>
-          {(data.trends !== undefined && data.trends.length > 0) ||
-          (data.categoryAcceptance !== undefined && data.categoryAcceptance.length > 0) ? (
-            <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
-              {data.trends !== undefined && data.trends.length > 0 ? (
+          <div
+            className={
+              showCalibration ? "grid gap-4 lg:grid-cols-[2fr_1fr]" : "flex flex-col gap-4"
+            }
+          >
+            <div className="flex flex-col gap-4">
+              {showTrend ? (
                 <ChartCard
                   title="Findings & signal trend"
                   description="Findings raised, acted on, and dismissed over time."
+                  fill
                 >
-                  <FindingsTrendChart trends={data.trends} />
+                  <FindingsTrendChart trends={data.trends ?? []} className={FILL_CHART} />
                 </ChartCard>
               ) : null}
-              {data.categoryAcceptance !== undefined && data.categoryAcceptance.length > 0 ? (
-                <CalibrationCard
-                  installationId={installationId}
-                  repoId={repo}
-                  data={data}
-                  api={api}
-                  queries={queries}
-                  isAdmin={isAdmin}
-                />
-              ) : null}
+              <ChartCard
+                title="Agent runs"
+                description="Reviews, summaries, fixes and indexing."
+                fill
+              >
+                <AgentRunsChart agents={data.agents} className={FILL_CHART} />
+              </ChartCard>
             </div>
-          ) : null}
-          <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
-            <ChartCard title="Agent runs" description="Reviews, summaries, fixes and indexing.">
-              <AgentRunsChart agents={data.agents} />
-            </ChartCard>
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Top contributors</CardTitle>
-                <CardDescription>By pull requests opened.</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <DataTable
-                  data={data.contributors}
-                  columns={contributorColumns}
-                  pageSize={8}
-                  empty={<p className="text-muted-foreground">No contributors in this period.</p>}
-                />
-              </CardContent>
-            </Card>
+            {showCalibration ? (
+              <CalibrationCard
+                installationId={installationId}
+                repoId={repo}
+                data={data}
+                api={api}
+                queries={queries}
+                isAdmin={isAdmin}
+              />
+            ) : null}
           </div>
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Top contributors</CardTitle>
+              <CardDescription>By pull requests opened.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <DataTable
+                data={data.contributors}
+                columns={contributorColumns}
+                pageSize={8}
+                empty={<p className="text-muted-foreground">No contributors in this period.</p>}
+              />
+            </CardContent>
+          </Card>
         </>
       ) : (
         <EmptyState
