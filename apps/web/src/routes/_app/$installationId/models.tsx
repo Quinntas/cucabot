@@ -5,16 +5,13 @@ import {
   ConnectProviderId,
   type ConnectStartView,
   type CredentialView,
-  defaultRepoConfig,
   ModelVariants,
   oauthProviderFor,
   PROVIDER_LABELS,
   PROVIDER_MODELS,
   type ProviderId,
-  RepoConfig,
   requiresApiKey,
   requiresBaseUrl,
-  type ScopedSettingsView,
   VERTEX_LOCATIONS,
 } from "@cucabot/contract";
 import {
@@ -29,14 +26,7 @@ import {
 } from "@cucabot/ui/components/alert-dialog";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@cucabot/ui/components/card";
+import { Card, CardDescription, CardHeader, CardTitle } from "@cucabot/ui/components/card";
 import {
   Dialog,
   DialogContent,
@@ -55,7 +45,7 @@ import { FieldGroup } from "@cucabot/ui/components/field";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
-import { Option, Schema } from "effect";
+import { Schema } from "effect";
 import {
   ClipboardPaste,
   Cpu,
@@ -89,14 +79,9 @@ export const Route = createFileRoute("/_app/$installationId/models")({
   validateSearch: ModelsSearch,
   loaderDeps: ({ search }) => ({ repo: search.repo }),
   loader: ({ context, params, deps }) =>
-    Promise.all([
-      context.queryClient.ensureQueryData(
-        context.queries.credentials(params.installationId, deps.repo),
-      ),
-      context.queryClient.ensureQueryData(
-        context.queries.settings(params.installationId, deps.repo),
-      ),
-    ]),
+    context.queryClient.ensureQueryData(
+      context.queries.credentials(params.installationId, deps.repo),
+    ),
   head: () => ({ meta: [{ title: "Models · cucabot" }] }),
   component: ModelsPage,
 });
@@ -117,11 +102,7 @@ function useInvalidateModels() {
   const { installationId } = Route.useParams();
   const queryClient = useQueryClient();
   return useCallback(
-    () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.credentialsAll(installationId) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.settingsAll(installationId) }),
-      ]),
+    () => queryClient.invalidateQueries({ queryKey: queryKeys.credentialsAll(installationId) }),
     [installationId, queryClient],
   );
 }
@@ -1351,123 +1332,6 @@ function EditCredentialDialog({
   );
 }
 
-const decodeConfig = Schema.decodeUnknownOption(RepoConfig);
-const encodeConfig = Schema.encodeSync(RepoConfig);
-
-function ModelOverridesCard({
-  installationId,
-  repoId,
-  repoName,
-  scoped,
-  credentials,
-  isAdmin,
-}: {
-  readonly installationId: number;
-  readonly repoId: number | undefined;
-  readonly repoName: string | undefined;
-  readonly scoped: ScopedSettingsView;
-  readonly credentials: ReadonlyArray<CredentialView>;
-  readonly isAdmin: boolean;
-}) {
-  const { api } = Route.useRouteContext();
-  const invalidate = useInvalidateModels();
-  const config = Option.getOrElse(
-    decodeConfig(scoped.effective.defaults ?? {}),
-    () => defaultRepoConfig,
-  );
-  const activeCred =
-    credentials.find((item) => repoId !== undefined && item.repoId === repoId && item.isDefault) ??
-    credentials.find((item) => item.repoId === null && item.isDefault) ??
-    credentials[0];
-  const provider: ProviderId = activeCred?.provider ?? "gemini";
-
-  const form = useAppForm({
-    defaultValues: {
-      review: config.models.review ?? "",
-      fast: config.models.fast ?? "",
-    },
-    onSubmit: async ({ value }) => {
-      const next = decodeConfig({
-        ...config,
-        models: {
-          ...(value.review === "" ? {} : { review: value.review }),
-          ...(value.fast === "" ? {} : { fast: value.fast }),
-        },
-      });
-      if (Option.isNone(next)) {
-        toast.error("Invalid model override");
-        return;
-      }
-      await api.updateSettings(
-        installationId,
-        {
-          ...scoped.settings,
-          defaults: { ...scoped.settings.defaults, ...encodeConfig(next.value) },
-        },
-        repoId,
-      );
-      await invalidate();
-      toast.success("Model overrides saved");
-    },
-  });
-
-  return (
-    <Card>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void form.handleSubmit();
-        }}
-      >
-        <CardHeader>
-          <CardTitle className="text-base">
-            Model overrides {repoName === undefined ? "(All repositories)" : `(${repoName})`}
-          </CardTitle>
-          <CardDescription>
-            Optionally pick a different review or fast model without creating a separate credential.
-            Leave empty to use the active credential's models.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <fieldset disabled={!isAdmin}>
-            <FieldGroup className="grid gap-4 sm:grid-cols-2">
-              <form.AppField name="review">
-                {(field) => (
-                  <field.ModelComboboxField
-                    label="Review model override"
-                    provider={provider}
-                    tier="review"
-                    allowEmpty
-                    placeholder="Use default credential model"
-                  />
-                )}
-              </form.AppField>
-              <form.AppField name="fast">
-                {(field) => (
-                  <field.ModelComboboxField
-                    label="Fast model override"
-                    provider={provider}
-                    tier="fast"
-                    allowEmpty
-                    placeholder="Use default credential fast model"
-                  />
-                )}
-              </form.AppField>
-            </FieldGroup>
-          </fieldset>
-        </CardContent>
-        {isAdmin ? (
-          <CardFooter className="justify-end border-t pt-6">
-            <form.AppForm>
-              <form.SubmitButton label="Save overrides" />
-            </form.AppForm>
-          </CardFooter>
-        ) : null}
-      </form>
-    </Card>
-  );
-}
-
 const helper = createColumnHelper<DataTableFeatures, CredentialView>();
 
 const credentialColumns = (
@@ -1594,7 +1458,6 @@ function ModelsPage() {
   const { queries, api, me, isAdmin } = Route.useRouteContext();
   const invalidate = useInvalidateModels();
   const { data: credentials } = useSuspenseQuery(queries.credentials(installationId, repo));
-  const { data: scoped } = useSuspenseQuery(queries.settings(installationId, repo));
   const { data: repositories } = useSuspenseQuery(queries.repositories(installationId));
   const activeRepo = repositories.find((candidate) => candidate.id === repo);
   const repoName = activeRepo === undefined ? undefined : `${activeRepo.owner}/${activeRepo.name}`;
@@ -1717,16 +1580,6 @@ function ModelsPage() {
             description="Add an API key (Gemini, OpenAI, Anthropic, OpenRouter, OpenCode Go, Ollama), connect your GitHub / Google account, or connect your ChatGPT plan."
           />
         }
-      />
-
-      <ModelOverridesCard
-        key={`${repo ?? "all"}-${JSON.stringify(scoped.effective.defaults ?? {})}`}
-        installationId={installationId}
-        repoId={activeRepo?.id}
-        repoName={repoName}
-        scoped={scoped}
-        credentials={credentials}
-        isAdmin={isAdmin}
       />
 
       {dialog === "api-key" ? (

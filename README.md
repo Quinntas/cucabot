@@ -145,7 +145,7 @@ Each credential stores a `reviewModel` and an optional `fastModel` (summaries, r
 plus model options per tier where the model supports them: reasoning **effort** (Claude 4.6+, GPT-5+ /
 o-series, Gemini 3+, OpenRouter, Ollama `gpt-oss`), **fast mode** (Claude Opus 5.5 / Fable 5.2 /
 Mythos 5.2 `speed: "fast"`; OpenAI and ChatGPT plan priority processing) and **thinking** (Claude
-Haiku 4.5). Unsupported options are dropped before a request, so a repo model override never sends
+Haiku 4.5). Unsupported options are dropped before a request, so a `.cucabot.json` model override never sends
 an option its model rejects.
 Credentials can be scoped org-wide or per-repository; `.cucabot.json` can also override `models.review` and `models.fast`.
 
