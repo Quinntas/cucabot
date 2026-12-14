@@ -48,6 +48,11 @@ documented behaviour rather than screenshots).
   agents shown as collaborators/assignees.
 - Keyboard-first, quiet chrome, typography doing most of the work.
 
+## T3 Code (pattern reference)
+
+- Sidebar-level scope picker: one searchable control that sets the context for every page below
+  it, with "all" as the default.
+
 ## Geist — vercel.com/geist (design-system reference)
 
 - 10 color scales with **fixed step roles** (100 bg, 200 hover, 300 active, 400–600 borders,
@@ -61,19 +66,27 @@ documented behaviour rather than screenshots).
 | Pattern | From | Where in cucabot |
 | --- | --- | --- |
 | Neutral canvas + single accent, step-based tokens | Geist, Linear | [Style guide](style-guide.md) color system |
-| Mono eyebrow labels, technical tone | Greptile, Geist | `text-eyebrow` style, KPI cards |
-| Global date-range filter shared by analytics | Optibot | Overview + Activity (search param `days`) |
-| Cycle time broken into stages + medians | Optibot | Overview KPIs (first review, merge) |
-| Memory list with confidence, observations, lifecycle, pin/edit/disable/archive, norms | Optibot | **Memory** page |
-| Repo config file + dashboard org defaults | Greptile | **Settings → Review defaults** writes org `defaults`; `.cucabot.json` overrides |
-| Scoped rules from a shared repo | Greptile | **Guidelines** page (shared rules modes) |
-| Connections / integrations hub | CodeRabbit | **Integrations** page (Jira, Slack) |
-| Usage & model management | CodeRabbit, Greptile | **Models** page (BYOK + account credentials) |
-| Activity feed of agent work | Linear, CodeRabbit | **Activity** page (agent runs) |
-| Short onboarding with clear first step | Greptile, Graphite | Empty state: install the GitHub App → Sync |
+| Mono eyebrow labels, technical tone | Greptile, Geist | `eyebrow` style, KPI cards, sidebar groups, landing sections |
+| Global filter bar shared by analytics | Optibot | Period toggle on Overview (`?days=`), agent filter on Activity (`?kind=`) |
+| Global repository filter | Optibot, T3 Code | Sidebar **Scope** picker (`?repo=`) carried by every scoped page |
+| Cycle time broken into stages + medians | Optibot | Overview KPIs (time to first review, time to merge) |
+| Memory list with confidence, observations, lifecycle, pin/edit/disable/archive, norms | Optibot | **Memory** page (org norms = All repositories scope) |
+| Repo config file + dashboard org defaults, per-repo overrides | Greptile | **Settings**: org defaults, repo overrides, `.cucabot.json` wins |
+| Scoped rules from a shared repo, reading existing rule files | Greptile | **Guidelines** page (shared rules modes, in-repo `REVIEW.md`) |
+| Connections / integrations hub | CodeRabbit | **Integrations** page (Jira, ClickUp, Notion, Slack) |
+| Usage & model management | CodeRabbit, Greptile | **Models** page (BYOK, account sign-in, ChatGPT plan, OpenRouter) |
+| Org admin: roles, audit log, usage | CodeRabbit | **Members** and **Operations** (spend cap, webhook deliveries, audit log) |
+| Learning from replies, fixes and dismissals | Greptile, Optibot | **Calibration** card on Overview; *Teach memory* on findings |
+| Activity feed of agent work | Linear, CodeRabbit | **Activity** page, linking to **Review detail** |
+| Bot comment → agent fix loop | CodeRabbit | *Copy AI prompt* on findings, review fixer, MCP server |
+| Short onboarding with clear first step | Greptile, Graphite | `/app` onboarding, then the Overview **setup checklist** |
+| 5-minute quickstart, persona entry points | Greptile | Landing "how it works", in-app **Docs** page |
+| Right-hand properties panel | Linear | Code Graph node inspector |
 
 ## What we deliberately skip (for now)
 
-- AI insight side panel and tone presets (good ideas; tracked for later).
+- AI insight side panel and tone presets (good ideas; tracked for later). Calibration suggestions
+  are the first step toward tone: they move sensitivity rather than exposing a preset.
+- Scheduled reports beyond the weekly Slack digest.
 - Kanban PR triage and merge queue (out of scope for a reviewer).
-- Seat-based billing screens (self-hosted product).
+- Seat-based billing screens (plans are per installation; self-hosted mode hides billing).
