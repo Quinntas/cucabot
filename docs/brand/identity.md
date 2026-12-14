@@ -38,7 +38,7 @@ Three ideas carry the brand:
 - **Short sentences, active voice, no hedging filler** ("It seems like maybe…").
 - **Numbers over adjectives.** "3 blockers in 2 files", not "several important issues".
 - **Name things exactly**: file paths and symbols in `code`, real counts, real durations.
-- **Celebrate quietly.** "Ready to Merge ✅" — one emoji, no exclamation marks.
+- **Celebrate quietly.** "Code Looks Good 👍" — one emoji, no exclamation marks.
 - **Errors are actionable.** Say what happened and what to do next:
   "No model configured. Add a credential in **Models**."
 
@@ -46,7 +46,7 @@ Three ideas carry the brand:
 
 | Situation | Write | Avoid |
 | --- | --- | --- |
-| Empty repositories | "No repositories yet. Install the GitHub App on a repo and press **Sync**." | "Oops! Nothing here 😢" |
+| Empty repositories | "No repositories yet. Install the GitHub App on a repo and press **Sync from GitHub**." | "Oops! Nothing here 😢" |
 | Review verdict | "Needs Changes — 2 blockers" | "Your PR has problems" |
 | Memory | "Learned from 4 PRs · 87% confidence" | "AI magic learned something" |
 | Destructive action | "Remove credential *OpenAI prod*? Reviews using it will fall back to the default." | "Are you sure?" |
@@ -78,4 +78,4 @@ sitting in the opening — a mind looking at your code.
 | **Moss** | `#4D6B00` | Lime's accessible partner on light backgrounds (links, focus rings) |
 | **Paper** | `#FAFBF7` | Light mode background — slightly warm, never pure white |
 
-Full token tables are in the [style guide](../design/style-guide.md#color).
+Full token tables are in the [style guide](design/style-guide.md#color).
