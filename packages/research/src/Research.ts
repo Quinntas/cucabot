@@ -6,8 +6,9 @@ import type { ResearchSettings } from "@cucabot/config";
 import type { McpServerSettings, SecretName } from "@cucabot/contract";
 import type { Llm } from "@cucabot/llm";
 import { Tenancy } from "@cucabot/tenancy";
-import { Context, Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Config, Context, Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { lookup } from "node:dns/promises";
 import {
   allowedTools,
   MCP_PROTOCOL_VERSION,
@@ -16,6 +17,7 @@ import {
   toolResultText,
   ToolsListResult,
 } from "./mcp.ts";
+import { destinationProblem, isPrivateAddress } from "./network.ts";
 import {
   acceptedCalls,
   type AvailableTool,
@@ -74,6 +76,29 @@ export class Research extends Context.Service<
     Effect.gen(function* () {
       const tenancy = yield* Tenancy;
       const http = yield* HttpClient.HttpClient;
+      const allowPrivateNetworks = yield* Config.Boolean("RESEARCH_ALLOW_PRIVATE_NETWORKS").pipe(
+        Config.withDefault(false),
+      );
+
+      /** Refuses MCP URLs that point into the server's own network, unless allowed. */
+      const checkDestination = (server: McpServerSettings) =>
+        Effect.gen(function* () {
+          if (allowPrivateNetworks) {
+            return;
+          }
+          const problem = destinationProblem(server.url);
+          if (problem !== undefined) {
+            return yield* fail(`${server.name}: ${problem}`);
+          }
+          const host = new URL(server.url).hostname.replace(/^\[|\]$/g, "");
+          const addresses = yield* Effect.tryPromise({
+            try: () => lookup(host, { all: true }),
+            catch: () => fail(`${server.name}: could not resolve ${host}`),
+          });
+          if (addresses.some((entry) => isPrivateAddress(entry.address))) {
+            return yield* fail(`${server.name}: private network address`);
+          }
+        });
 
       /** One MCP session: initialize, then run `use` with an RPC function. */
       const withMcp = <A>(
@@ -106,14 +131,15 @@ export class Research extends Context.Service<
               HttpClientRequest.setHeaders(headers()),
               HttpClientRequest.bodyJsonUnsafe(message),
               http.execute,
-              Effect.timeout(TIMEOUT),
+              // A redirect could lead past the destination check.
+              Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
               Effect.mapError((error) => fail(`${server.name}: ${String(error)}`)),
             );
           const rpc = (method: string, params: unknown) =>
             Effect.gen(function* () {
               const id = nextId++;
               const response = yield* post({ jsonrpc: "2.0", id, method, params });
-              if (response.status >= 400) {
+              if (response.status < 200 || response.status >= 300) {
                 return yield* fail(`${server.name}: HTTP ${response.status} on ${method}`);
               }
               sessionId = response.headers["mcp-session-id"] ?? sessionId;
@@ -128,13 +154,25 @@ export class Research extends Context.Service<
                 return yield* fail(`${server.name}: ${reply.error.message}`);
               }
               return reply.result;
-            });
+            }).pipe(
+              // Covers reading the body too: a server can send headers and then stall.
+              Effect.timeout(TIMEOUT),
+              Effect.mapError((error) =>
+                error._tag === "ResearchFailure"
+                  ? error
+                  : fail(`${server.name}: ${method} timed out`),
+              ),
+            );
+          yield* checkDestination(server);
           yield* rpc("initialize", {
             protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
             clientInfo: { name: "cucabot-review", version: "1.0.0" },
           });
-          yield* post({ jsonrpc: "2.0", method: "notifications/initialized" }).pipe(Effect.ignore);
+          yield* post({ jsonrpc: "2.0", method: "notifications/initialized" }).pipe(
+            Effect.timeout(TIMEOUT),
+            Effect.ignore,
+          );
           return yield* use(rpc);
         });
 

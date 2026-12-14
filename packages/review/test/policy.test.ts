@@ -85,6 +85,17 @@ describe("assessMergeRisk", () => {
   });
 });
 
+const decideWithPrior = (priorOpen: ReadonlyArray<{ severity: string; blocker: boolean }>) =>
+  decideApproval({
+    settings: { ...defaultRepoConfig.approval, mode: "on" },
+    verdict: "ready_to_merge",
+    risk: { level: "low", score: 0, factors: [] },
+    findings: [],
+    priorOpen,
+    files: [changed("src/app.ts", 10)],
+    author: "dev",
+  });
+
 describe("decideApproval", () => {
   const approval = { ...defaultRepoConfig.approval, mode: "on" as const };
   const low = { level: "low" as const, score: 0, factors: [] };
@@ -95,6 +106,7 @@ describe("decideApproval", () => {
       verdict: "ready_to_merge",
       risk: low,
       findings: [],
+      priorOpen: [],
       files: [changed("src/app.ts", 10)],
       author: "dev",
     });
@@ -107,6 +119,7 @@ describe("decideApproval", () => {
       verdict: "ready_to_merge",
       risk: low,
       findings: [],
+      priorOpen: [],
       files: [changed("src/app.ts", 10)],
       author: "dev",
     });
@@ -120,11 +133,18 @@ describe("decideApproval", () => {
       verdict: "ready_to_merge",
       risk: low,
       findings: [prepared({ severity: "high" })],
+      priorOpen: [],
       files: [changed(".github/workflows/ci.yml", 500)],
       author: "renovate[bot]",
     });
     expect(decision.approve).toBe(false);
     expect(decision.reasons).toHaveLength(4);
+  });
+
+  test("earlier findings that are still open block approval on later pushes", () => {
+    expect(decideWithPrior([{ severity: "high", blocker: false }]).approve).toBe(false);
+    expect(decideWithPrior([{ severity: "low", blocker: true }]).approve).toBe(false);
+    expect(decideWithPrior([{ severity: "low", blocker: false }]).approve).toBe(true);
   });
 
   test("matchesLogin only treats * as a wildcard", () => {

@@ -131,9 +131,15 @@ export interface ApprovalInput {
   readonly verdict: Verdict;
   readonly risk: MergeRisk;
   readonly findings: ReadonlyArray<PreparedFinding>;
+  /** Findings from earlier reviews that are still open after this one's fixed check. */
+  readonly priorOpen: ReadonlyArray<{ readonly severity: string; readonly blocker: boolean }>;
   readonly files: ReadonlyArray<ChangedFile>;
   readonly author: string;
 }
+
+/** Severity rank of a stored finding; an unknown severity ranks highest. */
+const storedRank = (severity: string): number =>
+  Object.entries(SEVERITY_RANK).find(([key]) => key === severity)?.[1] ?? Number.POSITIVE_INFINITY;
 
 /** Pure: whether the approval policy lets cucabot approve this pull request. */
 export const decideApproval = (input: ApprovalInput): ApprovalDecision => {
@@ -152,6 +158,16 @@ export const decideApproval = (input: ApprovalInput): ApprovalDecision => {
   );
   if (severe.length > 0) {
     reasons.push(`${plural(severe.length, "finding")} at ${settings.minBlockingSeverity} or above`);
+  }
+  const unresolved = input.priorOpen.filter(
+    (finding) =>
+      finding.blocker ||
+      storedRank(finding.severity) >= SEVERITY_RANK[settings.minBlockingSeverity],
+  );
+  if (unresolved.length > 0) {
+    reasons.push(
+      `${plural(unresolved.length, "earlier finding")} at ${settings.minBlockingSeverity} or above still open`,
+    );
   }
   const protectedPaths = input.files
     .map((file) => file.path)

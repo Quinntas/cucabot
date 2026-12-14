@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
   acceptedCalls,
   allowedTools,
+  destinationProblem,
   type AvailableTool,
   fromBrave,
+  isPrivateAddress,
   parseRpcReply,
   renderResearch,
   toolResultText,
@@ -118,5 +120,34 @@ describe("planning", () => {
         },
       }),
     ).toEqual([{ title: "Docs", url: "https://x.dev", snippet: "API ref" }]);
+  });
+});
+
+describe("research destinations", () => {
+  test("private and internal addresses are refused", () => {
+    for (const address of [
+      "127.0.0.1",
+      "10.1.2.3",
+      "172.20.0.1",
+      "192.168.1.1",
+      "169.254.169.254",
+      "0.0.0.0",
+      "::1",
+      "fd00::1",
+      "fe80::1",
+      "::ffff:127.0.0.1",
+    ]) {
+      expect(isPrivateAddress(address)).toBe(true);
+    }
+    expect(isPrivateAddress("8.8.8.8")).toBe(false);
+    expect(isPrivateAddress("2606:4700::1111")).toBe(false);
+  });
+
+  test("URLs are checked before any lookup", () => {
+    expect(destinationProblem("http://localhost:3000/mcp")).toBe("private network address");
+    expect(destinationProblem("http://169.254.169.254/latest")).toBe("private network address");
+    expect(destinationProblem("http://[::1]/mcp")).toBe("private network address");
+    expect(destinationProblem("file:///etc/passwd")).toBe("only http and https URLs are allowed");
+    expect(destinationProblem("https://mcp.linear.app/mcp")).toBeUndefined();
   });
 });

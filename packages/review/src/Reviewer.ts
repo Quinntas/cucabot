@@ -407,14 +407,6 @@ export class Reviewer extends Context.Service<
             dependencyFindings,
             dependents: reviewContext.dependents.length,
           });
-          const approval = decideApproval({
-            settings: request.config.approval,
-            verdict,
-            risk,
-            findings: prepared,
-            files: scope.success.allFiles,
-            author: pull.user.login,
-          });
           const openFindings = prepared.filter((item) => item.placement !== "suppressed");
           const fixAllPrompt =
             openFindings.length + secrets.length + dependencyFindings.length === 0
@@ -485,6 +477,23 @@ export class Reviewer extends Context.Service<
             removedSinceLastReview: scope.success.removedSinceLastReview,
             incrementalPatches: scope.success.incrementalPatches,
             readFile,
+          });
+          // Earlier findings stay open unless this review confirmed a fix or they were dismissed,
+          // whether or not this diff raised them again.
+          const fixedIds = new Set(fixed.map((item) => item.id));
+          const approval = decideApproval({
+            settings: request.config.approval,
+            verdict,
+            risk,
+            findings: prepared,
+            priorOpen: previous.filter(
+              (item) =>
+                item.status === "open" &&
+                !fixedIds.has(item.id) &&
+                (item.commentId === null || !thumbedDownSet.has(item.commentId)),
+            ),
+            files: scope.success.allFiles,
+            author: pull.user.login,
           });
           const reviewId = randomUUID();
           const detailsUrl =
