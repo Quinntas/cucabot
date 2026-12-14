@@ -21,6 +21,7 @@ import {
   checkGate,
   reportNonRetryableStatus,
   makeHandlerContext,
+  trackRunLlm,
 } from "./shared.ts";
 
 /** Per-PR agents: summaries, Q&A, review fixes, release notes, compliance, and CI fixes. */
@@ -57,15 +58,16 @@ export const makePullAgentHandlers = Effect.gen(function* () {
         }
         return;
       }
-      yield* recorded(
-        "summary",
-        job,
-        Effect.gen(function* () {
-          const gate = yield* checkGate(entitlements.checkQuota(job.installationId, "agentRuns"));
-          if (Option.isSome(gate)) {
+      const gate = yield* checkGate(entitlements.checkQuota(job.installationId, "agentRuns"));
+      if (Option.isSome(gate)) {
+        const skipped = gate.value;
+        return yield* recorded(
+          "summary",
+          job,
+          Effect.gen(function* () {
             if (job.manual) {
               yield* context.client
-                .createIssueComment(context.coordinates, job.number, formatPlanNotice(gate.value))
+                .createIssueComment(context.coordinates, job.number, formatPlanNotice(skipped))
                 .pipe(Effect.ignore);
             }
             if (ownsStatus) {
@@ -76,19 +78,28 @@ export const makePullAgentHandlers = Effect.gen(function* () {
                 ownBotLogin,
               );
             }
-            return planSkipReport(gate.value);
-          }
-          const llm = yield* llmFor(job.installationId, "fast", config, job.repoId).pipe(
-            ownsStatus
-              ? reportNonRetryableStatus(
-                  context.client,
-                  context.coordinates,
-                  job.number,
-                  "generate a summary",
-                  ownBotLogin,
-                )
-              : (effect) => effect,
-          );
+            return planSkipReport(skipped);
+          }),
+        );
+      }
+      // Like the review, resolve the model before the run starts: with no model
+      // available there is no summary run to record, only the status notice.
+      const llm = yield* llmFor(job.installationId, "fast", config, job.repoId).pipe(
+        ownsStatus
+          ? reportNonRetryableStatus(
+              context.client,
+              context.coordinates,
+              job.number,
+              "generate a summary",
+              ownBotLogin,
+            )
+          : (effect) => effect,
+      );
+      yield* recorded(
+        "summary",
+        job,
+        Effect.gen(function* () {
+          yield* trackRunLlm(llm);
           const files = yield* reviewer.changedFiles(
             context.client,
             context.coordinates,
