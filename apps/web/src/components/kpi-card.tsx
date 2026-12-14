@@ -1,4 +1,5 @@
 import { Card, CardContent } from "@cucabot/ui/components/card";
+import { cn } from "@cucabot/ui/lib/utils";
 import type { LucideIcon } from "lucide-react";
 
 export function KpiCard({
@@ -6,14 +7,16 @@ export function KpiCard({
   value,
   hint,
   icon: Icon,
+  className,
 }: {
   readonly label: string;
   readonly value: string;
   readonly hint?: string;
   readonly icon: LucideIcon;
+  readonly className?: string;
 }) {
   return (
-    <Card className="gap-0 py-0">
+    <Card className={cn("gap-0 py-0", className)}>
       <CardContent className="flex flex-col gap-3 p-5">
         <div className="flex items-center justify-between">
           <span className="eyebrow">{label}</span>
