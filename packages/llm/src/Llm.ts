@@ -1,5 +1,6 @@
 import { AnthropicClient, AnthropicLanguageModel } from "@effect/ai-anthropic";
 import { OpenAiClient, OpenAiLanguageModel } from "@effect/ai-openai-compat";
+import type { ModelVariant } from "@cucabot/contract";
 import type { ResolvedCredential } from "@cucabot/credentials";
 import { Duration, Effect, Option, Schedule, Schema } from "effect";
 import type { AiError, LanguageModel } from "effect/ai";
@@ -7,6 +8,7 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 import { randomUUID } from "node:crypto";
 import { endpointFor } from "./endpoints.ts";
 import { makeResponsesLanguageModel } from "./responses.ts";
+import { variantRequestFields } from "./variants.ts";
 
 export class LlmError extends Schema.TaggedError<LlmError>()("LlmError", {
   model: Schema.String,
@@ -153,25 +155,36 @@ const providerHeaders = (credential: ResolvedCredential): Readonly<Record<string
     ? { "user-agent": "cucabot/1.0", "x-opencode-session": randomUUID() }
     : {};
 
-/** Builds the Effect AI `LanguageModel` for a credential and model name. */
+/**
+ * Builds the Effect AI `LanguageModel` for a credential and model name.
+ * `variant` (reasoning effort, fast mode, thinking) must already be limited
+ * to what the model supports; see `resolveVariant`.
+ */
 export const makeLanguageModel = (
   credential: ResolvedCredential,
   model: string,
+  variant: ModelVariant = {},
 ): Effect.Effect<LanguageModel.LanguageModel, never, HttpClient.HttpClient> => {
   const endpoint = endpointFor(credential);
   const apiKey = Option.getOrUndefined(credential.token);
+  const variantFields = variantRequestFields(endpoint.api, credential.provider, variant);
   switch (endpoint.api) {
     case "anthropic":
       return AnthropicClient.make({ apiKey, apiUrl: endpoint.url }).pipe(
         Effect.flatMap((client) =>
           AnthropicLanguageModel.make({
             model,
-            config: { cache_control: { type: "ephemeral" } },
+            config: { cache_control: { type: "ephemeral" }, ...variantFields },
           }).pipe(Effect.provideService(AnthropicClient.AnthropicClient, client)),
         ),
       );
     case "openai-responses":
-      return makeResponsesLanguageModel({ apiUrl: endpoint.url, token: apiKey, model });
+      return makeResponsesLanguageModel({
+        apiUrl: endpoint.url,
+        token: apiKey,
+        model,
+        extraBody: variantFields,
+      });
     case "openai-compatible": {
       const headers = providerHeaders(credential);
       return OpenAiClient.make({
@@ -184,7 +197,7 @@ export const makeLanguageModel = (
             }),
       }).pipe(
         Effect.flatMap((client) =>
-          OpenAiLanguageModel.make({ model }).pipe(
+          OpenAiLanguageModel.make({ model, config: variantFields }).pipe(
             Effect.provideService(OpenAiClient.OpenAiClient, client),
           ),
         ),

@@ -5,6 +5,18 @@ import { installations, repositories } from "./tenancy.ts";
 
 export type CredentialKind = "api_key" | "account";
 
+interface CredentialVariant {
+  readonly effort?: string;
+  readonly fastMode?: boolean;
+  readonly thinking?: boolean;
+}
+
+/** Stored shape of `ModelVariants` from `@cucabot/contract` (validated there). */
+export interface CredentialVariants {
+  readonly review?: CredentialVariant;
+  readonly fast?: CredentialVariant;
+}
+
 export const modelCredentials = pgTable(
   "model_credentials",
   {
@@ -26,6 +38,8 @@ export const modelCredentials = pgTable(
     options: jsonb("options").$type<Readonly<Record<string, string>>>().notNull().default({}),
     reviewModel: text("review_model").notNull(),
     fastModel: text("fast_model"),
+    /** Per-tier model options (reasoning effort, fast mode, thinking); see `ModelVariants`. */
+    variants: jsonb("variants").$type<CredentialVariants>().notNull().default({}),
     isDefault: boolean("is_default").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

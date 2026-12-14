@@ -176,14 +176,18 @@ Flat by default. Separation comes from borders, not shadows.
 | **Table** | Use `DataTable` (below), not raw `Table`, unless the data is paginated by the server (audit log). |
 | **Tabs** | Sub-views of one page. Counts go in the trigger: `Active · 12`, `Findings (4)`. |
 | **ToggleGroup** | Segmented choices with few options: period (`7d 14d 30d 90d`, mono), billing interval. |
-| **Select** | Filters in toolbars (agent, severity, status, edge type) and enum fields. |
+| **Select** | Filters in toolbars (agent, severity, status, edge type) and enum fields with a short, fixed list. Opens as a dropdown **below** the trigger (Radix `position="popper"`), left-aligned and at least as wide as the trigger, flipping above only when there is no room; the selected option keeps a check. Don't use `position="item-aligned"` (the list centred on the selected option, macOS style): it covers the trigger and the fields above it. Long or searchable lists (models, repositories) use a combobox (`Popover` + search input) instead. |
 | **Dialog** | Create/edit flows with ≤ 6 fields; longer flows get their own page or tabs. |
 | **AlertDialog** | Every destructive action. Name the object: "Remove *OpenAI prod*?" |
 | **Popover** | One-field quick actions (dry run: PR number). |
-| **DropdownMenu** | Row action menus (`…`) and split actions. Items may carry a muted second line explaining the option (Rerun review ▾ *Incremental* / *Full review*). |
+| **DropdownMenu** | Row action menus (`…`), split actions and option menus. Items may carry a muted second line explaining the option (Rerun review ▾ *Incremental* / *Full review*). Option menus group `DropdownMenuRadioGroup`s under a `DropdownMenuLabel`, separated by `DropdownMenuSeparator`, and mark the provider default with an `outline` **Default** badge (see `ModelVariantPicker`). |
 | **Alert** | Page-level banners and inline errors. `destructive` for failures and hard limits. |
 | **Progress** | Setup checklist, spend against cap. Lime fill. |
 | **Toasts** | sonner, bottom-right. Success = short past tense ("Credential added"); queued work adds where it will appear; errors include the server message; `toast.info` for no-ops ("already queued"). |
+
+A select opens below its trigger, aligned to its left edge:
+
+![Select opening below its trigger](screenshots/select-dropdown.png)
 
 ### App components (`apps/web/src/components`)
 
@@ -198,12 +202,14 @@ Flat by default. Separation comes from borders, not shadows.
 | **`StatusBadge` / `SeverityLabel` / `MemoryStateBadge`** | The only way to render run status, severity and memory state. |
 | **`PlanTierBadge` / `FeatureLockBadge` / `LimitMeter`** | Plan tier in the sidebar, lock + required tier next to gated actions, usage vs. limit meters (turn destructive when over). |
 | **`RepoScopePicker`** | Sidebar scope; searchable, enabled repositories first, "All repositories" default. |
+| **`ModelComboboxField`** | Model picker: searchable curated list per provider (label, ID in mono, one-line note) plus *Use custom* for any typed ID. |
+| **`ModelVariantPicker`** | Model options, modelled on T3 Code's traits picker: a `ghost` `xs` trigger at the end of the model field's label row with a `Gauge` icon and the current variant (`High · Fast`), opening a `DropdownMenu` with **Effort** (levels with a one-line description, the provider default badged), then **Thinking** and **Fast mode** On/Off sections. Only the controls the model supports appear; models with none show no trigger. `ModelVariantSummary` repeats the label read-only under the model in tables. |
 | **`CopyScopeDialog`** | Copy a memory or guideline (or all) to another repository or org-wide. |
 | **`CopySnippet`** | Commands and config: caption label, mono block on `bg-muted/60`, copy button. |
 | **`SetupChecklist`** | Overview card until every first-run step is done; dismissible per installation. |
 | **`RerunReviewButton` / `DryRunButton`** | Queue reviews from Activity, review detail and Repositories. |
 | **Banners** | `BillingStatusBanners`, `SpendBanner`: full-width alerts above the page with one or two actions. |
-| **Forms** | `useAppForm` (TanStack Form + shadcn fields): label above field, helper text below in muted, errors replace helper text in destructive. `SwitchField` puts the description under the label. `SubmitButton` is disabled while pending and shows a pending label ("Saving…"). |
+| **Forms** | `useAppForm` (TanStack Form + shadcn fields): label above field, helper text below in muted, errors replace helper text in destructive. `SwitchField` puts the description under the label. A field's `labelAction` sits at the end of the label row for a secondary control that belongs to the field (the model variant picker). `SubmitButton` is disabled while pending and shows a pending label ("Saving…"). |
 
 ### Patterns
 
@@ -215,6 +221,13 @@ Flat by default. Separation comes from borders, not shadows.
   connect/disconnect action; clicking opens the setup dialog.
 - **Scope inheritance**: when a repository is selected, inherited values say *Inherited from org*
   and overridden ones *Custom override*, with a **Reset to org defaults** action.
+- **Model options**: the model is picked first (combobox); its options (effort, thinking, fast mode)
+  sit in a compact menu on the label row, so a model with no options adds nothing to the form.
+  Defaults are never written: picking the default level clears it, and the request leaves it to the
+  provider.
+
+  ![Model options menu](screenshots/model-variant-menu.png)
+
 - **Code**: inline `code` in mono with `--muted` fill; blocks in mono 12–13 px on `bg-muted/40–60`
   with a border, `rounded-lg`.
 

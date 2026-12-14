@@ -1,4 +1,4 @@
-import { ConnectProviderId } from "@cucabot/contract";
+import { ConnectProviderId, ModelVariants } from "@cucabot/contract";
 import { Effect, Option, Schema } from "effect";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { CredentialError } from "./errors.ts";
@@ -87,6 +87,7 @@ export const ConnectTarget = Schema.Struct({
   label: Schema.String,
   reviewModel: Schema.String,
   fastModel: Schema.optionalKey(Schema.String),
+  variants: Schema.optionalKey(ModelVariants),
   makeDefault: Schema.optionalKey(Schema.Boolean),
 });
 export type ConnectTarget = typeof ConnectTarget.Type;

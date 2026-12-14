@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { AccountProviderId, ApiKeyProviderId, ConnectProviderId, ProviderId } from "./providers.ts";
+import { ModelVariants } from "./modelVariants.ts";
 import { InstallationSettings, SecretName } from "./settings.ts";
 
 /** Timestamps travel as ISO-8601 strings. */
@@ -116,6 +117,7 @@ export const CredentialView = Schema.Struct({
   options: Schema.Record(Schema.String, Schema.String),
   reviewModel: Schema.String,
   fastModel: Nullable(Schema.String),
+  variants: ModelVariants,
   isDefault: Schema.Boolean,
   createdAt: Timestamp,
 });
@@ -379,6 +381,7 @@ export const ApiKeyCredentialInput = Schema.Struct({
   baseUrl: Schema.optionalKey(Schema.String),
   reviewModel: Schema.NonEmptyString,
   fastModel: Schema.optionalKey(Schema.String),
+  variants: Schema.optionalKey(ModelVariants),
   makeDefault: Schema.optionalKey(Schema.Boolean),
 });
 export type ApiKeyCredentialInput = typeof ApiKeyCredentialInput.Type;
@@ -390,18 +393,21 @@ export const AccountCredentialInput = Schema.Struct({
   options: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   reviewModel: Schema.NonEmptyString,
   fastModel: Schema.optionalKey(Schema.String),
+  variants: Schema.optionalKey(ModelVariants),
   makeDefault: Schema.optionalKey(Schema.Boolean),
 });
 export type AccountCredentialInput = typeof AccountCredentialInput.Type;
 
 /**
- * Edits a stored credential's label and models. `fastModel: null` clears the
- * fast model so jobs fall back to the review model.
+ * Edits a stored credential's label, models and model variants. `fastModel:
+ * null` clears the fast model so jobs fall back to the review model;
+ * `variants` replaces the stored variants.
  */
 export const CredentialPatch = Schema.Struct({
   label: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(100))),
   reviewModel: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(200))),
   fastModel: Schema.optionalKey(Nullable(Schema.String.check(Schema.isMaxLength(200)))),
+  variants: Schema.optionalKey(ModelVariants),
 });
 export type CredentialPatch = typeof CredentialPatch.Type;
 
@@ -419,6 +425,7 @@ export const ConnectStartInput = Schema.Struct({
   label: Schema.NonEmptyString.check(Schema.isMaxLength(100)),
   reviewModel: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
   fastModel: Schema.optionalKey(BoundedString(200)),
+  variants: Schema.optionalKey(ModelVariants),
   makeDefault: Schema.optionalKey(Schema.Boolean),
 });
 export type ConnectStartInput = typeof ConnectStartInput.Type;

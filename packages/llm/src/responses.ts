@@ -223,6 +223,8 @@ export interface ResponsesModelOptions {
   readonly apiUrl: string;
   readonly token: Redacted.Redacted | undefined;
   readonly model: string;
+  /** Extra request fields (`reasoning`, `service_tier`) from the model variant. */
+  readonly extraBody?: Readonly<Record<string, unknown>>;
 }
 
 /** Builds an Effect AI `LanguageModel` backed by the Responses API. */
@@ -260,6 +262,7 @@ export const makeResponsesLanguageModel = (
               }
             : { type: "text" };
         const body = {
+          ...options.extraBody,
           model: options.model,
           ...(instructions === "" ? {} : { instructions }),
           input,

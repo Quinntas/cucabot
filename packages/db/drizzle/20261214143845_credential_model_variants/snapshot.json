@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "25ca2b09-8341-4187-8fdb-60639ef77d07",
+  "prevIds": [
+    "a00370ae-dea1-4ee9-bdd5-945086ebbd57"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "model_credentials",
+        "variants"
+      ],
+      "writes": [
+        "s|col|public.model_credentials.variants",
+        "n|col|public.model_credentials.variants",
+        "e|col|public.model_credentials.variants"
+      ],
+      "reads": [
+        "n|tbl|public.model_credentials",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "model_credentials",
+        "name": "variants",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import {
   type ConnectStartView,
   type CredentialView,
   defaultRepoConfig,
+  ModelVariants,
   oauthProviderFor,
   PROVIDER_LABELS,
   PROVIDER_MODELS,
@@ -72,6 +73,7 @@ import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { useAppForm } from "#components/form";
+import { ModelVariantSummary, variantsToSave } from "#components/model-variant-picker";
 import { Page, PageHeader } from "#components/page";
 import {
   GitHubIcon,
@@ -131,6 +133,7 @@ const ApiKeyForm = Schema.Struct({
   baseUrl: Schema.String,
   reviewModel: Schema.NonEmptyString,
   fastModel: Schema.String,
+  variants: ModelVariants,
   makeDefault: Schema.Boolean,
 });
 const ApiKeySchema = Schema.toStandardSchemaV1(ApiKeyForm);
@@ -142,6 +145,7 @@ const apiKeyDefaults: typeof ApiKeyForm.Encoded = {
   baseUrl: "",
   reviewModel: defaultModelFor("gemini", "review"),
   fastModel: defaultModelFor("gemini", "fast"),
+  variants: {},
   makeDefault: true,
 };
 
@@ -178,6 +182,12 @@ function ApiKeyDialog({
         ...(value.apiKey === "" ? {} : { apiKey: value.apiKey }),
         ...(value.baseUrl === "" ? {} : { baseUrl: value.baseUrl }),
         ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
+        variants: variantsToSave(
+          value.provider,
+          value.reviewModel,
+          value.fastModel,
+          value.variants,
+        ),
       });
       await invalidate();
       toast.success(
@@ -210,6 +220,7 @@ function ApiKeyDialog({
                   form.setFieldValue("label", PROVIDER_LABELS[value]);
                   form.setFieldValue("reviewModel", defaultModelFor(value, "review"));
                   form.setFieldValue("fastModel", defaultModelFor(value, "fast"));
+                  form.setFieldValue("variants", {});
                 },
               }}
             >
@@ -250,6 +261,17 @@ function ApiKeyDialog({
                     <form.AppField name="reviewModel">
                       {(field) => (
                         <field.ModelComboboxField
+                          labelAction={
+                            <form.AppField name="variants">
+                              {(variants) => (
+                                <variants.ModelVariantField
+                                  provider={provider}
+                                  model={field.state.value}
+                                  tier="review"
+                                />
+                              )}
+                            </form.AppField>
+                          }
                           label="Review model"
                           description="Reviews, Q&A, and fixes."
                           provider={provider}
@@ -260,6 +282,23 @@ function ApiKeyDialog({
                     <form.AppField name="fastModel">
                       {(field) => (
                         <field.ModelComboboxField
+                          labelAction={
+                            <form.Subscribe selector={(state) => state.values.reviewModel}>
+                              {(reviewModel) => (
+                                <form.AppField name="variants">
+                                  {(variants) => (
+                                    <variants.ModelVariantField
+                                      provider={provider}
+                                      model={
+                                        field.state.value === "" ? reviewModel : field.state.value
+                                      }
+                                      tier="fast"
+                                    />
+                                  )}
+                                </form.AppField>
+                              )}
+                            </form.Subscribe>
+                          }
                           label="Fast model"
                           description="Summaries and notes (optional)."
                           provider={provider}
@@ -304,6 +343,7 @@ const AccountForm = Schema.Struct({
   label: Schema.NonEmptyString,
   reviewModel: Schema.NonEmptyString,
   fastModel: Schema.String,
+  variants: ModelVariants,
   project: Schema.String,
   location: Schema.String,
   makeDefault: Schema.Boolean,
@@ -315,6 +355,7 @@ const accountDefaults: typeof AccountForm.Encoded = {
   label: "GitHub Models",
   reviewModel: defaultModelFor("github-models", "review"),
   fastModel: defaultModelFor("github-models", "fast"),
+  variants: {},
   project: "",
   location: "global",
   makeDefault: true,
@@ -349,6 +390,12 @@ function AccountDialog({
         reviewModel: value.reviewModel,
         makeDefault: value.makeDefault,
         ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
+        variants: variantsToSave(
+          value.provider,
+          value.reviewModel,
+          value.fastModel,
+          value.variants,
+        ),
         ...(value.provider === "vertex"
           ? { options: { project: value.project, location: value.location || "global" } }
           : {}),
@@ -384,6 +431,7 @@ function AccountDialog({
                   form.setFieldValue("label", PROVIDER_LABELS[value]);
                   form.setFieldValue("reviewModel", defaultModelFor(value, "review"));
                   form.setFieldValue("fastModel", defaultModelFor(value, "fast"));
+                  form.setFieldValue("variants", {});
                 },
               }}
             >
@@ -427,6 +475,17 @@ function AccountDialog({
                       <form.AppField name="reviewModel">
                         {(field) => (
                           <field.ModelComboboxField
+                            labelAction={
+                              <form.AppField name="variants">
+                                {(variants) => (
+                                  <variants.ModelVariantField
+                                    provider={provider}
+                                    model={field.state.value}
+                                    tier="review"
+                                  />
+                                )}
+                              </form.AppField>
+                            }
                             label="Review model"
                             description="Reviews, Q&A, and fixes."
                             provider={provider}
@@ -437,6 +496,23 @@ function AccountDialog({
                       <form.AppField name="fastModel">
                         {(field) => (
                           <field.ModelComboboxField
+                            labelAction={
+                              <form.Subscribe selector={(state) => state.values.reviewModel}>
+                                {(reviewModel) => (
+                                  <form.AppField name="variants">
+                                    {(variants) => (
+                                      <variants.ModelVariantField
+                                        provider={provider}
+                                        model={
+                                          field.state.value === "" ? reviewModel : field.state.value
+                                        }
+                                        tier="fast"
+                                      />
+                                    )}
+                                  </form.AppField>
+                                )}
+                              </form.Subscribe>
+                            }
                             label="Fast model"
                             description="Summaries and notes (optional)."
                             provider={provider}
@@ -472,6 +548,7 @@ const ConnectForm = Schema.Struct({
   label: Schema.NonEmptyString,
   reviewModel: Schema.NonEmptyString,
   fastModel: Schema.String,
+  variants: ModelVariants,
   makeDefault: Schema.Boolean,
 });
 const ConnectSchema = Schema.toStandardSchemaV1(ConnectForm);
@@ -485,6 +562,7 @@ const connectDefaults = (provider: ConnectProviderId): typeof ConnectForm.Encode
   label: CONNECT_LABELS[provider],
   reviewModel: defaultModelFor(provider, "review"),
   fastModel: defaultModelFor(provider, "fast"),
+  variants: {},
   makeDefault: true,
 });
 
@@ -570,6 +648,17 @@ function ConnectModelFields({
         <form.AppField name="reviewModel">
           {(field) => (
             <field.ModelComboboxField
+              labelAction={
+                <form.AppField name="variants">
+                  {(variants) => (
+                    <variants.ModelVariantField
+                      provider={provider}
+                      model={field.state.value}
+                      tier="review"
+                    />
+                  )}
+                </form.AppField>
+              }
               label="Review model"
               description="Reviews, Q&A, and fixes."
               provider={provider}
@@ -580,6 +669,21 @@ function ConnectModelFields({
         <form.AppField name="fastModel">
           {(field) => (
             <field.ModelComboboxField
+              labelAction={
+                <form.Subscribe selector={(state) => state.values.reviewModel}>
+                  {(reviewModel) => (
+                    <form.AppField name="variants">
+                      {(variants) => (
+                        <variants.ModelVariantField
+                          provider={provider}
+                          model={field.state.value === "" ? reviewModel : field.state.value}
+                          tier="fast"
+                        />
+                      )}
+                    </form.AppField>
+                  )}
+                </form.Subscribe>
+              }
               label="Fast model"
               description="Summaries and notes (optional)."
               provider={provider}
@@ -619,6 +723,7 @@ function useStartConnect(provider: ConnectProviderId, repoId: number | undefined
       makeDefault: value.makeDefault,
       ...(repoId === undefined ? {} : { repoId }),
       ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
+      variants: variantsToSave(provider, value.reviewModel, value.fastModel, value.variants),
     });
 }
 
@@ -1114,6 +1219,7 @@ const EditCredentialForm = Schema.Struct({
   label: Schema.NonEmptyString,
   reviewModel: Schema.NonEmptyString,
   fastModel: Schema.String,
+  variants: ModelVariants,
 });
 const EditCredentialSchema = Schema.toStandardSchemaV1(EditCredentialForm);
 
@@ -1132,6 +1238,7 @@ function EditCredentialDialog({
       label: credential.label,
       reviewModel: credential.reviewModel,
       fastModel: credential.fastModel ?? "",
+      variants: credential.variants,
     } satisfies typeof EditCredentialForm.Encoded,
     validators: { onChange: EditCredentialSchema },
     onSubmit: async ({ value }) => {
@@ -1140,6 +1247,12 @@ function EditCredentialDialog({
           label: value.label,
           reviewModel: value.reviewModel,
           fastModel: value.fastModel === "" ? null : value.fastModel,
+          variants: variantsToSave(
+            credential.provider,
+            value.reviewModel,
+            value.fastModel,
+            value.variants,
+          ),
         });
         await invalidate();
         toast.success(`${value.label} updated`);
@@ -1159,8 +1272,9 @@ function EditCredentialDialog({
             Edit {credential.label}
           </DialogTitle>
           <DialogDescription>
-            Change the models this {PROVIDER_LABELS[credential.provider]} credential uses. The
-            stored key or connection stays as it is.
+            Change the models and model options (effort, fast mode) this{" "}
+            {PROVIDER_LABELS[credential.provider]} credential uses. The stored key or connection
+            stays as it is.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -1177,6 +1291,17 @@ function EditCredentialDialog({
               <form.AppField name="reviewModel">
                 {(field) => (
                   <field.ModelComboboxField
+                    labelAction={
+                      <form.AppField name="variants">
+                        {(variants) => (
+                          <variants.ModelVariantField
+                            provider={credential.provider}
+                            model={field.state.value}
+                            tier="review"
+                          />
+                        )}
+                      </form.AppField>
+                    }
                     label="Review model"
                     description="Reviews, Q&A, and fixes."
                     provider={credential.provider}
@@ -1187,6 +1312,21 @@ function EditCredentialDialog({
               <form.AppField name="fastModel">
                 {(field) => (
                   <field.ModelComboboxField
+                    labelAction={
+                      <form.Subscribe selector={(state) => state.values.reviewModel}>
+                        {(reviewModel) => (
+                          <form.AppField name="variants">
+                            {(variants) => (
+                              <variants.ModelVariantField
+                                provider={credential.provider}
+                                model={field.state.value === "" ? reviewModel : field.state.value}
+                                tier="fast"
+                              />
+                            )}
+                          </form.AppField>
+                        )}
+                      </form.Subscribe>
+                    }
                     label="Fast model"
                     description="Summaries and notes (optional)."
                     provider={credential.provider}
@@ -1374,13 +1514,29 @@ const credentialColumns = (
     }),
     helper.accessor("reviewModel", {
       header: "Review model",
-      cell: ({ getValue }) => <span className="font-mono text-xs">{getValue()}</span>,
+      cell: ({ getValue, row }) => (
+        <div className="flex flex-col gap-0.5">
+          <span className="font-mono text-xs">{getValue()}</span>
+          <ModelVariantSummary
+            provider={row.original.provider}
+            model={getValue()}
+            variant={row.original.variants.review}
+          />
+        </div>
+      ),
     }),
     helper.accessor((credential) => credential.fastModel ?? "", {
       id: "fastModel",
       header: "Fast model",
-      cell: ({ getValue }) => (
-        <span className="font-mono text-xs text-muted-foreground">{getValue() || "—"}</span>
+      cell: ({ getValue, row }) => (
+        <div className="flex flex-col gap-0.5">
+          <span className="font-mono text-xs text-muted-foreground">{getValue() || "—"}</span>
+          <ModelVariantSummary
+            provider={row.original.provider}
+            model={getValue() || row.original.reviewModel}
+            variant={row.original.variants.fast}
+          />
+        </div>
       ),
     }),
     helper.accessor("createdAt", {

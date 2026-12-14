@@ -1,4 +1,4 @@
-import { PROVIDER_MODELS, type ProviderId } from "@cucabot/contract";
+import { type ModelVariants, PROVIDER_MODELS, type ProviderId } from "@cucabot/contract";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@cucabot/ui/components/field";
@@ -17,7 +17,8 @@ import { Textarea } from "@cucabot/ui/components/textarea";
 import { createFormHook, createFormHookContexts } from "@tanstack/react-form";
 import { Predicate } from "effect";
 import { Check, ChevronsUpDown, Plus, Search, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
+import { type ModelTier, ModelVariantPicker } from "./model-variant-picker.tsx";
 
 export const { fieldContext, formContext, useFieldContext, useFormContext } =
   createFormHookContexts();
@@ -35,11 +36,14 @@ const toMessages = (errors: ReadonlyArray<unknown>) =>
 interface BaseFieldProps {
   readonly label: string;
   readonly description?: string;
+  /** Rendered at the end of the label row (e.g. a model variant picker). */
+  readonly labelAction?: ReactNode;
 }
 
 function FieldShell({
   label,
   description,
+  labelAction,
   children,
   orientation = "vertical",
 }: BaseFieldProps & {
@@ -60,7 +64,14 @@ function FieldShell({
         </>
       ) : (
         <>
-          <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
+          {labelAction === undefined ? (
+            <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
+          ) : (
+            <div className="flex min-h-5 items-center justify-between gap-2">
+              <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
+              {labelAction}
+            </div>
+          )}
           {children}
           {invalid ? (
             <FieldError errors={toMessages(field.state.meta.errors)} />
@@ -285,6 +296,7 @@ function SelectField({
 function ModelComboboxField({
   label,
   description,
+  labelAction,
   provider,
   tier = "review",
   allowEmpty = false,
@@ -321,7 +333,11 @@ function ModelComboboxField({
   );
 
   return (
-    <FieldShell label={label} {...(description === undefined ? {} : { description })}>
+    <FieldShell
+      label={label}
+      labelAction={labelAction}
+      {...(description === undefined ? {} : { description })}
+    >
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
@@ -439,6 +455,37 @@ function ModelComboboxField({
   );
 }
 
+/**
+ * Variant (effort / thinking / fast mode) picker bound to a `variants` field.
+ * Pass it as a model field's `labelAction`; renders nothing when the model
+ * has no variant controls.
+ */
+function ModelVariantField({
+  provider,
+  model,
+  tier,
+}: {
+  readonly provider: ProviderId;
+  readonly model: string;
+  readonly tier: ModelTier;
+}) {
+  const field = useFieldContext<ModelVariants>();
+  return (
+    <ModelVariantPicker
+      provider={provider}
+      model={model}
+      tier={tier}
+      value={field.state.value[tier]}
+      onChange={(variant) =>
+        field.handleChange({
+          ...field.state.value,
+          [tier]: variant,
+        })
+      }
+    />
+  );
+}
+
 function SubmitButton({
   label,
   pendingLabel = "Saving…",
@@ -470,6 +517,7 @@ export const { useAppForm, withForm } = createFormHook({
     SwitchField,
     SelectField,
     ModelComboboxField,
+    ModelVariantField,
   },
   formComponents: { SubmitButton },
 });
