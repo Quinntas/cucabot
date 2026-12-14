@@ -1,0 +1,16 @@
+{
+  "name": "@cucabot/research",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cucabot/config": "workspace:*",
+    "@cucabot/contract": "workspace:*",
+    "@cucabot/llm": "workspace:*",
+    "@cucabot/tenancy": "workspace:*",
+    "effect": "catalog:"
+  }
+}

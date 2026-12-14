@@ -3,6 +3,7 @@ import { botLogin, resolveRepoConfig } from "@cucabot/config";
 import { digestText } from "@cucabot/insights";
 import { type JobOf } from "@cucabot/jobs";
 import { readLlmUsage } from "@cucabot/llm";
+import { CODEOWNERS_PATHS, ownersOf, parseCodeOwners, settleAtMerge } from "@cucabot/review";
 import { Effect, Option } from "effect";
 
 import { type RunReport, checkGate, makeHandlerContext } from "./shared.ts";
@@ -60,6 +61,31 @@ export const makeMaintenanceHandlers = Effect.gen(function* () {
             } satisfies RunReport;
           }
           const root = threadComments[0];
+          const missed = entries[0] !== undefined && !entries[0].isBot;
+          if (missed && !config.memory.learnFromMissed) {
+            return {
+              status: "skipped",
+              summary: "learning from missed issues is off",
+            } satisfies RunReport;
+          }
+          // Code owners of the file carry more weight when they teach a rule.
+          const codeOwners = yield* Effect.forEach(CODEOWNERS_PATHS, (path) =>
+            context.client
+              .getFileContent(context.coordinates, path, repository.default_branch)
+              .pipe(Effect.orElseSucceed(() => Option.none<string>())),
+          ).pipe(Effect.map((contents) => Option.firstSomeOf(contents)));
+          const owners = Option.match(codeOwners, {
+            onNone: () => new Set<string>(),
+            onSome: (content) =>
+              new Set(
+                ownersOf(parseCodeOwners(content), root?.path ?? "").map((owner) =>
+                  owner.toLowerCase(),
+                ),
+              ),
+          });
+          const ownerTaught = entries.some(
+            (entry) => !entry.isBot && owners.has(entry.author.toLowerCase()),
+          );
           const llm = yield* llmFor(job.installationId, "fast", config, job.repoId);
           const learned = yield* memories.learnFromThread({
             installationId: job.installationId,
@@ -69,6 +95,9 @@ export const makeMaintenanceHandlers = Effect.gen(function* () {
             diffHunk: root?.diff_hunk ?? "",
             comments: entries,
             llm,
+            missed,
+            weight: ownerTaught ? config.memory.codeOwnerWeight : 1,
+            requireApproval: config.memory.requireApproval,
           });
           return {
             summary: `${learned} memories learned or reinforced from resolved thread`,
@@ -76,7 +105,47 @@ export const makeMaintenanceHandlers = Effect.gen(function* () {
           } satisfies RunReport;
         }
 
-        const prFindings = yield* store.findingsFor({ repoId: job.repoId, number: job.number });
+        const key = { repoId: job.repoId, number: job.number };
+        const before = yield* store.findingsFor(key);
+        // Final resolution check: was each still-open finding fixed before merge?
+        const settlement = yield* Effect.gen(function* () {
+          if (!before.some((finding) => finding.status === "open")) {
+            return { fixed: 0, unaddressed: 0 };
+          }
+          const pull = yield* context.client.getPull(context.coordinates, job.number);
+          if (!pull.merged) {
+            return { fixed: 0, unaddressed: 0 };
+          }
+          const llm = yield* llmFor(job.installationId, "fast", config, job.repoId);
+          const settled = yield* settleAtMerge({
+            client: context.client,
+            coordinates: context.coordinates,
+            llm,
+            title: pull.title,
+            headSha: pull.head.sha,
+            findings: before,
+          });
+          const fixed = yield* store.markFixed(settled.fixed.map((finding) => finding.id));
+          yield* memories.reinforce(job.installationId, job.repoId, fixed).pipe(Effect.ignore);
+          const unaddressed = yield* store.markUnaddressed(
+            settled.unaddressed.map((finding) => finding.id),
+          );
+          return { fixed: fixed.length, unaddressed };
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Merge-time resolution check failed", cause).pipe(
+              Effect.as({ fixed: 0, unaddressed: 0 }),
+            ),
+          ),
+        );
+        const prFindings =
+          settlement.fixed + settlement.unaddressed === 0 ? before : yield* store.findingsFor(key);
+        const dismissedSignals = prFindings.filter((finding) => finding.status === "dismissed");
+        if (dismissedSignals.length > 0) {
+          yield* memories
+            .weaken(job.installationId, job.repoId, dismissedSignals)
+            .pipe(Effect.ignore);
+        }
         const acted = prFindings.filter(
           (finding) => finding.status === "fixed" || finding.status === "resolved",
         );
@@ -85,6 +154,7 @@ export const makeMaintenanceHandlers = Effect.gen(function* () {
           return {
             status: "skipped",
             summary: "no acted-on or dismissed feedback",
+            details: { resolution: settlement },
           } satisfies RunReport;
         }
         const llm = yield* llmFor(job.installationId, "fast", config, job.repoId);
@@ -105,6 +175,7 @@ export const makeMaintenanceHandlers = Effect.gen(function* () {
                 source,
                 findings: acted.map(toActed),
                 llm,
+                requireApproval: config.memory.requireApproval,
               });
         const learnedNeg =
           dismissed.length === 0 || memories.learnFromDismissed === undefined
@@ -115,12 +186,13 @@ export const makeMaintenanceHandlers = Effect.gen(function* () {
                 source,
                 findings: dismissed.map(toActed),
                 llm,
+                requireApproval: config.memory.requireApproval,
               });
         const learned = learnedPos + learnedNeg;
         return {
-          summary: `${learned} memories learned or reinforced`,
+          summary: `${learned} memories learned or reinforced; ${settlement.fixed} fixed and ${settlement.unaddressed} unaddressed at merge`,
           model: llm.model,
-          details: { usage: readLlmUsage(llm) },
+          details: { usage: readLlmUsage(llm), resolution: settlement },
         } satisfies RunReport;
       }),
     );

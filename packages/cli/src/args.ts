@@ -111,6 +111,7 @@ export const cliHelpText = (): string => {
     "",
     "Remote GitHub PRs & repositories:",
     `  ${cmd} pr <review|summary|release-notes|compliance> <number> [--full] [--json]`,
+    `  ${cmd} pr prompt <number> [--json]              Print one prompt that fixes every open finding`,
     `  ${cmd} repos [list|enable|disable|reindex] [owner/repo | name | id] [--json]`,
     `  ${cmd} enable [owner/repo | name | id] [--json]`,
     `  ${cmd} disable [owner/repo | name | id] [--json]`,

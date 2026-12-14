@@ -23,7 +23,9 @@
     "@cucabot/jobs": "workspace:*",
     "@cucabot/llm": "workspace:*",
     "@cucabot/memory": "workspace:*",
+    "@cucabot/research": "workspace:*",
     "@cucabot/review": "workspace:*",
+    "@cucabot/security": "workspace:*",
     "@cucabot/tenancy": "workspace:*",
     "@effect/platform-bun": "catalog:",
     "effect": "catalog:"

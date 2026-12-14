@@ -65,6 +65,38 @@ const CONTEXT_BUDGETS = [
   { value: "32000", label: "32,000 tokens — maximum" },
 ];
 
+const BLOCKING_EVIDENCE = [
+  { value: "reproduced", label: "Reproduced — only findings shown to fail" },
+  { value: "traced", label: "Traced — the code path was followed (recommended)" },
+  { value: "likely", label: "Likely — strong signal, not fully traced" },
+];
+
+const APPROVAL_MODES = [
+  { value: "off", label: "Off — never auto-approve" },
+  { value: "shadow", label: "Shadow — report what it would approve" },
+  { value: "on", label: "On — approve low-risk pull requests" },
+];
+
+const RISK_LEVELS = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+];
+
+const SEVERITY_OPTIONS = [
+  { value: "critical", label: "Critical" },
+  { value: "high", label: "High" },
+  { value: "medium", label: "Medium" },
+  { value: "low", label: "Low" },
+  { value: "info", label: "Info" },
+];
+
+const REVIEWER_ROUTING = [
+  { value: "off", label: "Off" },
+  { value: "suggest", label: "Suggest in the review" },
+  { value: "assign", label: "Request their review" },
+];
+
 function Section({
   title,
   description,
@@ -153,6 +185,40 @@ function SettingsForm({
         depth: String(config.codeGraph.depth),
         contextTokens: String(config.codeGraph.contextTokens),
       },
+      blockingEvidence: config.reviews.blockingEvidence,
+      agentInstructions: config.guidelines.agentInstructions,
+      approval: {
+        mode: config.approval.mode,
+        maxRisk: config.approval.maxRisk,
+        minBlockingSeverity: config.approval.minBlockingSeverity,
+        neverApprovePaths: [...config.approval.neverApprovePaths] as ReadonlyArray<string>,
+        neverApproveAuthors: [...config.approval.neverApproveAuthors] as ReadonlyArray<string>,
+        maxChangedLines: config.approval.maxChangedLines,
+      },
+      routing: {
+        labels: config.routing.labels,
+        reviewers: config.routing.reviewers,
+        maxReviewers: config.routing.maxReviewers,
+        splitNudgeLines: config.routing.splitNudgeLines,
+      },
+      security: {
+        dependencies: config.security.dependencies,
+        supplyChain: config.security.supplyChain,
+        iac: config.security.iac,
+        blockOn: config.security.blockOn,
+        licenseDeny: [...config.security.licenseDeny] as ReadonlyArray<string>,
+        licenseAllow: [...config.security.licenseAllow] as ReadonlyArray<string>,
+      },
+      research: {
+        mcp: config.research.mcp,
+        webSearch: config.research.webSearch,
+        maxCalls: config.research.maxCalls,
+      },
+      memory: {
+        requireApproval: config.memory.requireApproval,
+        codeOwnerWeight: config.memory.codeOwnerWeight,
+        learnFromMissed: config.memory.learnFromMissed,
+      },
     },
     onSubmit: async ({ value }) => {
       const next = decodeConfig({
@@ -160,7 +226,14 @@ function SettingsForm({
         reviews: {
           ...config.reviews,
           ...value.reviews,
+          blockingEvidence: value.blockingEvidence,
         },
+        guidelines: { ...config.guidelines, agentInstructions: value.agentInstructions },
+        approval: { ...config.approval, ...value.approval },
+        routing: { ...config.routing, ...value.routing },
+        security: { ...config.security, ...value.security },
+        research: { ...config.research, ...value.research },
+        memory: { ...config.memory, ...value.memory },
         summary: value.summary,
         agents: {
           ...config.agents,
@@ -244,6 +317,10 @@ function SettingsForm({
           <TabsTrigger value="exclusions">Exclusions & Limits</TabsTrigger>
           <TabsTrigger value="agents">Agents & Summaries</TabsTrigger>
           <TabsTrigger value="code-graph">Code Graph</TabsTrigger>
+          <TabsTrigger value="policy">Merge Policy</TabsTrigger>
+          <TabsTrigger value="routing">Routing</TabsTrigger>
+          <TabsTrigger value="security">Security</TabsTrigger>
+          <TabsTrigger value="context">Context & Memory</TabsTrigger>
         </TabsList>
 
         <TabsContent value="reviews">
@@ -487,6 +564,219 @@ function SettingsForm({
               <form.AppField name="codeGraph.contextTokens">
                 {(field) => (
                   <field.SelectField label="Context token budget" options={CONTEXT_BUDGETS} />
+                )}
+              </form.AppField>
+            </Section>
+          </fieldset>
+        </TabsContent>
+
+        <TabsContent value="policy">
+          <fieldset disabled={!isAdmin} className="grid gap-6 lg:grid-cols-2">
+            <Section
+              title="Blocking findings"
+              description="A finding blocks the merge only when the reviewer backed it with enough evidence. Weaker blockers are kept as warnings."
+            >
+              <form.AppField name="blockingEvidence">
+                {(field) => (
+                  <field.SelectField
+                    label="Minimum evidence to block"
+                    options={BLOCKING_EVIDENCE}
+                  />
+                )}
+              </form.AppField>
+            </Section>
+            <Section
+              title="Auto-approval"
+              description="Approve pull requests the policy rates safe. Shadow mode reports the decision in the review without approving."
+            >
+              <form.AppField name="approval.mode">
+                {(field) => <field.SelectField label="Mode" options={APPROVAL_MODES} />}
+              </form.AppField>
+              <form.AppField name="approval.maxRisk">
+                {(field) => (
+                  <field.SelectField label="Highest merge risk allowed" options={RISK_LEVELS} />
+                )}
+              </form.AppField>
+              <form.AppField name="approval.minBlockingSeverity">
+                {(field) => (
+                  <field.SelectField
+                    label="Open findings at or above this severity prevent approval"
+                    options={SEVERITY_OPTIONS}
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="approval.maxChangedLines">
+                {(field) => <field.NumberField label="Most changed lines" min={0} max={100000} />}
+              </form.AppField>
+              <form.AppField name="approval.neverApprovePaths">
+                {(field) => (
+                  <field.TagListField
+                    label="Never approve changes to (globs)"
+                    placeholder=".github/workflows/**"
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="approval.neverApproveAuthors">
+                {(field) => (
+                  <field.TagListField
+                    label="Never approve pull requests from"
+                    placeholder="*[bot]"
+                  />
+                )}
+              </form.AppField>
+            </Section>
+          </fieldset>
+        </TabsContent>
+
+        <TabsContent value="routing">
+          <fieldset disabled={!isAdmin} className="grid gap-6 lg:grid-cols-2">
+            <Section
+              title="Labels"
+              description="Keep size/* and risk/* labels on reviewed pull requests."
+            >
+              <form.AppField name="routing.labels">
+                {(field) => <field.SwitchField label="Add size and risk labels" />}
+              </form.AppField>
+            </Section>
+            <Section
+              title="Reviewers and size"
+              description="On a pull request's first review, find people who know the changed code (CODEOWNERS, recent commits, and files that import it)."
+            >
+              <form.AppField name="routing.reviewers">
+                {(field) => (
+                  <field.SelectField label="Reviewer routing" options={REVIEWER_ROUTING} />
+                )}
+              </form.AppField>
+              <form.AppField name="routing.maxReviewers">
+                {(field) => (
+                  <field.NumberField label="Reviewers per pull request" min={1} max={10} />
+                )}
+              </form.AppField>
+              <form.AppField name="routing.splitNudgeLines">
+                {(field) => (
+                  <field.NumberField
+                    label="Suggest a split above this many changed lines"
+                    min={0}
+                    max={100000}
+                    description="0 turns the suggestion off."
+                  />
+                )}
+              </form.AppField>
+            </Section>
+          </fieldset>
+        </TabsContent>
+
+        <TabsContent value="security">
+          <fieldset disabled={!isAdmin} className="grid gap-6 lg:grid-cols-2">
+            <Section
+              title="Dependencies"
+              description="When a pull request changes a manifest or lockfile, look up the added versions."
+            >
+              <form.AppField name="security.dependencies">
+                {(field) => (
+                  <field.SwitchField
+                    label="Vulnerability and malware check (OSV)"
+                    description="Known advisories and malicious packages block the merge."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="security.blockOn">
+                {(field) => (
+                  <field.SelectField
+                    label="Block vulnerabilities at or above"
+                    options={SEVERITY_OPTIONS.filter((option) => option.value !== "info")}
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="security.supplyChain">
+                {(field) => (
+                  <field.SwitchField
+                    label="New dependency checks"
+                    description="Licenses, install scripts, and look-alike names of popular packages."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="security.licenseDeny">
+                {(field) => (
+                  <field.TagListField label="Denied licenses (SPDX)" placeholder="AGPL" />
+                )}
+              </form.AppField>
+              <form.AppField name="security.licenseAllow">
+                {(field) => (
+                  <field.TagListField
+                    label="Allowed licenses (empty = all not denied)"
+                    placeholder="MIT"
+                  />
+                )}
+              </form.AppField>
+            </Section>
+            <Section
+              title="Infrastructure as code"
+              description="Deterministic checks for Dockerfiles, Kubernetes, Terraform, and GitHub Actions."
+            >
+              <form.AppField name="security.iac">
+                {(field) => <field.SwitchField label="Scan changed IaC files" />}
+              </form.AppField>
+            </Section>
+          </fieldset>
+        </TabsContent>
+
+        <TabsContent value="context">
+          <fieldset disabled={!isAdmin} className="grid gap-6 lg:grid-cols-2">
+            <Section title="Instructions and research" description="Extra context reviews may use.">
+              <form.AppField name="agentInstructions">
+                {(field) => (
+                  <field.SwitchField
+                    label="Read coding-agent instructions"
+                    description="Use AGENTS.md, CLAUDE.md, GEMINI.md, .cursorrules, Copilot and Cursor rules files from the repository."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="research.mcp">
+                {(field) => (
+                  <field.SwitchField
+                    label="Query MCP servers"
+                    description="Call allowlisted tools on the MCP servers set up on the Integrations page."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="research.webSearch">
+                {(field) => (
+                  <field.SwitchField
+                    label="Search the web"
+                    description="Look up library docs and advisories with the search provider set up on the Integrations page."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="research.maxCalls">
+                {(field) => <field.NumberField label="Most lookups per review" min={1} max={10} />}
+              </form.AppField>
+            </Section>
+            <Section title="Memory" description="How cucabot learns rules from your team.">
+              <form.AppField name="memory.requireApproval">
+                {(field) => (
+                  <field.SwitchField
+                    label="Require approval for new rules"
+                    description="Learned rules wait on the Memory page until an admin approves them."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="memory.learnFromMissed">
+                {(field) => (
+                  <field.SwitchField
+                    label="Learn from issues reviewers caught"
+                    description="When a person's review thread is resolved, learn the rule cucabot missed."
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="memory.codeOwnerWeight">
+                {(field) => (
+                  <field.NumberField
+                    label="Code owner weight"
+                    min={1}
+                    max={5}
+                    description="How much more a lesson counts when a code owner of the file teaches it."
+                  />
                 )}
               </form.AppField>
             </Section>

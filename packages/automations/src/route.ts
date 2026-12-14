@@ -49,6 +49,13 @@ export type Action = Data.TaggedEnum<{
     readonly content: ReactionContent;
   };
   Reply: { readonly ref: RepoRef; readonly number: number; readonly body: string };
+  /** `@bot remember …`: stores a team rule (write access required). */
+  Remember: {
+    readonly ref: RepoRef;
+    readonly number: number;
+    readonly rule: string;
+    readonly author: string;
+  };
   NotifyWorking: {
     readonly ref: RepoRef;
     readonly number: number;
@@ -153,6 +160,16 @@ export const commandActions = (
           author: comment.author,
         }),
       ];
+    case "Remember":
+      return command.rule === ""
+        ? [
+            Action.Reply({
+              ref,
+              number,
+              body: `@${comment.author} tell me what to remember, e.g. \`remember we never log request bodies\`.`,
+            }),
+          ]
+        : [ack, Action.Remember({ ref, number, rule: command.rule, author: comment.author })];
     case "Fix":
       return comment.kind === "review"
         ? [
@@ -410,9 +427,12 @@ export const routeWebhook = (
       if (action === "resolved") {
         const ref = refOf(installation.id, repository);
         const rootId = commentIds[0];
+        const rootUser = thread.comments[0]?.user;
+        // A thread a person started is an issue the review missed: learn from it alone.
+        const humanRoot = rootUser !== undefined && rootUser !== null && rootUser.type !== "Bot";
         return [
           Action.SetFindingStatus({ commentIds, status: "resolved" }),
-          ...(commentIds.length >= 2 && rootId !== undefined
+          ...((commentIds.length >= 2 || humanRoot) && rootId !== undefined
             ? [
                 enqueue(
                   {

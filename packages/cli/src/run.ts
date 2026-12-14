@@ -522,11 +522,42 @@ export const runCli = async (argv: ReadonlyArray<string>): Promise<number> => {
     }
 
     case "pr": {
+      if (parsed.positionals[0] === "prompt") {
+        const prNumber = Number(parsed.positionals[1]);
+        if (!Number.isInteger(prNumber) || prNumber <= 0) {
+          throw new Error(`Usage: \`${BRAND.cliCommand} pr prompt <number> [--repo owner/name]\``);
+        }
+        const auth = requireAuth(serverOverride);
+        const api = createApi(auth.serverUrl, undefined, auth.token);
+        const scope = await resolveScope(
+          api,
+          stringFlag(parsed, "repo"),
+          stringFlag(parsed, "installation"),
+        );
+        if (scope.repoId === undefined) {
+          throw new Error("Could not resolve repository. Pass --repo owner/name.");
+        }
+        const result = await api.cliPrPrompt({
+          installationId: scope.installationId,
+          repoId: scope.repoId,
+          prNumber,
+        });
+        if (json) {
+          printJson(result);
+        } else if (result.prompt === null) {
+          process.stderr.write(`No open findings on PR #${result.prNumber}.\n`);
+          return 1;
+        } else {
+          // Prompt only on stdout so `claude "$(cucabot pr prompt 12)"` works.
+          print(result.prompt);
+        }
+        return 0;
+      }
       const action = parsePrAction(parsed.positionals[0]);
       const prNumber = Number(parsed.positionals[1]);
       if (action === undefined || !Number.isInteger(prNumber) || prNumber <= 0) {
         throw new Error(
-          `Usage: \`${BRAND.cliCommand} pr <review|summary|release-notes|compliance> <number> [--full]\``,
+          `Usage: \`${BRAND.cliCommand} pr <review|summary|release-notes|compliance|prompt> <number> [--full]\``,
         );
       }
       const auth = requireAuth(serverOverride);

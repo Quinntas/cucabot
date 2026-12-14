@@ -59,7 +59,9 @@ export const Route = createFileRoute("/_app/$installationId/memory")({
 
 /** Pure: which memories belong to a tab. */
 const inTab = (tab: MemoryTab) => (memory: MemoryView) =>
-  tab === "archived" ? memory.state === "archived" : memory.state !== "archived";
+  tab === "active"
+    ? memory.state !== "archived" && memory.state !== "pending"
+    : memory.state === tab;
 
 function useUpdateMemory() {
   const { installationId } = Route.useParams();
@@ -269,6 +271,40 @@ function MemoryActions({
 }) {
   const update = useUpdateMemory();
   const patch = (value: MemoryPatch) => update.mutate({ id: memory.id, patch: value });
+  if (memory.state === "pending") {
+    return (
+      <div className="flex justify-end gap-1 whitespace-nowrap">
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={!isAdmin || update.isPending}
+          onClick={() => patch({ approved: true })}
+        >
+          <CircleCheck className="size-3" />
+          Approve
+        </Button>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label="Reject"
+          title="Reject"
+          disabled={!isAdmin || update.isPending}
+          onClick={() => patch({ approved: false })}
+        >
+          <Ban className="size-3.5" />
+        </Button>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label="Edit memory"
+          disabled={!isAdmin}
+          onClick={() => onEdit(memory)}
+        >
+          <Pencil className="size-4" />
+        </Button>
+      </div>
+    );
+  }
   return (
     <div className="flex justify-end whitespace-nowrap">
       <DropdownMenu>
@@ -389,6 +425,28 @@ const memoryColumns = (
       header: "Seen",
       cell: ({ getValue }) => <span className="whitespace-nowrap tabular-nums">{getValue()}×</span>,
     }),
+    helper.accessor((memory) => memory.appliedCount ?? 0, {
+      id: "usage",
+      header: "Usage",
+      cell: ({ row }) => {
+        const confirmed = row.original.reinforcedCount ?? 0;
+        const dismissed = row.original.weakenedCount ?? 0;
+        return (
+          <div
+            className="flex flex-col whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground"
+            title="Reviews that used the rule · fixes that confirmed it · dismissals that went against it"
+          >
+            <span>{row.original.appliedCount ?? 0} used</span>
+            <span>
+              {confirmed} ✓ · {dismissed} ✗
+              {confirmed + dismissed === 0
+                ? ""
+                : ` · ${formatPercent(confirmed / (confirmed + dismissed))}`}
+            </span>
+          </div>
+        );
+      },
+    }),
     helper.accessor("lastSeenAt", {
       header: "Last seen",
       sortFn: "datetime",
@@ -416,7 +474,7 @@ const memoryColumns = (
   ]);
 
 const isMemoryTab = (value: string): value is MemoryTab =>
-  value === "active" || value === "archived";
+  value === "active" || value === "pending" || value === "archived";
 
 function MemoryPage() {
   const { installationId } = Route.useParams();
@@ -509,6 +567,9 @@ function MemoryPage() {
       >
         <TabsList>
           <TabsTrigger value="active">Active · {data.filter(inTab("active")).length}</TabsTrigger>
+          <TabsTrigger value="pending">
+            Pending approval · {data.filter(inTab("pending")).length}
+          </TabsTrigger>
           <TabsTrigger value="archived">
             Archived · {data.filter(inTab("archived")).length}
           </TabsTrigger>

@@ -1,11 +1,13 @@
 import { NotFoundError } from "@cucabot/core";
 import { Db, dbError, type DbError, memories } from "@cucabot/db";
 import type { Llm, LlmError } from "@cucabot/llm";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Clock, Context, Effect, Layer } from "effect";
 import {
+  confidenceAfter,
   confidenceFor,
   findMatch,
+  LOW_CONFIDENCE,
   type Memory,
   MemoryCandidates,
   type FixedFindingSignal,
@@ -13,6 +15,7 @@ import {
   proposeNorms,
   rankMemories,
   reinforcedMemories,
+  weakenedMemories,
 } from "./model.ts";
 
 export interface ActedFinding {
@@ -23,7 +26,15 @@ export interface ActedFinding {
   readonly body: string;
 }
 
-export interface LearnInput {
+/** How newly learned rules are stored. */
+export interface LearnOptions {
+  /** Observations each lesson counts as (CODEOWNERS owners count more). Default 1. */
+  readonly weight?: number;
+  /** New rules wait for an admin to approve them. */
+  readonly requireApproval?: boolean;
+}
+
+export interface LearnInput extends LearnOptions {
   readonly installationId: number;
   readonly repoId: number;
   readonly source: string;
@@ -37,7 +48,7 @@ export interface ThreadCommentInput {
   readonly body: string;
 }
 
-export interface LearnThreadInput {
+export interface LearnThreadInput extends LearnOptions {
   readonly installationId: number;
   readonly repoId: number;
   readonly source: string;
@@ -45,6 +56,8 @@ export interface LearnThreadInput {
   readonly diffHunk: string;
   readonly comments: ReadonlyArray<ThreadCommentInput>;
   readonly llm: Llm;
+  /** A person started the thread: an issue the bot missed. */
+  readonly missed?: boolean;
 }
 
 export interface CreateMemoryInput {
@@ -64,6 +77,19 @@ export interface MemoryPatch {
   readonly pinned?: boolean;
   readonly disabled?: boolean;
   readonly archived?: boolean;
+  /** Approve (true) or reject (false) a pending memory. */
+  readonly approved?: boolean;
+}
+
+export interface RememberInput {
+  readonly installationId: number;
+  readonly repoId: number;
+  readonly category: string;
+  readonly pattern: string;
+  readonly rationale: string;
+  readonly pathGlob: string | null;
+  readonly source: string;
+  readonly requireApproval: boolean;
 }
 
 const LEARNABLE = new Set(["bug", "security", "error-handling"]);
@@ -84,6 +110,10 @@ Look closely at the developer's replies and the original review comment:
 - Ignore trivial acknowledgements with no generalizable lesson ("lgtm", "typo fixed") or purely cosmetic nits.
 Each memory must be concise, codebase-specific, and phrased as a concrete rule a reviewer can check. Return an empty list when nothing generalizes.`;
 
+const MISSED_SYSTEM_PROMPT = `You distill a review comment that a human reviewer wrote (an issue the automated reviewer missed) into durable team knowledge.
+Capture what the reviewer caught as a concrete, codebase-specific rule an automated reviewer can check next time (bugs, security, error handling, performance, conventions the team enforces).
+Ignore questions, praise, and one-off nits. Return an empty list when nothing generalizes.`;
+
 const toMemory = (row: typeof memories.$inferSelect): Memory => ({
   id: row.id,
   repoId: row.repoId,
@@ -98,6 +128,10 @@ const toMemory = (row: typeof memories.$inferSelect): Memory => ({
   edited: row.edited,
   disabled: row.disabled,
   lastSeenAt: row.lastSeenAt,
+  source: row.source,
+  appliedCount: row.appliedCount,
+  reinforcedCount: row.reinforcedCount,
+  weakenedCount: row.weakenedCount,
 });
 
 export class Memories extends Context.Service<
@@ -117,6 +151,19 @@ export class Memories extends Context.Service<
       findings: ReadonlyArray<FixedFindingSignal>,
     ): Effect.Effect<number, DbError>;
     create?(input: CreateMemoryInput): Effect.Effect<string, DbError>;
+    /**
+     * Negative signal: findings the team dismissed take an observation away from the repo
+     * memories they match. A rule left with no support stops being used.
+     */
+    weaken(
+      installationId: number,
+      repoId: number,
+      findings: ReadonlyArray<FixedFindingSignal>,
+    ): Effect.Effect<number, DbError>;
+    /** Counts a review that used these memories (per-rule analytics). */
+    markApplied(ids: ReadonlyArray<string>): Effect.Effect<void, DbError>;
+    /** A rule someone asked cucabot to remember (`@cucabot remember …`). */
+    remember(input: RememberInput): Effect.Effect<string, DbError>;
     relevant(
       installationId: number,
       repoId: number,
@@ -174,11 +221,13 @@ export class Memories extends Context.Service<
         repoId: number,
         source: string,
         candidates: ReadonlyArray<(typeof MemoryCandidates.Type.memories)[number]>,
+        options: LearnOptions = {},
       ) =>
         Effect.gen(function* () {
           if (candidates.length === 0) {
             return 0;
           }
+          const weight = Math.max(1, options.weight ?? 1);
           const existing = yield* scoped(installationId, repoId);
           const now = new Date(yield* Clock.currentTimeMillis);
           yield* Effect.forEach(
@@ -193,17 +242,24 @@ export class Memories extends Context.Service<
                     pattern: candidate.pattern,
                     rationale: candidate.rationale,
                     pathGlob: candidate.pathGlob,
-                    confidence: confidenceFor(1),
+                    observations: weight,
+                    confidence: confidenceFor(weight),
+                    reinforcedCount: weight - 1,
+                    state: options.requireApproval === true ? "pending" : "active",
                     source,
                     lastSeenAt: now,
                   })
                 : db
                     .update(memories)
                     .set({
-                      observations: match.observations + 1,
-                      confidence: confidenceFor(match.observations + 1),
+                      observations: match.observations + weight,
+                      confidence: confidenceFor(match.observations + weight),
+                      reinforcedCount: sql`${memories.reinforcedCount} + ${weight}`,
                       lastSeenAt: now,
-                      state: match.state === "protected" ? "protected" : "active",
+                      state:
+                        match.state === "protected" || match.state === "pending"
+                          ? match.state
+                          : "active",
                     })
                     .where(eq(memories.id, match.id));
             },
@@ -233,6 +289,7 @@ export class Memories extends Context.Service<
           input.repoId,
           input.source,
           result.memories,
+          input,
         );
       });
 
@@ -258,6 +315,7 @@ export class Memories extends Context.Service<
           input.repoId,
           `${input.source} (dismissed)`,
           result.memories,
+          input,
         );
       });
 
@@ -277,11 +335,11 @@ export class Memories extends Context.Service<
           )
           .join("\n\n---\n\n");
         const result = yield* input.llm.generateObject({
-          name: "thread_review_memories",
+          name: input.missed === true ? "missed_issue_memories" : "thread_review_memories",
           schema: MemoryCandidates,
-          system: THREAD_SYSTEM_PROMPT,
+          system: input.missed === true ? MISSED_SYSTEM_PROMPT : THREAD_SYSTEM_PROMPT,
           prompt: [
-            `Resolved review thread on ${input.source} (${input.path}):`,
+            `${input.missed === true ? "Review comment a person left (resolved)" : "Resolved review thread"} on ${input.source} (${input.path}):`,
             input.diffHunk.trim() === "" ? "" : `Diff hunk:\n\`\`\`diff\n${input.diffHunk}\n\`\`\``,
             `Conversation:\n${conversation}`,
           ]
@@ -291,8 +349,9 @@ export class Memories extends Context.Service<
         return yield* persistCandidates(
           input.installationId,
           input.repoId,
-          input.source,
+          input.missed === true ? `${input.source} (missed by review)` : input.source,
           result.memories,
+          input,
         );
       });
 
@@ -322,6 +381,7 @@ export class Memories extends Context.Service<
                 // confidence expression reads the pre-update row, like confidenceFor.
                 observations: sql`${memories.observations} + 1`,
                 confidence: sql`greatest(${memories.confidence}, 1 - power(0.5, greatest(1, ${memories.observations} + 1)))`,
+                reinforcedCount: sql`${memories.reinforcedCount} + 1`,
                 lastSeenAt: now,
                 ...(memory.state === "protected" ? {} : { state: "active" as const }),
               })
@@ -330,6 +390,96 @@ export class Memories extends Context.Service<
         ).pipe(Effect.mapError(dbError));
         return matched.length;
       });
+
+      const weaken = Effect.fn("Memories.weaken")(function* (
+        installationId: number,
+        repoId: number,
+        findings: ReadonlyArray<FixedFindingSignal>,
+      ) {
+        if (findings.length === 0) {
+          return 0;
+        }
+        const repoMemories = (yield* scoped(installationId, repoId)).filter(
+          (memory) => memory.repoId === repoId,
+        );
+        const matched = weakenedMemories(findings, repoMemories);
+        yield* Effect.forEach(
+          matched,
+          (memory) => {
+            const kept = memory.state === "protected";
+            const observations = Math.max(0, memory.observations - 1);
+            const confidence = confidenceAfter(observations);
+            return db
+              .update(memories)
+              .set({
+                weakenedCount: sql`${memories.weakenedCount} + 1`,
+                // People own protected rules: count the signal but leave the rule alone.
+                ...(kept
+                  ? {}
+                  : {
+                      observations: sql`greatest(0, ${memories.observations} - 1)`,
+                      confidence,
+                      ...(confidence < LOW_CONFIDENCE ? { state: "low_confidence" as const } : {}),
+                    }),
+              })
+              .where(eq(memories.id, memory.id));
+          },
+          { discard: true },
+        ).pipe(Effect.mapError(dbError));
+        return matched.length;
+      });
+
+      const markApplied = (ids: ReadonlyArray<string>) =>
+        ids.length === 0
+          ? Effect.void
+          : db
+              .update(memories)
+              .set({ appliedCount: sql`${memories.appliedCount} + 1` })
+              .where(inArray(memories.id, [...ids]))
+              .pipe(Effect.asVoid, Effect.mapError(dbError));
+
+      const remember = (input: RememberInput) =>
+        Effect.gen(function* () {
+          const existing = yield* scoped(input.installationId, input.repoId);
+          const match = findMatch(input, existing);
+          const now = new Date(yield* Clock.currentTimeMillis);
+          if (match !== undefined) {
+            yield* db
+              .update(memories)
+              .set({
+                observations: match.observations + 2,
+                confidence: confidenceFor(match.observations + 2),
+                reinforcedCount: sql`${memories.reinforcedCount} + 1`,
+                lastSeenAt: now,
+                disabled: false,
+                ...(match.state === "archived" || match.state === "low_confidence"
+                  ? { state: input.requireApproval ? ("pending" as const) : ("active" as const) }
+                  : {}),
+              })
+              .where(eq(memories.id, match.id))
+              .pipe(Effect.mapError(dbError));
+            return match.id;
+          }
+          const [row] = yield* db
+            .insert(memories)
+            .values({
+              installationId: input.installationId,
+              repoId: input.repoId,
+              category: input.category,
+              pattern: input.pattern,
+              rationale: input.rationale,
+              pathGlob: input.pathGlob,
+              // Someone asked for it explicitly: start with the weight of two observations.
+              observations: 2,
+              confidence: confidenceFor(2),
+              state: input.requireApproval ? "pending" : "active",
+              source: input.source,
+              lastSeenAt: now,
+            })
+            .returning({ id: memories.id })
+            .pipe(Effect.mapError(dbError));
+          return row?.id ?? "";
+        });
 
       const create = (input: CreateMemoryInput) =>
         db
@@ -383,6 +533,10 @@ export class Memories extends Context.Service<
             ...(patch.archived === false
               ? { state: "active" as const, lastSeenAt: new Date() }
               : {}),
+            ...(patch.approved === true
+              ? { state: "active" as const, lastSeenAt: new Date() }
+              : {}),
+            ...(patch.approved === false ? { state: "archived" as const } : {}),
           })
           .where(and(eq(memories.installationId, installationId), eq(memories.id, id)))
           .pipe(Effect.asVoid, Effect.mapError(dbError));
@@ -521,6 +675,9 @@ export class Memories extends Context.Service<
         learnFromDismissed,
         learnFromThread,
         reinforce,
+        weaken,
+        markApplied,
+        remember,
         create,
         relevant,
         list,

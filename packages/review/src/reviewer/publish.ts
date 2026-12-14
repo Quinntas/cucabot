@@ -2,7 +2,9 @@
 import { BRAND } from "@cucabot/contract";
 import type { PullRequest } from "@cucabot/github";
 import { Cause, Effect, Option, Predicate } from "effect";
+import type { DependencyFinding } from "@cucabot/security";
 import type { PreparedFinding } from "../finding.ts";
+import type { ApprovalDecision, MergeRisk } from "../policy.ts";
 import { buildCheckRunOutput, draftComments } from "../render.ts";
 import type { FindingRow } from "../ReviewStore.ts";
 import { reviewEvent, type Verdict } from "../verdict.ts";
@@ -57,6 +59,7 @@ export const postReview = (
   body: string,
   prepared: ReadonlyArray<PreparedFinding>,
   verdict: Verdict,
+  approval?: ApprovalDecision,
 ) =>
   Effect.gen(function* () {
     const renderOptions = {
@@ -74,7 +77,7 @@ export const postReview = (
       ),
       renderOptions,
     );
-    const event = reviewEvent(verdict, request.config.reviews);
+    const event = reviewEvent(verdict, request.config.reviews, approval);
     const create = (mode: "full" | "single-line" | "body-only") =>
       withPublishLock(
         request,
@@ -200,6 +203,10 @@ export const publishCheck = (
   reviewedFiles: number,
   checkRunId: Option.Option<number>,
   detailsUrl?: string,
+  extras: {
+    readonly risk?: MergeRisk;
+    readonly dependencyFindings?: ReadonlyArray<DependencyFinding>;
+  } = {},
 ) => {
   const output = buildCheckRunOutput({
     verdict,
@@ -207,6 +214,7 @@ export const publishCheck = (
     secrets,
     reviewedFiles,
     ...(detailsUrl === undefined ? {} : { detailsUrl }),
+    ...extras,
   });
   const input = {
     name: BRAND.displayName,

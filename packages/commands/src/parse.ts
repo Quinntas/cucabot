@@ -9,6 +9,7 @@ export type Command = Data.TaggedEnum<{
   Fix: { readonly instruction: string };
   Help: {};
   Ask: { readonly question: string };
+  Remember: { readonly rule: string };
 }>;
 
 export const Command = Data.taggedEnum<Command>();
@@ -60,6 +61,7 @@ const RULES: ReadonlyArray<{
     pattern: /^(?:apply (?:this |the )?fix|fix (?:this|it)|fix\b)[\s:,-]*/i,
     build: (rest) => Command.Fix({ instruction: rest }),
   },
+  { pattern: /^remember(?: that)?\b[\s:,-]*/i, build: (rest) => Command.Remember({ rule: rest }) },
   { pattern: /^help\b/i, build: () => Command.Help() },
 ];
 
@@ -84,5 +86,6 @@ export const helpText = (slug: string): string =>
     `| \`@${slug} release notes\` | Draft release notes grouped into features, improvements and fixes |`,
     `| \`@${slug} compliance\` | Run a SOC 2 compliance scan of the diff |`,
     `| \`@${slug} fix this\` (reply to a review comment) | Commit a fix for that comment |`,
+    `| \`@${slug} remember <rule>\` | Teach a team rule for future reviews (needs write access) |`,
     `| \`@${slug} <question>\` | Ask about this PR, the codebase or past decisions |`,
   ].join("\n");

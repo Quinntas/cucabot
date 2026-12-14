@@ -2,6 +2,7 @@ import type { ReviewSettings, Sensitivity } from "@cucabot/config";
 import { similarity } from "@cucabot/core";
 import { type ChangedFile, commentableLines } from "@cucabot/github";
 import {
+  evidenceRank,
   findingFingerprint,
   legacyFindingFingerprint,
   matchesPriorFinding,
@@ -29,6 +30,9 @@ const clamp = (value: number) => Math.min(1, Math.max(0, value));
 export const passesThreshold = (finding: ReviewFinding, sensitivity: Sensitivity): boolean => {
   const threshold = THRESHOLDS[sensitivity];
   const important = finding.blocker || finding.category === "security";
+  if (finding.evidence === "speculative" && sensitivity !== "high") {
+    return false;
+  }
   return (
     clamp(finding.confidence) >= threshold.minConfidence &&
     (important || SEVERITY_RANK[finding.severity] >= SEVERITY_RANK[threshold.minSeverity]) &&
@@ -119,6 +123,23 @@ export interface PostProcessInput {
 const ANCHOR_RADIUS = 3;
 
 /**
+ * Pure: a blocker needs evidence at least as strong as `blockingEvidence`. Weaker ones are
+ * kept as regular findings (critical becomes high) so a guess never blocks a merge.
+ */
+export const applyEvidenceGate = (
+  finding: ReviewFinding,
+  blockingEvidence: ReviewSettings["blockingEvidence"],
+): ReviewFinding =>
+  evidenceRank(finding.evidence) <= evidenceRank(blockingEvidence) ||
+  (!finding.blocker && finding.severity !== "critical")
+    ? finding
+    : {
+        ...finding,
+        blocker: false,
+        severity: finding.severity === "critical" ? "high" : finding.severity,
+      };
+
+/**
  * Pure: filters by sensitivity and muted categories (blockers, security and critical findings
  * always pass), drops dismissed issues, de-duplicates, validates
  * spans & suggestions so shifted anchors never corrupt code, anchors every finding
@@ -130,6 +151,7 @@ export const postProcess = (input: PostProcessInput): ReadonlyArray<PreparedFind
   const prior = input.priorFindings ?? [];
   const prepared = dedupe(
     input.findings
+      .map((finding) => applyEvidenceGate(finding, input.settings.blockingEvidence))
       .filter((finding) => lineIndex.has(finding.path))
       .filter((finding) => passesThreshold(finding, input.settings.sensitivity))
       .filter(

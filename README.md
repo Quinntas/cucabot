@@ -18,16 +18,20 @@ and Agent Skill.
 | --- | --- |
 | **Per-repo opt-in & scoping** | Repositories are opt-in (off by default); configure settings, models, guidelines, memory, and integrations org-wide or per-repository via the sidebar scope picker, with copy-between-repos for memory and guidelines |
 | **Reviews** | Full PR reviews (batched by LLM token budget, with configurable file, line and comment limits for very large PRs) · auto review on open (optional on push / draft / after CI) · multi-pass (correctness, security, design) · severity + blocker + confidence · committable suggestions · **Ready to Merge / Needs Changes** · checkbox re-review · optional approve / request changes · GitHub check run |
+| **Evidence & merge policy** | Every finding carries an evidence grade (`reproduced` / `traced` / `likely` / `possible` / `speculative`); only blockers at or above `reviews.blockingEvidence` block the merge · merge risk score (low / medium / high) from size, sensitive paths, open findings, and dependency alerts · policy auto-approve (`approval.mode`: `off` / `shadow` / `on`) with severity, risk, path, author, and size limits, never approving the author's own PR |
+| **Hand off to a coding agent** | Every review with open findings includes a copyable **fix-all prompt** for Claude Code, Codex, or Cursor (also on the review page and via `cucabot pr prompt <n>`) |
+| **Routing** | Optional `size/*` and `risk/*` labels · reviewer suggestions or requests from CODEOWNERS, git history, and code-graph dependents · split suggestion for very large PRs (suggestions come on the first review and don't ping anyone) |
 | **Summaries** | Sticky Optibot-style PR summaries (`basic` default, optional `detailed` walkthrough) |
 | **Noise control & threads** | Sensitivity (`low`/`medium`/`high`) · skip globs · excluded labels/users · resolve a thread or react 👎 to dismiss · suppress repeated issues · outside-diff findings · optional automatic follow-up replies in the same review thread (`reviews.replyToThreads`) |
 | **Code graph** | tree-sitter (TS/TSX/JS/Python/Go/Java/Rust/C#/C/C++/PHP/Ruby) symbols, imports, calls, heritage, test links · incremental re-index on push · callers, outbound definitions, import dependents, and related tests injected into every review · the dashboard lists languages it can't graph yet (Kotlin, Swift, …), which are still reviewed |
-| **Guidelines** | Directory-scoped `REVIEW.md` (deeper wins) · file-pattern instructions · org-wide or per-repo shared rules repo (owner / pick / excluded) · read from the base branch only |
-| **Review memory** | Learns immediately when a review thread with replies is resolved (even if the PR is never merged) and from fixed findings on merged PRs · findings fixed in a later push reinforce the memories behind them · confidence grows with repetition · aging / archived / protected lifecycle · org-wide norms promoted from ≥2 repos |
+| **Guidelines** | Directory-scoped `REVIEW.md` (deeper wins) · instruction files written for other AI tools (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, Cursor / Claude / Windsurf rules, Copilot instructions) · file-pattern instructions · org-wide or per-repo shared rules repo (owner / pick / excluded) · read from the base branch only |
+| **Review memory** | Learns immediately when a review thread with replies is resolved (even if the PR is never merged) and from fixed findings on merged PRs · findings fixed in a later push reinforce the memories behind them · confidence grows with repetition · aging / archived / protected lifecycle · org-wide norms promoted from ≥2 repos · optional approval queue for new rules · lessons from CODEOWNERS owners weigh more · learns from bugs human reviewers caught that the bot missed · dismissals weaken the rules behind them · per-rule usage and hit rate · `@cucabot remember <rule>` |
+| **External context** | Optional MCP servers (tool allowlist per server) and web search (Brave or Tavily) consulted before the review; results are passed to the reviewer as untrusted reference · MCP URLs that resolve to loopback or private networks are refused unless `RESEARCH_ALLOW_PRIVATE_NETWORKS=true` (self-hosted) |
 | **Agents** | CI fixer (logs → root cause → minimal patch → commit) · review fixer (`fix this`) · weekly Dependabot/Renovate bundle · release notes · SOC 2 compliance scan · PR thread Q&A |
-| **Security** | Deterministic secret scanner on added lines (provider tokens, keys, connection strings, high-entropy assignments) |
+| **Security** | Deterministic secret scanner on added lines (provider tokens, keys, connection strings, high-entropy assignments) · OSV vulnerability and malware lookup for added or upgraded dependencies · license deny / allow gate · install-script and typosquat checks on new packages · IaC rules for Dockerfiles, Kubernetes, Terraform, and GitHub Actions |
 | **Integrations** | Jira issue-key validation · ClickUp task validation · Notion PR summary sync · weekly Slack digest |
 | **CLI & Agent Skill** | Thin Bun client with browser-once login (90-day token) for local reviews, summaries, security scans, code-graph impact, codebase Q&A, remote PR commands, and repo enable/disable |
-| **Insights & orgs** | PR cycle time, activity log, contributors, finding acceptance rate by category and severity with calibration suggestions (mute noisy categories, adjust sensitivity), agent runs, model usage, and organization member management |
+| **Insights & orgs** | PR cycle time, activity log, contributors, **resolution rate** (was each finding actually fixed by merge, checked against the final code), finding acceptance rate by category and severity with calibration suggestions (mute noisy categories, adjust sensitivity), agent runs, model usage, and organization member management |
 | **Operations** | Monthly LLM spend cap with a warning banner (switch to the fast model or pause when over) · `/health` and Prometheus `/metrics` · webhook delivery list with redeliver · hourly and startup catch-up of missed pull request events · rate limits on CLI LLM calls and bad webhook signatures · audit log of settings, secret, credential, member, and repository changes |
 
 ## PR Commands
@@ -38,6 +42,7 @@ and Agent Skill.
 | `@cucabot full review` / check `re-review this PR` box | Review the whole PR |
 | `@cucabot summary` | Regenerate the sticky summary |
 | `@cucabot release notes` | Generate features / improvements / fixes / breaking notes |
+| `@cucabot remember <rule>` | Teach a repository rule (write access required; may wait for approval) |
 | `@cucabot compliance` | Run a security / SOC 2 compliance scan of the diff |
 | `@cucabot fix this` (reply to a review comment) | Commit the fix to the PR branch |
 | `@cucabot <question>` | Answer using the thread, diff, code graph, and team memory |
@@ -90,6 +95,9 @@ cucabot repos list
 cucabot enable Quinntas/cucabot
 cucabot disable Quinntas/cucabot
 cucabot pr review 42
+
+# Hand every open finding on PR 42 to a coding agent
+claude "$(cucabot pr prompt 42)"
 
 # Mint a headless CI token
 cucabot setup ci --label "GitHub Actions" --ttl 180
@@ -273,13 +281,14 @@ cucabot to monitor. Use the **Scope** selector in the sidebar to switch between 
 | Page | Purpose |
 | --- | --- |
 | **Overview** | First-run checklist · KPIs (7/14/30/90d): PRs, time to first review/merge, findings, acceptance rate, severity/category breakdown, contributors · severity calibration with one-click suggestions |
+| **Impact** | Resolution rate, blockers fixed, findings shipped unaddressed, raised-vs-fixed trend, breakdown by severity and category, recent fixes, and learned-rule hit rates |
 | **Activity** | Live feed of review, summary, Q&A, memory, CI fix, and indexing runs |
 | **Repositories** | Opt-in enable/disable toggle per repo, code-graph status, manual re-index, and **Dry run**: review any past or open PR with the current settings without posting to GitHub |
-| **Settings** | Reviews (triggers, sensitivity, approvals, thread follow-ups), exclusions, agents & summaries, code graph (org or per-repo) |
+| **Settings** | Reviews (triggers, sensitivity, approvals, thread follow-ups), exclusions, agents & summaries, code graph, merge policy, routing, security, context & memory (org or per-repo) |
 | **Models** | Connect GitHub/Google accounts, add API keys or account credentials, pick review & fast models and their effort / fast mode (org or per-repo) |
 | **Guidelines** | Shared rules repo, rule modes (`pick` / `always` / `excluded`), copy rules across repos |
-| **Memory** | Learned repo & org-norm patterns: edit, pin, disable, archive, or copy across repos |
-| **Integrations** | Jira, ClickUp, Notion, and Slack settings & encrypted secrets (org or per-repo) |
+| **Memory** | Learned repo & org-norm patterns: approve pending rules, edit, pin, disable, archive, or copy across repos, with per-rule usage and hit rate |
+| **Integrations** | Jira, ClickUp, Notion, Slack, web search, and MCP server settings & encrypted secrets (org or per-repo) |
 | **Members** | Invite team members and manage admin/member roles |
 | **Operations** | Monthly LLM spend and cap, recent webhook deliveries with redeliver, and the audit log |
 | **CLI Tokens** | Personal and CI token management |
@@ -311,12 +320,14 @@ Read from the repository's base branch. Overrides org defaults and per-repo dash
     "maxFiles": 150, // files reviewed per pass
     "maxFileLines": 2000, // files with more changed lines are skipped (usually generated)
     "maxTotalLines": 15000, // changed-line budget per pass
-    "maxComments": 30 // inline comments; blockers and the most severe findings go first
+    "maxComments": 30, // inline comments; blockers and the most severe findings go first
+    "blockingEvidence": "traced" // weakest evidence a blocker needs: "reproduced" | "traced" | "likely"
   },
   "summary": { "auto": true, "level": "basic" },
   "guidelines": {
     "files": [],
     "autoDetect": ["**/REVIEW.md"],
+    "agentInstructions": true, // also read AGENTS.md, CLAUDE.md, GEMINI.md, .cursorrules, Copilot instructions
     "patterns": [{ "pattern": "**/migrations/*.sql", "instructions": "No destructive migrations." }]
   },
   "models": { "review": "anthropic:claude-sonnet-4-6", "fast": "claude-haiku-4-5" },
@@ -333,7 +344,26 @@ Read from the repository's base branch. Overrides org defaults and per-repo dash
     "slackDigest": false,
     "clickupValidation": false,
     "notionSync": false
-  }
+  },
+  "approval": {
+    "mode": "off", // "shadow" records the decision without approving; "on" approves
+    "maxRisk": "low",
+    "minBlockingSeverity": "medium",
+    "neverApprovePaths": ["**/auth/**", "**/migrations/**", ".github/workflows/**"], // defaults include more
+    "neverApproveAuthors": ["*[bot]"],
+    "maxChangedLines": 400
+  },
+  "routing": { "labels": false, "reviewers": "off", "maxReviewers": 2, "splitNudgeLines": 1000 },
+  "security": {
+    "dependencies": true,
+    "supplyChain": true,
+    "iac": true,
+    "blockOn": "critical",
+    "licenseDeny": ["AGPL", "SSPL", "BUSL"],
+    "licenseAllow": []
+  },
+  "research": { "mcp": false, "webSearch": false, "maxCalls": 4 },
+  "memory": { "requireApproval": false, "codeOwnerWeight": 2, "learnFromMissed": true }
 }
 ```
 

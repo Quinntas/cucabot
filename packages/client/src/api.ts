@@ -20,6 +20,8 @@ import {
   CliGraphImpactResponse,
   CliPrActionInput,
   CliPrActionResponse,
+  CliPrPromptInput,
+  CliPrPromptResponse,
   CliResolvedRepoView,
   CliResolveRepoInput,
   CliReviewInput,
@@ -46,6 +48,7 @@ import {
   MembersResponse,
   MemoryPatch,
   MemoryView,
+  ImpactView,
   OverviewView,
   PlanErrorPayload,
   ReconcileCheckoutInput,
@@ -351,6 +354,8 @@ export const createApi = (
 
     insights: (id: number, days: number, repoId?: number) =>
       request(OverviewView, `${installation(id)}/insights`, { query: { days, repoId } }),
+    impact: (id: number, days: number, repoId?: number) =>
+      request(ImpactView, `${installation(id)}/impact`, { query: { days, repoId } }),
     runs: (id: number, kind: AgentRunKind | undefined, limit: number, repoId?: number) =>
       request(Schema.Array(RunView), `${installation(id)}/runs`, {
         query: { kind, limit, repoId },
@@ -415,6 +420,11 @@ export const createApi = (
       request(CliGraphImpactResponse, "/api/cli/graph/impact", {
         method: "POST",
         body: encode(CliGraphImpactInput, input),
+      }),
+    cliPrPrompt: (input: CliPrPromptInput) =>
+      request(CliPrPromptResponse, "/api/cli/pr/prompt", {
+        method: "POST",
+        body: encode(CliPrPromptInput, input),
       }),
     cliTriggerPr: (input: CliPrActionInput) =>
       request(CliPrActionResponse, "/api/cli/pr", {

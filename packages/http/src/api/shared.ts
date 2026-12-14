@@ -4,8 +4,11 @@ import { CodeGraph } from "@cucabot/code-graph";
 import { AppConfig } from "@cucabot/config";
 import {
   AgentRunKind,
+  ApprovalDecisionView,
   ConnectProviderId,
+  DependencyFindingView,
   LlmUsageView,
+  MergeRiskView,
   type PlanFeatureKey,
   ReviewOmittedFile,
 } from "@cucabot/contract";
@@ -119,6 +122,7 @@ export const StoredFindingDetail = Schema.Struct({
     Schema.Literals(["inline", "outside-diff", "suppressed", "overflow"]),
   ),
   commentId: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  evidence: Schema.optionalKey(Schema.String),
 });
 
 export const StoredSecretDetail = Schema.Struct({
@@ -158,6 +162,10 @@ export const StoredReviewDetails = Schema.Struct({
   usage: Schema.optionalKey(LlmUsageView),
   secrets: Schema.optionalKey(Schema.Array(StoredSecretDetail)),
   findings: Schema.optionalKey(Schema.Array(StoredFindingDetail)),
+  risk: Schema.optionalKey(MergeRiskView),
+  approval: Schema.optionalKey(ApprovalDecisionView),
+  dependencyFindings: Schema.optionalKey(Schema.Array(DependencyFindingView)),
+  fixAllPrompt: Schema.optionalKey(Schema.String),
 });
 export const decodeStoredReviewDetails = Schema.decodeUnknownOption(StoredReviewDetails);
 
@@ -270,7 +278,8 @@ export const newlyEnabledGatedFeatures = (
   return [...nextFeatures].filter((feature) => !prevFeatures.has(feature));
 };
 
-export const secretFeatureFor = (name: SecretName): PlanFeatureKey => {
+/** The plan feature a secret belongs to; `undefined` when no plan gates it. */
+export const secretFeatureFor = (name: SecretName): PlanFeatureKey | undefined => {
   switch (name) {
     case "jira_token":
       return "jiraIntegration";
@@ -280,6 +289,13 @@ export const secretFeatureFor = (name: SecretName): PlanFeatureKey => {
       return "notionIntegration";
     case "slack_webhook_url":
       return "slackDigest";
+    case "web_search_key":
+    case "mcp_token_1":
+    case "mcp_token_2":
+    case "mcp_token_3":
+    case "mcp_token_4":
+    case "mcp_token_5":
+      return undefined;
   }
 };
 

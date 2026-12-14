@@ -1,4 +1,4 @@
-import type { CliFileSnapshot } from "@cucabot/contract";
+import { agentInstructionCandidates, type CliFileSnapshot } from "@cucabot/contract";
 import { Option } from "effect";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -255,12 +255,22 @@ export const readFileSnapshots = (
   return snapshots;
 };
 
-/** Collects `REVIEW.md` files from repo root and ancestor directories of changed paths. */
+/**
+ * Collects `REVIEW.md` and other AI tools' instruction files (`AGENTS.md`, `CLAUDE.md`, …)
+ * from the repo root and ancestor directories of changed paths. The server decides
+ * which ones apply.
+ */
 export const readLocalInstructionFiles = (
   root: string,
   changedPaths: ReadonlyArray<string>,
+  agentInstructions = true,
 ): ReadonlyArray<CliFileSnapshot> => {
-  const candidates = new Set<string>(["REVIEW.md"]);
+  const candidates = new Set<string>([
+    "REVIEW.md",
+    ...(agentInstructions
+      ? agentInstructionCandidates(changedPaths.filter(isSafeRepoRelativePath))
+      : []),
+  ]);
   for (const path of changedPaths) {
     if (!isSafeRepoRelativePath(path)) {
       continue;

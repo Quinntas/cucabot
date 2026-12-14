@@ -163,6 +163,10 @@ export const PR_COMMANDS = [
     effect: "Draft features, fixes, and breaking notes",
   },
   {
+    command: `@${BRAND.botAlias} remember <rule>`,
+    effect: "Teach the team a rule that every review follows",
+  },
+  {
     command: `@${BRAND.botAlias} <question>`,
     effect: "Answer with diff, code graph, and team memory",
   },

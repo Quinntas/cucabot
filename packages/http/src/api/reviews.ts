@@ -46,6 +46,20 @@ export const ReviewRoutes = Layer.effectDiscard(
 
     yield* router.add(
       "GET",
+      "/api/installations/:id/impact",
+      respond(
+        Effect.gen(function* () {
+          const { params } = yield* authorize(InstallationParams);
+          const query = yield* HttpServerRequest.schemaSearchParams(InsightsQuery);
+          const requested = Math.min(365, Math.max(1, query.days ?? 90));
+          const { days } = yield* entitlements.clampInsightsDays(params.id, requested);
+          return yield* insights.impact(params.id, days, query.repoId);
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "GET",
       "/api/installations/:id/runs",
       respond(
         Effect.gen(function* () {
@@ -132,6 +146,7 @@ export const ReviewRoutes = Layer.effectDiscard(
                       : { agentPrompt: finding.agentPrompt }),
                     placement: finding.placement ?? ("inline" as const),
                     status: statusByFingerprint.get(fp) ?? ("open" as const),
+                    ...(finding.evidence === undefined ? {} : { evidence: finding.evidence }),
                     commentId: finding.commentId ?? commentByFingerprint.get(fp) ?? null,
                   };
                 })
@@ -175,6 +190,7 @@ export const ReviewRoutes = Layer.effectDiscard(
             open: visible.filter((f) => f.status === "open").length,
             fixed: visible.filter((f) => f.status === "fixed" || f.status === "resolved").length,
             dismissed: visible.filter((f) => f.status === "dismissed").length,
+            unaddressed: visible.filter((f) => f.status === "unaddressed").length,
           };
           const avgConfidence =
             visible.length === 0
@@ -249,6 +265,12 @@ export const ReviewRoutes = Layer.effectDiscard(
             resolvedTitles: details.resolvedTitles ?? [],
             secrets,
             findings: normalizedFindings,
+            ...(details.risk === undefined ? {} : { risk: details.risk }),
+            ...(details.approval === undefined ? {} : { approval: details.approval }),
+            ...(details.dependencyFindings === undefined
+              ? {}
+              : { dependencyFindings: details.dependencyFindings }),
+            ...(details.fixAllPrompt === undefined ? {} : { fixAllPrompt: details.fixAllPrompt }),
           };
         }),
       ),

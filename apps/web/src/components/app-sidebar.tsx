@@ -55,9 +55,10 @@ import {
   RefreshCw,
   Settings2,
   Shield,
+  Target,
   Terminal,
-  type LucideIcon,
   Users,
+  type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PlanTierBadge } from "#components/billing-banner";
@@ -79,7 +80,8 @@ type NavPath =
   | "/$installationId/cli"
   | "/$installationId/docs"
   | "/$installationId/billing"
-  | "/$installationId/operations";
+  | "/$installationId/operations"
+  | "/$installationId/impact";
 
 interface NavItem {
   readonly to: NavPath;
@@ -93,6 +95,7 @@ const NAV: ReadonlyArray<{ readonly label: string; readonly items: ReadonlyArray
     label: "Insights",
     items: [
       { to: "/$installationId", label: "Overview", icon: LayoutDashboard, scoped: true },
+      { to: "/$installationId/impact", label: "Impact", icon: Target, scoped: true },
       { to: "/$installationId/activity", label: "Activity", icon: Activity, scoped: true },
       { to: "/$installationId/code-graph", label: "Code Graph", icon: Network, scoped: true },
     ],

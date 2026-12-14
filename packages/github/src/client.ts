@@ -3,6 +3,7 @@ import type { GitHubError } from "./errors.ts";
 import type { RequestOptions, Rest } from "./rest.ts";
 import {
   CheckRun,
+  CollaboratorPermission,
   Commit,
   Comparison,
   Created,
@@ -405,6 +406,74 @@ export const makeGitHubClient = (rest: Rest) => {
       200,
     );
 
+  /** Adds labels to an issue or pull request (creating missing labels with GitHub's default color). */
+  const addLabels = (coordinates: RepoCoordinates, number: number, labels: ReadonlyArray<string>) =>
+    rest.noContent({
+      method: "POST",
+      path: `${repoPath(coordinates)}/issues/${number}/labels`,
+      body: { labels },
+    });
+
+  const removeLabel = (coordinates: RepoCoordinates, number: number, label: string) =>
+    rest
+      .noContent({
+        method: "DELETE",
+        path: `${repoPath(coordinates)}/issues/${number}/labels/${encodeURIComponent(label)}`,
+        retry: false,
+      })
+      .pipe(
+        Effect.catchIf(
+          (error) => error.status === 404,
+          () => Effect.void,
+        ),
+      );
+
+  /** Creates a repository label; an existing label (422) is left as it is. */
+  const ensureLabel = (
+    coordinates: RepoCoordinates,
+    label: { readonly name: string; readonly color: string; readonly description: string },
+  ) =>
+    rest
+      .noContent({
+        method: "POST",
+        path: `${repoPath(coordinates)}/labels`,
+        body: label,
+        retry: false,
+      })
+      .pipe(
+        Effect.catchIf(
+          (error) => error.status === 422,
+          () => Effect.void,
+        ),
+      );
+
+  const requestReviewers = (
+    coordinates: RepoCoordinates,
+    number: number,
+    reviewers: ReadonlyArray<string>,
+  ) =>
+    rest.noContent({
+      method: "POST",
+      path: `${repoPath(coordinates)}/pulls/${number}/requested_reviewers`,
+      body: { reviewers },
+      retry: false,
+    });
+
+  /** Recent commits touching a path on the default branch (newest first). */
+  const listCommitsForPath = (coordinates: RepoCoordinates, path: string, perPage = 30) =>
+    rest.json(Schema.Array(Commit), {
+      path: `${repoPath(coordinates)}/commits`,
+      query: { path, per_page: Math.min(100, Math.max(1, perPage)) },
+    });
+
+  /** A user's permission on the repository (`admin`, `maintain`, `write`, `triage`, `read`, `none`). */
+  const getCollaboratorPermission = (coordinates: RepoCoordinates, username: string) =>
+    rest
+      .json(CollaboratorPermission, {
+        path: `${repoPath(coordinates)}/collaborators/${encodeURIComponent(username)}/permission`,
+      })
+      .pipe(Effect.map((result) => result.permission));
+
   const createCheckRun = (
     coordinates: RepoCoordinates,
     input: CheckRunInput,
@@ -707,6 +776,12 @@ export const makeGitHubClient = (rest: Rest) => {
     deleteIssueComment,
     addReaction,
     listReactions,
+    addLabels,
+    removeLabel,
+    ensureLabel,
+    requestReviewers,
+    listCommitsForPath,
+    getCollaboratorPermission,
     createCheckRun,
     listInProgressChecks,
     updateCheckRun,

@@ -45,6 +45,7 @@ export const MemoryState = Schema.Literals([
   "low_confidence",
   "archived",
   "protected",
+  "pending",
 ]);
 export type MemoryState = typeof MemoryState.Type;
 
@@ -139,6 +140,13 @@ export const MemoryView = Schema.Struct({
   edited: Schema.Boolean,
   disabled: Schema.Boolean,
   lastSeenAt: Timestamp,
+  source: Schema.optionalKey(Nullable(Schema.String)),
+  /** Reviews that used the rule. */
+  appliedCount: Schema.optionalKey(Schema.Number),
+  /** Fixes and lessons that backed it up. */
+  reinforcedCount: Schema.optionalKey(Schema.Number),
+  /** Dismissed findings that went against it. */
+  weakenedCount: Schema.optionalKey(Schema.Number),
 });
 export type MemoryView = typeof MemoryView.Type;
 
@@ -283,6 +291,61 @@ export const OverviewView = Schema.Struct({
   calibration: Schema.optionalKey(Schema.Array(CalibrationSuggestionView)),
 });
 export type OverviewView = typeof OverviewView.Type;
+
+const ImpactBucket = Schema.Struct({
+  key: Schema.String,
+  total: Schema.Number,
+  fixed: Schema.Number,
+  resolutionRate: Nullable(Schema.Number),
+});
+
+/** Whether review findings were acted on: fixed, dismissed, or shipped unaddressed. */
+export const ImpactView = Schema.Struct({
+  sinceDays: Schema.Number,
+  totals: Schema.Struct({
+    findings: Schema.Number,
+    fixed: Schema.Number,
+    dismissed: Schema.Number,
+    unaddressed: Schema.Number,
+    open: Schema.Number,
+    blockersCaught: Schema.Number,
+    blockersFixed: Schema.Number,
+  }),
+  resolutionRate: Nullable(Schema.Number),
+  bySeverity: Schema.Array(ImpactBucket),
+  byCategory: Schema.Array(ImpactBucket),
+  weekly: Schema.Array(
+    Schema.Struct({ week: Schema.String, found: Schema.Number, fixed: Schema.Number }),
+  ),
+  recentFixes: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      repoId: Schema.Number,
+      repo: Schema.String,
+      prNumber: Schema.Number,
+      title: Schema.String,
+      path: Schema.String,
+      blocker: Schema.Boolean,
+      severity: Schema.String,
+      category: Schema.String,
+      status: Schema.String,
+      updatedAt: Timestamp,
+    }),
+  ),
+  topRules: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      pattern: Schema.String,
+      category: Schema.String,
+      state: Schema.String,
+      appliedCount: Schema.Number,
+      reinforcedCount: Schema.Number,
+      weakenedCount: Schema.Number,
+      hitRate: Nullable(Schema.Number),
+    }),
+  ),
+});
+export type ImpactView = typeof ImpactView.Type;
 
 export const RunView = Schema.Struct({
   id: Schema.String,
@@ -466,6 +529,8 @@ export const MemoryPatch = Schema.Struct({
   pinned: Schema.optionalKey(Schema.Boolean),
   disabled: Schema.optionalKey(Schema.Boolean),
   archived: Schema.optionalKey(Schema.Boolean),
+  /** Approve (`true`) or reject (`false`) a pending rule. */
+  approved: Schema.optionalKey(Schema.Boolean),
 });
 export type MemoryPatch = typeof MemoryPatch.Type;
 
@@ -571,7 +636,9 @@ export const ReviewFindingDetail = Schema.Struct({
   diffSnippet: Schema.optionalKey(Nullable(Schema.String)),
   agentPrompt: Schema.optionalKey(Nullable(Schema.String)),
   placement: Schema.Literals(["inline", "outside-diff", "suppressed", "overflow"]),
-  status: Schema.Literals(["open", "fixed", "dismissed", "resolved"]),
+  status: Schema.Literals(["open", "fixed", "dismissed", "resolved", "unaddressed"]),
+  /** How the reviewer backed the finding: `reproduced`, `traced`, `likely`, `possible`, `speculative`. */
+  evidence: Schema.optionalKey(Schema.String),
   commentId: Nullable(Schema.Number),
 });
 export type ReviewFindingDetail = typeof ReviewFindingDetail.Type;
@@ -604,6 +671,37 @@ export const ReviewCategoryCount = Schema.Struct({
   category: Schema.String,
   count: Schema.Number,
 });
+
+export const MergeRiskView = Schema.Struct({
+  level: Schema.Literals(["low", "medium", "high"]),
+  score: Schema.Number,
+  factors: Schema.Array(Schema.String),
+});
+export type MergeRiskView = typeof MergeRiskView.Type;
+
+export const ApprovalDecisionView = Schema.Struct({
+  mode: Schema.Literals(["off", "shadow", "on"]),
+  eligible: Schema.Boolean,
+  approve: Schema.Boolean,
+  reasons: Schema.Array(Schema.String),
+});
+export type ApprovalDecisionView = typeof ApprovalDecisionView.Type;
+
+export const DependencyFindingView = Schema.Struct({
+  kind: Schema.String,
+  severity: Schema.String,
+  blocking: Schema.Boolean,
+  ecosystem: Schema.String,
+  package: Schema.String,
+  version: Schema.String,
+  path: Schema.String,
+  title: Schema.String,
+  detail: Schema.String,
+  advisoryId: Schema.optionalKey(Schema.String),
+  fixedIn: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String),
+});
+export type DependencyFindingView = typeof DependencyFindingView.Type;
 
 export const ReviewDetailView = Schema.Struct({
   id: Schema.String,
@@ -648,6 +746,7 @@ export const ReviewDetailView = Schema.Struct({
       open: Schema.Number,
       fixed: Schema.Number,
       dismissed: Schema.Number,
+      unaddressed: Schema.optionalKey(Schema.Number),
     }),
   }),
   filePaths: Schema.Array(Schema.String),
@@ -666,6 +765,11 @@ export const ReviewDetailView = Schema.Struct({
   resolvedTitles: Schema.Array(Schema.String),
   secrets: Schema.Array(ReviewSecretDetail),
   findings: Schema.Array(ReviewFindingDetail),
+  risk: Schema.optionalKey(MergeRiskView),
+  approval: Schema.optionalKey(ApprovalDecisionView),
+  dependencyFindings: Schema.optionalKey(Schema.Array(DependencyFindingView)),
+  /** One prompt that hands every open finding to a coding agent. */
+  fixAllPrompt: Schema.optionalKey(Schema.String),
 });
 export type ReviewDetailView = typeof ReviewDetailView.Type;
 

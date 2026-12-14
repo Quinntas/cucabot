@@ -208,3 +208,19 @@ export const CliPrActionResponse = Schema.Struct({
   prNumber: Schema.Int,
 });
 export type CliPrActionResponse = typeof CliPrActionResponse.Type;
+
+export const CliPrPromptInput = Schema.Struct({
+  installationId: Schema.Number,
+  repoId: Schema.Number,
+  prNumber: Schema.Int,
+});
+export type CliPrPromptInput = typeof CliPrPromptInput.Type;
+
+/** One prompt that hands a pull request's open findings to a coding agent. */
+export const CliPrPromptResponse = Schema.Struct({
+  prNumber: Schema.Int,
+  openFindings: Schema.Number,
+  /** Null when nothing is open. */
+  prompt: Schema.NullOr(Schema.String),
+});
+export type CliPrPromptResponse = typeof CliPrPromptResponse.Type;

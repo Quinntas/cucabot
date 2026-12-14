@@ -1,0 +1,115 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "018bc45f-55b5-4dab-b8bb-415fa00de1dc",
+  "prevIds": [
+    "a00370ae-dea1-4ee9-bdd5-945086ebbd57"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "memories",
+        "applied_count"
+      ],
+      "writes": [
+        "s|col|public.memories.applied_count",
+        "n|col|public.memories.applied_count",
+        "e|col|public.memories.applied_count"
+      ],
+      "reads": [
+        "n|tbl|public.memories",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "memories",
+        "reinforced_count"
+      ],
+      "writes": [
+        "s|col|public.memories.reinforced_count",
+        "n|col|public.memories.reinforced_count",
+        "e|col|public.memories.reinforced_count"
+      ],
+      "reads": [
+        "n|tbl|public.memories",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "memories",
+        "weakened_count"
+      ],
+      "writes": [
+        "s|col|public.memories.weakened_count",
+        "n|col|public.memories.weakened_count",
+        "e|col|public.memories.weakened_count"
+      ],
+      "reads": [
+        "n|tbl|public.memories",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "memories",
+        "name": "applied_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "memories",
+        "name": "reinforced_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "memories",
+        "name": "weakened_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

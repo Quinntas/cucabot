@@ -7,6 +7,7 @@ import {
   CliComplianceInput,
   CliGraphImpactInput,
   CliPrActionInput,
+  CliPrPromptInput,
   CliResolveRepoInput,
   CliReviewInput,
   CliSummaryInput,
@@ -18,6 +19,9 @@ import { JobQueue } from "@cucabot/jobs";
 import { readLlmUsage } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
 import {
+  buildFixAllPrompt,
+  Category,
+  Severity,
   storedFindingDetail,
   generateSummary,
   renderSummary,
@@ -538,6 +542,56 @@ export const CliRoutes = Layer.effectDiscard(
             context: renderContext(context),
             paths: input.paths,
           };
+        }),
+      ),
+    );
+
+    // ── Fix-all prompt ───────────────────────────────────────────────────
+
+    yield* router.add(
+      "POST",
+      "/api/cli/pr/prompt",
+      respond(
+        Effect.gen(function* () {
+          const session = yield* user;
+          const input = yield* body(CliPrPromptInput);
+          yield* tenancy.requireMember(session.userId, input.installationId);
+          const repository = yield* tenancy.getRepository(input.repoId);
+          if (
+            Option.isNone(repository) ||
+            repository.value.installationId !== input.installationId
+          ) {
+            return yield* new NotFoundError({ entity: "repository", id: String(input.repoId) });
+          }
+          const key = { repoId: repository.value.id, number: input.prNumber };
+          const [rows, pull] = yield* Effect.all([store.findingsFor(key), store.getPull(key)]);
+          const open = rows.filter((row) => row.status === "open");
+          const prompt =
+            open.length === 0
+              ? null
+              : buildFixAllPrompt({
+                  repo: `${repository.value.owner}/${repository.value.name}`,
+                  number: input.prNumber,
+                  title: Option.match(pull, {
+                    onNone: () => `Pull request #${input.prNumber}`,
+                    onSome: (row) => row.title,
+                  }),
+                  ...Option.match(pull, {
+                    onNone: () => ({}),
+                    onSome: (row) => ({ branch: row.headRef }),
+                  }),
+                  findings: open.map((row) => ({
+                    path: row.path,
+                    line: row.line ?? 1,
+                    endLine: null,
+                    severity: Schema.is(Severity)(row.severity) ? row.severity : "medium",
+                    category: Schema.is(Category)(row.category) ? row.category : "bug",
+                    title: row.title,
+                    explanation: row.body,
+                    blocker: row.blocker,
+                  })),
+                });
+          return { prNumber: input.prNumber, openFindings: open.length, prompt };
         }),
       ),
     );

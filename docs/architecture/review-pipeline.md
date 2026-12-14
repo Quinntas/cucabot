@@ -28,9 +28,12 @@ Before spending tokens, the reviewer claims the head commit in `pull_requests` (
 
 These load in parallel:
 
-- **Guidelines** (`packages/guidelines`): `REVIEW.md` and other instruction files, dashboard guidelines, pattern rules, and shared rules.
+- **Guidelines** (`packages/guidelines`): `REVIEW.md` and other instruction files, dashboard guidelines, pattern rules, and shared rules. With `guidelines.agentInstructions` on (default), instruction files written for other AI tools are read too: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, Cursor, Claude, and Windsurf rule folders, and Copilot instructions.
 - **Memories** (`packages/memory`): the ten most relevant learned rules for the changed paths. See [Memory lifecycle](memory-lifecycle.md).
 - **Code graph** (`packages/code-graph`): when the repository is indexed, this adds the enclosing symbols, their callers and dependents, and related tests. Unindexed repositories get file-header context only.
+- **Dependencies** (`packages/security`): when manifests or lockfiles change, added or upgraded packages are looked up in OSV (vulnerabilities and malware), checked against the license deny/allow lists, and new packages are checked for install scripts and typosquats.
+- **IaC** (`packages/security`): rule-based checks for Dockerfiles, Kubernetes manifests, Terraform, and GitHub Actions workflows. These findings are deterministic, so they skip model verification.
+- **Research** (`packages/research`): with `research.mcp` or `research.webSearch` on, the fast model plans up to `research.maxCalls` calls to allowlisted MCP tools or web search. Results go into the prompt as untrusted reference material. Research never fails a review.
 
 ## 4. Passes (`reviewer/passes.ts`)
 
@@ -38,12 +41,14 @@ Files are batched by token budget (about 24k tokens per batch). Each batch runs 
 
 ## 5. Verification (`reviewer/verify.ts`)
 
-- **New findings**: a second model call re-reads each candidate with a numbered excerpt of the code and keeps only confirmed ones. This removes most false positives.
+- **New findings**: a second model call re-reads each candidate with a numbered excerpt of the code and keeps only confirmed ones. This removes most false positives. Each finding carries an evidence grade: `reproduced`, `traced`, `likely`, `possible`, or `speculative`.
 - **Fixed findings**: open findings from earlier reviews whose code changed are checked against the new diff. A confirmed fix marks the finding `fixed`, resolves its thread, and [reinforces](memory-lifecycle.md#positive-signals) matching memories.
 
 ## 6. Post-processing (`postprocess.ts`)
 
-`postProcess` deduplicates findings, applies the sensitivity threshold, drops muted categories (except blockers), and suppresses findings the team dismissed before (by fingerprint) or reacted to with 👎. The deterministic secret scanner runs over the diff. The verdict is `needs_changes` when there are blockers or secrets, and `ready_to_merge` otherwise.
+`postProcess` deduplicates findings, applies the sensitivity threshold, drops muted categories (except blockers), and suppresses findings the team dismissed before (by fingerprint) or reacted to with 👎. The deterministic secret scanner runs over the diff. `applyEvidenceGate` demotes blockers whose evidence is weaker than `reviews.blockingEvidence` (default `traced`) to regular findings. The verdict is `needs_changes` when there are blockers, secrets, or blocking dependency alerts, and `ready_to_merge` otherwise.
+
+`assessMergeRisk` scores the PR low / medium / high from its size, sensitive paths, open findings, and dependency alerts. `decideApproval` applies the `approval` policy (mode, maximum risk, blocking severity, never-approve paths and authors, size limit; the bot never approves on behalf of the PR author). In `shadow` mode the decision is only recorded. When findings are open, `buildFixAllPrompt` writes a prompt for a coding agent; it goes into the review body and the dashboard, and `cucabot pr prompt <n>` prints it.
 
 ## 7. Publishing (`reviewer/publish.ts`)
 
@@ -52,9 +57,10 @@ Under a per-PR publish lock, the reviewer checks once more that the PR head has 
 1. posts the review with inline comments, each carrying a hidden fingerprint marker,
 2. resolves threads of findings that were fixed,
 3. completes the `cucabot` check run with the verdict,
-4. saves findings in `review_findings` and records the run with token usage.
+4. saves findings in `review_findings` and records the run with token usage,
+5. keeps `size/*` and `risk/*` labels current (`routing.labels`) and, on the first review only, suggests or requests reviewers (`routing.reviewers`) ranked from CODEOWNERS, recent commits to the changed files, and code-graph dependents. Very large PRs get a split suggestion on the first review.
 
-Later feedback updates finding status (`resolved`, `dismissed`, `fixed`). That status drives the acceptance metrics, calibration suggestions, and memory extraction.
+Later feedback updates finding status (`resolved`, `dismissed`, `fixed`). When the PR merges, `settleAtMerge` checks the remaining open findings against the merged code: findings on files changed since their review are re-verified and marked `fixed` when the code no longer has the problem, and the rest are marked `unaddressed`. That gives the resolution rate on the Impact page. That status drives the acceptance metrics, calibration suggestions, and memory extraction.
 
 ## Local and dry-run reviews
 

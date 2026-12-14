@@ -41,6 +41,13 @@ export interface Memory {
   readonly edited: boolean;
   readonly disabled: boolean;
   readonly lastSeenAt: Date;
+  readonly source?: string | null;
+  /** Reviews that used this memory. */
+  readonly appliedCount?: number;
+  /** Fixes and lessons that backed it up. */
+  readonly reinforcedCount?: number;
+  /** Dismissed findings that went against it. */
+  readonly weakenedCount?: number;
 }
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -58,6 +65,9 @@ export const nextState = (memory: Memory, now: number): MemoryState => {
   if (memory.pinned || memory.edited) {
     return "protected";
   }
+  if (memory.state === "pending") {
+    return "pending";
+  }
   if (memory.state === "archived") {
     return "archived";
   }
@@ -72,7 +82,14 @@ export const nextState = (memory: Memory, now: number): MemoryState => {
 };
 
 export const isUsable = (memory: Memory): boolean =>
-  !memory.disabled && memory.state !== "archived" && memory.state !== "low_confidence";
+  !memory.disabled &&
+  memory.state !== "archived" &&
+  memory.state !== "low_confidence" &&
+  memory.state !== "pending";
+
+/** Pure: confidence after `observations` (0 observations means no support left). */
+export const confidenceAfter = (observations: number): number =>
+  observations <= 0 ? 0 : confidenceFor(observations);
 
 /** Finds an existing memory expressing the same rule. */
 export const findMatch = (
@@ -185,6 +202,7 @@ export const reinforcedMemories = (
       memory.disabled ||
       memory.state === "archived" ||
       memory.state === "low_confidence" ||
+      memory.state === "pending" ||
       isSuppressionRule(memory.pattern)
     ) {
       return false;
@@ -289,3 +307,16 @@ export const renderMemories = (memories: ReadonlyArray<Memory>): string =>
         `- [${memory.category}${memory.repoId === null ? ", org norm" : ""}] ${memory.pattern} — ${memory.rationale}`,
     )
     .join("\n");
+
+/**
+ * Pure: repo memories a dismissed finding went against. Same matching as
+ * `reinforcedMemories`: the finding repeats the rule, and the team said it was noise.
+ */
+export const weakenedMemories = reinforcedMemories;
+
+/** Pure: per-rule effectiveness for the dashboard. */
+export const memoryHitRate = (memory: Memory): number | null => {
+  const reinforced = memory.reinforcedCount ?? 0;
+  const weakened = memory.weakenedCount ?? 0;
+  return reinforced + weakened === 0 ? null : reinforced / (reinforced + weakened);
+};

@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  confidenceAfter,
   confidenceFor,
   findMatch,
+  isUsable,
+  memoryHitRate,
   type Memory,
   nextState,
   proposeNorms,
@@ -169,5 +172,23 @@ describe("positive signals", () => {
         [convention],
       ),
     ).toHaveLength(1);
+  });
+});
+
+describe("memory governance", () => {
+  test("pending rules wait for approval and are never used", () => {
+    const pending = memory({ state: "pending", lastSeenAt: new Date(NOW - 400 * DAY) });
+    expect(nextState(pending, NOW)).toBe("pending");
+    expect(isUsable(pending)).toBe(false);
+  });
+
+  test("a rule with no support left has no confidence", () => {
+    expect(confidenceAfter(0)).toBe(0);
+    expect(confidenceAfter(2)).toBe(0.75);
+  });
+
+  test("hit rate compares confirmations with dismissals", () => {
+    expect(memoryHitRate(memory({}))).toBeNull();
+    expect(memoryHitRate(memory({ reinforcedCount: 3, weakenedCount: 1 }))).toBe(0.75);
   });
 });

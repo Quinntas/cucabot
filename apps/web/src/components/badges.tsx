@@ -51,6 +51,7 @@ const MEMORY_STYLE: Readonly<Record<MemoryState, string>> = {
   low_confidence: "bg-muted text-muted-foreground",
   archived: "bg-muted text-muted-foreground",
   protected: "bg-brand-soft text-brand-soft-foreground",
+  pending: "bg-warning/15 text-warning",
 };
 
 export function MemoryStateBadge({ state }: { readonly state: MemoryState }) {

@@ -73,6 +73,7 @@ export interface SharedPrompt {
   readonly reviewContext: ReviewContext;
   readonly guidelines: string;
   readonly memories: string;
+  readonly research?: string;
   readonly removedFiles: ReadonlyArray<string>;
 }
 
@@ -167,6 +168,7 @@ export const runPasses = (
               context: scopedContext,
               guidelines: shared.guidelines,
               memories: shared.memories,
+              ...(shared.research === undefined ? {} : { research: shared.research }),
               removedFiles: shared.removedFiles,
               pass,
             }),
