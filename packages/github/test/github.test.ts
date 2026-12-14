@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { Effect, Option } from "effect";
+import { Effect, Option, Redacted } from "effect";
+import { HttpClient, HttpClientResponse, UrlParams } from "effect/http";
 import { createHmac, generateKeyPairSync, createVerify } from "node:crypto";
 import {
   addedLines,
   commentableLines,
   decodeWebhook,
+  makeGitHubClient,
   parsePatch,
+  makeRest,
   signAppJwt,
   toChangedFile,
   verifySignature,
@@ -96,5 +99,57 @@ describe("jwt", () => {
       exp: 1_000_540,
       iss: "123",
     });
+  });
+});
+
+const fakeGitHub = (respond: (url: URL) => { status: number; body: unknown }) => {
+  const urls: Array<URL> = [];
+  const http = HttpClient.make((request) =>
+    Effect.sync(() => {
+      const url = new URL(request.url);
+      url.search = UrlParams.toString(request.urlParams);
+      urls.push(url);
+      const { status, body } = respond(url);
+      return HttpClientResponse.fromWeb(request, new Response(JSON.stringify(body), { status }));
+    }),
+  );
+  const rest = makeRest(http, "https://api.test", Effect.succeed(Redacted.make("token")));
+  return { client: makeGitHubClient(rest), urls };
+};
+
+describe("organisation lookups", () => {
+  test("getOrgInstallation returns none when the App is not installed", async () => {
+    const { client, urls } = fakeGitHub(() => ({ status: 404, body: { message: "Not Found" } }));
+    const result = await Effect.runPromise(client.getOrgInstallation("acme corp"));
+    expect(Option.isNone(result)).toBe(true);
+    expect(urls[0]?.pathname).toBe("/orgs/acme%20corp/installation");
+  });
+
+  test("getOrgInstallation returns the installation when the App is installed", async () => {
+    const { client } = fakeGitHub(() => ({
+      status: 200,
+      body: { id: 7, account: { login: "acme", id: 42, type: "Organization" } },
+    }));
+    const result = await Effect.runPromise(client.getOrgInstallation("acme"));
+    expect(Option.getOrNull(result)?.id).toBe(7);
+  });
+
+  test("getOrgInstallation surfaces other errors", async () => {
+    const { client } = fakeGitHub(() => ({ status: 403, body: { message: "Forbidden" } }));
+    const exit = await Effect.runPromiseExit(client.getOrgInstallation("acme"));
+    expect(exit._tag).toBe("Failure");
+  });
+
+  test("listUserOrgMemberships asks only for active memberships", async () => {
+    const { client, urls } = fakeGitHub(() => ({
+      status: 200,
+      body: [{ state: "active", role: "admin", organization: { login: "acme", id: 42 } }],
+    }));
+    const memberships = await Effect.runPromise(client.listUserOrgMemberships());
+    expect(memberships).toEqual([
+      { state: "active", role: "admin", organization: { login: "acme", id: 42 } },
+    ]);
+    expect(urls[0]?.pathname).toBe("/user/memberships/orgs");
+    expect(urls[0]?.searchParams.get("state")).toBe("active");
   });
 });
