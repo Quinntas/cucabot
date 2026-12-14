@@ -52,6 +52,9 @@ documented behaviour rather than screenshots).
 
 - Sidebar-level scope picker: one searchable control that sets the context for every page below
   it, with "all" as the default.
+- Model "traits" picker next to the model: a compact `Gauge` control showing the current variant
+  (`High · Fast`) that opens a menu with an **Effort** list (the default badged, each level
+  described) and **Fast mode** / **Thinking** On/Off sections, showing only what the model supports.
 
 ## Geist — vercel.com/geist (design-system reference)
 
@@ -75,6 +78,7 @@ documented behaviour rather than screenshots).
 | Scoped rules from a shared repo, reading existing rule files | Greptile | **Guidelines** page (shared rules modes, in-repo `REVIEW.md`) |
 | Connections / integrations hub | CodeRabbit | **Integrations** page (Jira, ClickUp, Notion, Slack) |
 | Usage & model management | CodeRabbit, Greptile | **Models** page (BYOK, account sign-in, ChatGPT plan, OpenRouter) |
+| Model traits picker (effort, fast mode, thinking) | T3 Code | `ModelVariantPicker` on each model field in the Models dialogs, summary under each model in the credentials table |
 | Org admin: roles, audit log, usage | CodeRabbit | **Members** and **Operations** (spend cap, webhook deliveries, audit log) |
 | Learning from replies, fixes and dismissals | Greptile, Optibot | **Calibration** card on Overview; *Teach memory* on findings |
 | Activity feed of agent work | Linear, CodeRabbit | **Activity** page, linking to **Review detail** |

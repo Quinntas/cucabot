@@ -10,6 +10,7 @@ import type { DbError } from "@cucabot/db";
 import { Context, Effect, Layer, Option } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { fromLanguageModel, type Llm, makeLanguageModel } from "./Llm.ts";
+import { resolveVariant } from "./variants.ts";
 
 export type ModelTier = "review" | "fast";
 
@@ -64,7 +65,8 @@ export class Models extends Context.Service<
           { allowFallback },
         );
         const model = chooseModel(credential, tier, overrideSpec);
-        const languageModel = yield* makeLanguageModel(credential, model).pipe(
+        const variant = resolveVariant(credential.provider, model, credential.variants[tier]);
+        const languageModel = yield* makeLanguageModel(credential, model, variant).pipe(
           Effect.provideService(HttpClient.HttpClient, http),
         );
         return fromLanguageModel(languageModel, credential.provider, model);

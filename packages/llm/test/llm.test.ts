@@ -23,6 +23,7 @@ const credential = (overrides: Partial<ResolvedCredential>): ResolvedCredential 
   options: {},
   reviewModel: "big",
   fastModel: "small",
+  variants: {},
   ...overrides,
 });
 

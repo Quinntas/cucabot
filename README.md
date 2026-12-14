@@ -141,7 +141,12 @@ the app's weekly share in ChatGPT Settings → Usage, and a reached limit fails 
 OpenAI's docs cover a user's plan on their own machine or server. Check OpenAI's terms before you let one
 person's plan serve a whole organization's reviews.
 
-Each credential stores a `reviewModel` and an optional `fastModel` (summaries, release notes, memory).
+Each credential stores a `reviewModel` and an optional `fastModel` (summaries, release notes, memory),
+plus model options per tier where the model supports them: reasoning **effort** (Claude 4.6+, GPT-5+ /
+o-series, Gemini 3+, OpenRouter, Ollama `gpt-oss`), **fast mode** (Claude Opus 5.5 / Fable 5.2 /
+Mythos 5.2 `speed: "fast"`; OpenAI and ChatGPT plan priority processing) and **thinking** (Claude
+Haiku 4.5). Unsupported options are dropped before a request, so a `.cucabot.json` model override never sends
+an option its model rejects.
 Credentials can be scoped org-wide or per-repository; `.cucabot.json` can also override `models.review` and `models.fast`.
 
 ## Architecture
@@ -271,7 +276,7 @@ cucabot to monitor. Use the **Scope** selector in the sidebar to switch between 
 | **Activity** | Live feed of review, summary, Q&A, memory, CI fix, and indexing runs |
 | **Repositories** | Opt-in enable/disable toggle per repo, code-graph status, manual re-index, and **Dry run**: review any past or open PR with the current settings without posting to GitHub |
 | **Settings** | Reviews (triggers, sensitivity, approvals, thread follow-ups), exclusions, agents & summaries, code graph (org or per-repo) |
-| **Models** | Connect GitHub/Google accounts, add API keys or account credentials, pick review & fast models (org or per-repo) |
+| **Models** | Connect GitHub/Google accounts, add API keys or account credentials, pick review & fast models and their effort / fast mode (org or per-repo) |
 | **Guidelines** | Shared rules repo, rule modes (`pick` / `always` / `excluded`), copy rules across repos |
 | **Memory** | Learned repo & org-norm patterns: edit, pin, disable, archive, or copy across repos |
 | **Integrations** | Jira, ClickUp, Notion, and Slack settings & encrypted secrets (org or per-repo) |

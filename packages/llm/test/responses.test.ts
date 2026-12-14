@@ -30,6 +30,7 @@ const credential = (provider: ResolvedCredential["provider"]): ResolvedCredentia
   options: {},
   reviewModel: "big",
   fastModel: "small",
+  variants: {},
 });
 
 describe("endpoints", () => {
@@ -127,7 +128,7 @@ describe("toResponsesInput", () => {
   });
 });
 
-const run = (status: number, body: string) => {
+const run = (status: number, body: string, extraBody?: Readonly<Record<string, unknown>>) => {
   const requests: Array<{ url: string; auth: string | undefined; body: unknown }> = [];
   const client = HttpClient.make((request) =>
     Effect.sync(() => {
@@ -145,6 +146,7 @@ const run = (status: number, body: string) => {
     apiUrl: "https://api.openai.com/v1",
     token: Redacted.make("plan-token"),
     model: "gpt-6.2-sol",
+    ...(extraBody === undefined ? {} : { extraBody }),
   }).pipe(
     Effect.provideService(HttpClient.HttpClient, client),
     Effect.map((model) => fromLanguageModel(model, "chatgpt", "gpt-6.2-sol")),
@@ -186,6 +188,23 @@ describe("makeResponsesLanguageModel", () => {
     });
     expect(sent?.body).not.toHaveProperty("temperature");
     expect(sent?.body).not.toHaveProperty("max_output_tokens");
+  });
+
+  test("sends variant fields (reasoning effort, priority tier)", async () => {
+    const { requests, llm } = run(
+      200,
+      sse([{ type: "response.output_text.delta", delta: "ok" }, completed()]),
+      { reasoning: { effort: "high" }, service_tier: "priority" },
+    );
+    const handle = await Effect.runPromise(llm);
+    await Effect.runPromise(handle.generateText({ system: "s", prompt: "p" }));
+    expect(requests[0]?.body).toMatchObject({
+      model: "gpt-6.2-sol",
+      reasoning: { effort: "high" },
+      service_tier: "priority",
+      store: false,
+      stream: true,
+    });
   });
 
   test("surfaces plan usage errors", async () => {

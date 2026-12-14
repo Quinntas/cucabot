@@ -1,6 +1,6 @@
 import { Auth, type AuthError, Vault, type VaultError } from "@cucabot/auth";
 import { AppConfig } from "@cucabot/config";
-import { BRAND, type CredentialPatch } from "@cucabot/contract";
+import { BRAND, type CredentialPatch, ModelVariants } from "@cucabot/contract";
 import { Db, dbError, type DbError, modelCredentials } from "@cucabot/db";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { Clock, Context, Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
@@ -47,6 +47,7 @@ export interface CredentialSummary {
   readonly options: Readonly<Record<string, string>>;
   readonly reviewModel: string;
   readonly fastModel: string | null;
+  readonly variants: ModelVariants;
   readonly isDefault: boolean;
   readonly createdAt: Date;
 }
@@ -59,6 +60,7 @@ export interface ResolvedCredential {
   readonly options: Readonly<Record<string, string>>;
   readonly reviewModel: string;
   readonly fastModel: string;
+  readonly variants: ModelVariants;
 }
 
 interface Common {
@@ -67,6 +69,7 @@ interface Common {
   readonly label: string;
   readonly reviewModel: string;
   readonly fastModel?: string;
+  readonly variants?: ModelVariants;
   readonly makeDefault?: boolean;
 }
 
@@ -113,6 +116,12 @@ type CredentialFailure = DbError | VaultError | AuthError | CredentialError;
 const FALLBACK_ID = "env";
 
 const decodeProvider = Schema.decodeUnknownOption(ProviderId);
+
+const decodeVariants = Schema.decodeUnknownOption(ModelVariants);
+
+/** Pure: reads stored variants, dropping a row whose JSON no longer matches the schema. */
+const readVariants = (value: unknown): ModelVariants =>
+  Option.getOrElse(decodeVariants(value), () => ({}));
 
 const scopeFilter = (installationId: number, repoId: number | null) =>
   repoId === null
@@ -243,6 +252,7 @@ export class Credentials extends Context.Service<
             baseUrl: input.baseUrl ?? null,
             reviewModel: input.reviewModel,
             fastModel: input.fastModel ?? null,
+            variants: input.variants ?? {},
           },
           input.makeDefault,
         );
@@ -274,6 +284,7 @@ export class Credentials extends Context.Service<
             options: input.options ?? {},
             reviewModel: input.reviewModel,
             fastModel: input.fastModel ?? null,
+            variants: input.variants ?? {},
           },
           input.makeDefault,
         );
@@ -337,6 +348,7 @@ export class Credentials extends Context.Service<
           userId: input.userId,
           reviewModel: session.target.reviewModel,
           fastModel: session.target.fastModel ?? null,
+          variants: session.target.variants ?? {},
         };
         return input.provider === "openrouter"
           ? yield* Effect.gen(function* () {
@@ -465,6 +477,7 @@ export class Credentials extends Context.Service<
                         options: row.options,
                         reviewModel: row.reviewModel,
                         fastModel: row.fastModel,
+                        variants: readVariants(row.variants),
                         isDefault: row.isDefault,
                         createdAt: row.createdAt,
                       },
@@ -566,6 +579,7 @@ export class Credentials extends Context.Service<
           ...(patch.label === undefined ? {} : { label: patch.label }),
           ...(patch.reviewModel === undefined ? {} : { reviewModel: patch.reviewModel }),
           ...(fastModel === undefined ? {} : { fastModel }),
+          ...(patch.variants === undefined ? {} : { variants: patch.variants }),
         };
         return Object.keys(changes).length === 0
           ? Effect.void
@@ -606,6 +620,7 @@ export class Credentials extends Context.Service<
                   options: {},
                   reviewModel: review.model,
                   fastModel: Option.getOrElse(fast, () => review.model),
+                  variants: {},
                 }),
             });
           },
@@ -635,6 +650,7 @@ export class Credentials extends Context.Service<
             options: row.options,
             reviewModel: row.reviewModel,
             fastModel: row.fastModel ?? row.reviewModel,
+            variants: readVariants(row.variants),
           } satisfies ResolvedCredential;
         });
 

@@ -62,6 +62,7 @@ export const CredentialRoutes = Layer.effectDiscard(
             ...(input.apiKey === undefined ? {} : { apiKey: Redacted.make(input.apiKey) }),
             ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
             ...(input.fastModel === undefined ? {} : { fastModel: input.fastModel }),
+            ...(input.variants === undefined ? {} : { variants: input.variants }),
             ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
           });
           yield* audit(session, {
@@ -93,6 +94,7 @@ export const CredentialRoutes = Layer.effectDiscard(
             ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
             ...(input.options === undefined ? {} : { options: input.options }),
             ...(input.fastModel === undefined ? {} : { fastModel: input.fastModel }),
+            ...(input.variants === undefined ? {} : { variants: input.variants }),
             ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
           });
           yield* audit(session, {
@@ -137,6 +139,7 @@ export const CredentialRoutes = Layer.effectDiscard(
               ...(input.fastModel === undefined || input.fastModel === ""
                 ? {}
                 : { fastModel: input.fastModel }),
+              ...(input.variants === undefined ? {} : { variants: input.variants }),
               ...(input.makeDefault === undefined ? {} : { makeDefault: input.makeDefault }),
             },
           });
