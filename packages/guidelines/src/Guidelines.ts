@@ -1,9 +1,10 @@
 import type { RepoConfig } from "@cucabot/config";
-import { matchesAnyGlob, NotFoundError } from "@cucabot/core";
+import { isWithinDirectory, matchesAnyGlob, NotFoundError } from "@cucabot/core";
 import { Db, dbError, type DbError, repoGuidelines, sharedRules } from "@cucabot/db";
 import type { GitHubClient, GitHubError, RepoCoordinates } from "@cucabot/github";
 import { and, desc, eq, isNull, notInArray, or } from "drizzle-orm";
 import { Context, Effect, Layer, Option } from "effect";
+import { agentInstructionDirectory, isAgentInstructionFile } from "./agentInstructions.ts";
 import {
   type AppliedGuideline,
   guidelineFooter,
@@ -67,6 +68,7 @@ export interface UpdateGuidelineArgs {
 }
 
 const MAX_INSTRUCTION_FILES = 20;
+const MAX_AGENT_INSTRUCTION_FILES = 8;
 const MAX_RULE_FILES = 50;
 const MAX_FILE_BYTES = 50_000;
 
@@ -85,16 +87,33 @@ const toRepoGuideline = (row: typeof repoGuidelines.$inferSelect): RepoGuideline
 /** Configured + auto-detected instruction files, read from the base branch. */
 const instructionFiles = (input: LoadInput) =>
   Effect.gen(function* () {
-    const { files, autoDetect } = input.config.guidelines;
+    const { files, autoDetect, agentInstructions } = input.config.guidelines;
     const tree = yield* input.client.getTree(input.coordinates, input.baseRef);
     const configured = new Set(files);
-    const detected = tree.tree
-      .filter((entry) => entry.type === "blob")
-      .map((entry) => entry.path)
-      .filter((path) => !configured.has(path) && matchesAnyGlob(autoDetect, path));
+    const blobs = tree.tree.filter((entry) => entry.type === "blob").map((entry) => entry.path);
+    const detected = blobs.filter(
+      (path) => !configured.has(path) && matchesAnyGlob(autoDetect, path),
+    );
+    const detectedSet = new Set(detected);
+    // Agent files only load when they could apply to this change, shallowest first.
+    const agentFiles = agentInstructions
+      ? blobs
+          .filter(
+            (path) =>
+              !configured.has(path) && !detectedSet.has(path) && isAgentInstructionFile(path),
+          )
+          .filter((path) =>
+            input.changedPaths.some((changed) =>
+              isWithinDirectory(agentInstructionDirectory(path), changed),
+            ),
+          )
+          .toSorted((left, right) => left.split("/").length - right.split("/").length)
+          .slice(0, MAX_AGENT_INSTRUCTION_FILES)
+      : [];
     const wanted = [
       ...files.map((path) => ({ path, source: "configured" as const })),
       ...detected.map((path) => ({ path, source: "auto-detected" as const })),
+      ...agentFiles.map((path) => ({ path, source: "auto-detected" as const })),
     ].slice(0, MAX_INSTRUCTION_FILES);
     const loaded = yield* Effect.forEach(
       wanted,

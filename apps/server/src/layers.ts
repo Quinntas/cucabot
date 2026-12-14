@@ -12,7 +12,9 @@ import { Integrations } from "@cucabot/integrations";
 import { JobQueue } from "@cucabot/jobs";
 import { Models } from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
+import { Research } from "@cucabot/research";
 import { Reviewer, ReviewStore } from "@cucabot/review";
+import { SupplyChain } from "@cucabot/security";
 import { AuditLog, Tenancy } from "@cucabot/tenancy";
 import { BunServices } from "@effect/platform-bun";
 import { Layer } from "effect";
@@ -42,9 +44,11 @@ const Core = Layer.mergeAll(
   Operations.layer,
   Parser.layer,
   Checkout.layer,
+  SupplyChain.layer,
 ).pipe(Layer.provideMerge(Infrastructure));
 
 const Domain = Layer.mergeAll(
+  Research.layer,
   Billing.layer,
   Credentials.layer,
   CodeGraph.layer,

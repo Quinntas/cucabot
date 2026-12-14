@@ -16,6 +16,7 @@
     "@cucabot/guidelines": "workspace:*",
     "@cucabot/llm": "workspace:*",
     "@cucabot/memory": "workspace:*",
+    "@cucabot/research": "workspace:*",
     "@cucabot/security": "workspace:*",
     "drizzle-orm": "catalog:",
     "effect": "catalog:"

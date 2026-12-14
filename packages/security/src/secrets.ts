@@ -106,3 +106,19 @@ export const scanSecrets = (files: ReadonlyArray<ChangedFile>): ReadonlyArray<Se
         })),
       ),
     );
+
+/** Pure: scans a whole file (for scheduled repository scans) for hard-coded credentials. */
+export const scanSecretsInFile = (path: string, content: string): ReadonlyArray<SecretFinding> =>
+  matchesAnyGlob(IGNORED_FILES, path)
+    ? []
+    : content.split(/\r?\n/).flatMap((text, index) =>
+        text.length > 2_000
+          ? []
+          : scanLine(text).map(({ rule, match }) => ({
+              path,
+              line: index + 1,
+              ruleId: rule.id,
+              title: rule.title,
+              preview: maskSecret(match),
+            })),
+      );

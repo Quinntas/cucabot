@@ -87,7 +87,10 @@ export const SettingsRoutes = Layer.effectDiscard(
           const query = yield* HttpServerRequest.schemaSearchParams(RepoScopeQuery);
           const { value } = yield* body(SecretInput);
           yield* requireRepoIn(params.id, query.repoId);
-          yield* entitlements.requireFeature(params.id, secretFeatureFor(params.name));
+          const feature = secretFeatureFor(params.name);
+          if (feature !== undefined) {
+            yield* entitlements.requireFeature(params.id, feature);
+          }
           yield* tenancy.putSecret(params.id, params.name, Redacted.make(value), query.repoId);
           yield* audit(session, {
             installationId: params.id,

@@ -15,8 +15,22 @@ export const isBlocking = (finding: PreparedFinding): boolean =>
 export const decideVerdict = (findings: ReadonlyArray<PreparedFinding>): Verdict =>
   findings.some(isBlocking) ? "needs_changes" : "ready_to_merge";
 
-/** Pure: maps the verdict and repo settings to a GitHub review event. */
-export const reviewEvent = (verdict: Verdict, settings: ReviewSettings): ReviewEvent => {
+/**
+ * Pure: maps the verdict and repo settings to a GitHub review event. With an approval
+ * policy (`approval.mode` on or shadow) the policy decides approvals instead of
+ * `allowApprove`; shadow mode never approves.
+ */
+export const reviewEvent = (
+  verdict: Verdict,
+  settings: ReviewSettings,
+  approval?: { readonly mode: "off" | "shadow" | "on"; readonly approve: boolean },
+): ReviewEvent => {
+  if (approval !== undefined && approval.mode !== "off") {
+    if (approval.approve) {
+      return "APPROVE";
+    }
+    return verdict === "needs_changes" && settings.requestChanges ? "REQUEST_CHANGES" : "COMMENT";
+  }
   if (!settings.allowApprove) {
     return "COMMENT";
   }

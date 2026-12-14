@@ -7,3 +7,6 @@ export * from "./Reviewer.ts";
 export * from "./ReviewStore.ts";
 export * from "./summary.ts";
 export * from "./verdict.ts";
+export * from "./reviewer/merge.ts";
+export * from "./policy.ts";
+export * from "./routing.ts";

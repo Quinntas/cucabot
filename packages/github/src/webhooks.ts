@@ -96,7 +96,16 @@ export type PullRequestReviewEvent = typeof PullRequestReviewEvent.Type;
 export const ReviewThreadEvent = Schema.Struct({
   action: Schema.String,
   thread: Schema.Struct({
-    comments: Schema.Array(Schema.Struct({ id: Schema.Number })),
+    comments: Schema.Array(
+      Schema.Struct({
+        id: Schema.Number,
+        user: Schema.optionalKey(
+          Schema.NullOr(
+            Schema.Struct({ login: Schema.String, type: Schema.optionalKey(Schema.String) }),
+          ),
+        ),
+      }),
+    ),
   }),
   pull_request: Schema.Struct({ number: Schema.Int }),
   repository: Repository,

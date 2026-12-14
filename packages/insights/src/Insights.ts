@@ -5,11 +5,13 @@ import {
   dbError,
   type DbError,
   findings,
+  memories,
   pullRequests,
   repositories,
 } from "@cucabot/db";
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, or, sql } from "drizzle-orm";
 import { Clock, Context, Effect, Layer } from "effect";
+import { type Impact, impact } from "./impact.ts";
 import { monthStart, type Overview, overview } from "./metrics.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -40,6 +42,12 @@ export class Insights extends Context.Service<
       limit: number,
       repoId?: number,
     ): Effect.Effect<ReadonlyArray<RunRecord>, DbError>;
+    /** Whether findings were fixed, per severity and category, with rule analytics. */
+    impact(
+      installationId: number,
+      sinceDays: number,
+      repoId?: number,
+    ): Effect.Effect<Impact, DbError>;
     /** Estimated LLM spend (USD) this UTC calendar month, across every repository. */
     monthlySpend(installationId: number): Effect.Effect<number, DbError>;
   }
@@ -165,7 +173,59 @@ export class Insights extends Context.Service<
           return Number.isFinite(total) ? total : 0;
         }).pipe(Effect.mapError(dbError));
 
-      return Insights.of({ overview: load, recentRuns, monthlySpend });
+      const loadImpact = Effect.fn("Insights.impact")(function* (
+        installationId: number,
+        sinceDays: number,
+        repoId?: number,
+      ) {
+        const since = new Date((yield* Clock.currentTimeMillis) - sinceDays * DAY);
+        const rows = yield* db
+          .select({
+            id: findings.id,
+            repoId: findings.repoId,
+            repo: sql<string>`${repositories.owner} || '/' || ${repositories.name}`,
+            prNumber: findings.prNumber,
+            title: findings.title,
+            path: findings.path,
+            blocker: findings.blocker,
+            severity: findings.severity,
+            category: findings.category,
+            status: findings.status,
+            createdAt: findings.createdAt,
+            updatedAt: findings.updatedAt,
+          })
+          .from(findings)
+          .innerJoin(repositories, eq(repositories.id, findings.repoId))
+          .where(
+            and(
+              eq(repositories.installationId, installationId),
+              gte(findings.createdAt, since),
+              ...(repoId === undefined ? [] : [eq(findings.repoId, repoId)]),
+            ),
+          );
+        const rules = yield* db
+          .select({
+            id: memories.id,
+            pattern: memories.pattern,
+            category: memories.category,
+            state: memories.state,
+            appliedCount: memories.appliedCount,
+            reinforcedCount: memories.reinforcedCount,
+            weakenedCount: memories.weakenedCount,
+          })
+          .from(memories)
+          .where(
+            and(
+              eq(memories.installationId, installationId),
+              ...(repoId === undefined
+                ? []
+                : [or(isNull(memories.repoId), eq(memories.repoId, repoId))]),
+            ),
+          );
+        return impact(sinceDays, rows, rules);
+      }, Effect.mapError(dbError));
+
+      return Insights.of({ overview: load, recentRuns, monthlySpend, impact: loadImpact });
     }),
   );
 }

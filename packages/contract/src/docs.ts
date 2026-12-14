@@ -304,8 +304,9 @@ export const buildCliCommandDocs = (options?: DocRenderOptions): ReadonlyArray<C
     },
     {
       name: "pr",
-      usage: `${cmd} pr <review|summary|release-notes|compliance> <number> [--full] [--repo <owner/name>] [--json]`,
-      description: "Trigger a server-side job on an open GitHub pull request.",
+      usage: `${cmd} pr <review|summary|release-notes|compliance|prompt> <number> [--full] [--repo <owner/name>] [--json]`,
+      description:
+        'Trigger a server-side job on an open GitHub pull request. `pr prompt <number>` prints one prompt that hands every open finding to a coding agent: `claude "$(cucabot pr prompt 42)"`.',
       jsonSupported: true,
       authRequired: true,
     },
@@ -734,6 +735,7 @@ export const buildDocTopics = (options?: DocRenderOptions): ReadonlyArray<DocTop
         `| \`@${brand.botAlias} summary\` | Regenerate the sticky PR summary |`,
         `| \`@${brand.botAlias} release notes\` | Generate features, improvements, fixes, and breaking notes |`,
         `| \`@${brand.botAlias} compliance\` | Run a security / SOC 2 compliance diff scan |`,
+        `| \`@${brand.botAlias} remember <rule>\` | Teach a repository rule (write access required) |`,
         `| \`@${brand.botAlias} fix this\` | Commit a minimal fix to the PR branch (reply in a review thread) |`,
         `| \`@${brand.botAlias} <question>\` | Answer using the thread, diff, code graph, and team memory |`,
         `| \`@${brand.botAlias} help\` | List available commands |`,

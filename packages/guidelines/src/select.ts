@@ -1,5 +1,10 @@
 import { dirname, isWithinDirectory, matchesGlob, similarity, truncate } from "@cucabot/core";
 import type { PatternInstruction } from "@cucabot/config";
+import {
+  agentInstructionText,
+  instructionScope,
+  isAgentInstructionFile,
+} from "./agentInstructions.ts";
 
 export interface InstructionFile {
   readonly path: string;
@@ -63,19 +68,44 @@ const MAX_GUIDELINE_CHARS = 12_000;
 
 const depth = (directory: string) => (directory === "" ? 0 : directory.split("/").length);
 
-/** Directory-scoped instruction files apply when the PR touches a file inside their directory. */
+const appliesTo = (file: InstructionFile, path: string): boolean => {
+  if (!isAgentInstructionFile(file.path)) {
+    return isWithinDirectory(dirname(file.path), path);
+  }
+  const scope = instructionScope(file.path, file.content);
+  if (!scope.applies || !isWithinDirectory(scope.directory, path)) {
+    return false;
+  }
+  return scope.globs.length === 0 || scope.globs.some((glob) => matchesGlob(glob, path));
+};
+
+/**
+ * Directory-scoped instruction files apply when the PR touches a file inside their
+ * directory. Agent instruction files (`AGENTS.md`, Cursor rules, …) also honor their
+ * frontmatter globs, and rank just below a `REVIEW.md` at the same depth.
+ */
 export const selectInstructionFiles = (
   changedPaths: ReadonlyArray<string>,
   files: ReadonlyArray<InstructionFile>,
 ): ReadonlyArray<AppliedGuideline> =>
   files
-    .filter((file) => changedPaths.some((path) => isWithinDirectory(dirname(file.path), path)))
-    .map((file) => ({
-      label: file.source === "auto-detected" ? "Auto-detected" : "Configured",
-      title: file.path,
-      content: file.content,
-      priority: 10 + depth(dirname(file.path)),
-    }));
+    .filter((file) => changedPaths.some((path) => appliesTo(file, path)))
+    .map((file) => {
+      const agent = isAgentInstructionFile(file.path);
+      const directory = agent
+        ? instructionScope(file.path, file.content).directory
+        : dirname(file.path);
+      return {
+        label: agent
+          ? "Agent instructions"
+          : file.source === "auto-detected"
+            ? "Auto-detected"
+            : "Configured",
+        title: file.path,
+        content: agent ? agentInstructionText(file.content) : file.content,
+        priority: 10 + depth(directory) - (agent ? 0.5 : 0),
+      };
+    });
 
 export const selectPatternRules = (
   changedPaths: ReadonlyArray<string>,

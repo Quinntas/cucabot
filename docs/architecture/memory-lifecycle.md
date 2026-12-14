@@ -31,6 +31,21 @@ When a later push fixes a finding (step 5 of the [review pipeline](review-pipeli
 
 A fixed finding can count twice: once here when the fix is pushed, and again at merge time when `learn` folds fixed and resolved findings into memory. That is deliberate. A fix that survives to merge is stronger evidence than one that is still in review.
 
+## Negative signals
+
+When a merged PR has findings the team dismissed, `Memories.weaken` takes an observation away from the repo memories behind them (same matching as reinforcement), lowers confidence, and moves rules below the low-confidence threshold to `low_confidence`. Protected rules only have the dismissal counted; people own them.
+
+## Governance
+
+Settings under `memory` in `.cucabot.json` (or the dashboard's **Context & Memory** settings tab):
+
+- **`requireApproval`**: new rules start as `pending`. Pending rules are never used in reviews and never decay; an admin approves (→ `active`) or rejects (→ `archived`) them on the Memory page's **Pending approval** tab.
+- **`codeOwnerWeight`**: a lesson from a resolved thread started or answered by a CODEOWNERS owner of the file counts as this many observations (default 2).
+- **`learnFromMissed`**: a resolved thread that a person started (not the bot) is an issue the review missed; the fast model turns it into a rule with a dedicated prompt.
+- **`@cucabot remember <rule>`**: anyone with write access can teach a rule directly from a PR comment. It is stored verbatim as a `convention` rule with the weight of two observations, handled inline (no job), and goes through the approval queue when `requireApproval` is on.
+
+Every rule also tracks how it performs: `appliedCount` (reviews that used it), `reinforcedCount` (fixes that confirmed it), and `weakenedCount` (dismissals against it). The Memory page shows these with a hit rate (`reinforced ÷ (reinforced + weakened)`), and the Impact page lists the most useful rules.
+
 ## Using memories in reviews
 
 `Memories.relevant` scores usable memories (enabled, not archived, not low confidence) for a change. The path scope must match, then overlap between the rule's words and the diff ranks them, and confidence breaks ties. The top ten go into the review prompt (`renderMemories`).
@@ -46,6 +61,7 @@ A fixed finding can count twice: once here when the fix is pushed, and again at 
      └──────────────────▶ low_confidence   (not used in reviews)
 
    pinned or edited ──▶ protected   (never decays)
+   pending           (waits for approval, never decays)
 ```
 
 Seeing a rule again (a new observation or a reinforcement) resets `lastSeenAt`, so a rule in use stays active.

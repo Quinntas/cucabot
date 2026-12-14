@@ -64,6 +64,7 @@ const finding = (overrides: Partial<ReviewFinding>): ReviewFinding => ({
   explanation: "user may be undefined",
   impact: "Throws a TypeError at runtime when user is missing.",
   suggestion: "const b = user?.name;",
+  evidence: "traced",
   ...overrides,
 });
 
@@ -836,6 +837,7 @@ const makeHarness = (
         }),
         Layer.mock(Memories, {
           relevant: () => Effect.succeed([]),
+          markApplied: () => Effect.void,
           reinforce: (_installationId, _repoId, fixed) => {
             reinforced.push(...fixed.map((item) => item.title));
             return Effect.succeed(fixed.length);

@@ -24,9 +24,11 @@ import { cleanupReview } from "../src/cleanupReview.ts";
 import {
   Automations,
   clearStatusComment,
+  commandActions,
   isoWeek,
   planPrStatus,
   PUSH_REVIEW_DELAY,
+  rememberedRule,
   renderStatusNotice,
   renderWorkingStatus,
   reviewOwnsStatus,
@@ -1161,5 +1163,34 @@ describe("automation helpers", () => {
     await notice("manual");
     expect(comments).toHaveLength(1);
     expect(comments[0]?.body).toContain("Skipped this review: superseded by newer commit.");
+  });
+});
+
+describe("remember command", () => {
+  test("queues nothing: it is handled inline with an acknowledgement", () => {
+    const actions = commandActions(
+      { _tag: "Remember", rule: "money is integer cents" },
+      { installationId: 1, repoId: 2, owner: "acme", repo: "shop" },
+      7,
+      { id: 9, kind: "issue", author: "alice" },
+      "help",
+    );
+    expect(actions.map((action) => action._tag)).toEqual(["React", "Remember"]);
+  });
+
+  test("an empty rule gets usage help", () => {
+    const actions = commandActions(
+      { _tag: "Remember", rule: "" },
+      { installationId: 1, repoId: 2, owner: "acme", repo: "shop" },
+      7,
+      { id: 9, kind: "issue", author: "alice" },
+      "help",
+    );
+    expect(actions.map((action) => action._tag)).toEqual(["Reply"]);
+  });
+
+  test("stored rules are one trimmed line", () => {
+    expect(rememberedRule("  money\n is   cents  ")).toBe("money is cents");
+    expect(rememberedRule("x".repeat(600))).toHaveLength(500);
   });
 });

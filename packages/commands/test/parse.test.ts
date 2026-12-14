@@ -20,6 +20,18 @@ describe("parseCommand", () => {
     expect(parse("@cucabot")?._tag).toBe("Help");
   });
 
+  test("remember carries the rule", () => {
+    expect(parse("@cucabot remember we never log request bodies")).toEqual({
+      _tag: "Remember",
+      rule: "we never log request bodies",
+    });
+    expect(parse("@cucabot remember that: money is integer cents")).toEqual({
+      _tag: "Remember",
+      rule: "money is integer cents",
+    });
+    expect(helpText("cucabot")).toContain("remember <rule>");
+  });
+
   test("fix carries the instruction", () => {
     expect(parse("cucabot apply this fix")).toEqual({ _tag: "Fix", instruction: "" });
     expect(parse("@cucabot fix this but keep the old signature")).toEqual({

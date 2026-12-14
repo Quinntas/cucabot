@@ -13,7 +13,7 @@ export interface PullFacts {
 export interface FindingFacts {
   readonly severity: string;
   readonly category: string;
-  readonly status: "open" | "fixed" | "dismissed" | "resolved";
+  readonly status: "open" | "fixed" | "dismissed" | "resolved" | "unaddressed";
   readonly createdAt?: Date;
 }
 

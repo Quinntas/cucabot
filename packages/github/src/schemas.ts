@@ -48,6 +48,8 @@ export const PullRequest = Schema.Struct({
   html_url: Schema.String,
   user: User,
   labels: Schema.Array(Label).pipe(withDefault([])),
+  updated_at: Schema.optionalKey(Schema.String),
+  requested_reviewers: Schema.optionalKey(Schema.Array(User)),
   head: Schema.Struct({
     sha: Schema.String,
     ref: Schema.String,
@@ -245,5 +247,9 @@ export const GitCommit = Schema.Struct({
 });
 export const Sha = Schema.Struct({ sha: Schema.String });
 export const Created = Schema.Struct({ id: Schema.Number, html_url: Schema.String });
+export const CollaboratorPermission = Schema.Struct({
+  permission: Schema.String,
+  role_name: Schema.optionalKey(Schema.String),
+});
 export const CreatedPull = Schema.Struct({ number: Schema.Int, html_url: Schema.String });
 export const CheckRun = Schema.Struct({ id: Schema.Number });

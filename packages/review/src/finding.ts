@@ -1,3 +1,4 @@
+import { Evidence, EVIDENCE_LEVELS } from "@cucabot/config";
 import { fingerprint, similarity, tokenize } from "@cucabot/core";
 import { Effect, Schema } from "effect";
 
@@ -40,8 +41,15 @@ export const ReviewFinding = Schema.Struct({
   suggestion: Schema.NullOr(Schema.String).annotate({
     description: "Exact drop-in replacement code for lines line..endLine, or null",
   }),
+  evidence: Evidence.pipe(withDefault<typeof Evidence>("traced")).annotate({
+    description:
+      "How strongly the code backs this up: reproduced (a test or concrete input shows the failure), traced (the failing path is followed through the code shown), likely, possible, speculative",
+  }),
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
+
+/** Pure: 0 for the strongest evidence (`reproduced`), higher is weaker. */
+export const evidenceRank = (evidence: Evidence): number => EVIDENCE_LEVELS.indexOf(evidence);
 
 export const ReviewPassResult = Schema.Struct({ findings: Schema.Array(ReviewFinding) });
 

@@ -41,7 +41,9 @@
         "@cucabot/jobs": "workspace:*",
         "@cucabot/llm": "workspace:*",
         "@cucabot/memory": "workspace:*",
+        "@cucabot/research": "workspace:*",
         "@cucabot/review": "workspace:*",
+        "@cucabot/security": "workspace:*",
         "@cucabot/tenancy": "workspace:*",
         "@effect/platform-bun": "catalog:",
         "effect": "catalog:",
@@ -250,6 +252,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@cucabot/config": "workspace:*",
+        "@cucabot/contract": "workspace:*",
         "@cucabot/core": "workspace:*",
         "@cucabot/db": "workspace:*",
         "@cucabot/github": "workspace:*",
@@ -338,6 +341,17 @@
         "effect": "catalog:",
       },
     },
+    "packages/research": {
+      "name": "@cucabot/research",
+      "version": "0.0.0",
+      "dependencies": {
+        "@cucabot/config": "workspace:*",
+        "@cucabot/contract": "workspace:*",
+        "@cucabot/llm": "workspace:*",
+        "@cucabot/tenancy": "workspace:*",
+        "effect": "catalog:",
+      },
+    },
     "packages/review": {
       "name": "@cucabot/review",
       "version": "0.0.0",
@@ -351,6 +365,7 @@
         "@cucabot/guidelines": "workspace:*",
         "@cucabot/llm": "workspace:*",
         "@cucabot/memory": "workspace:*",
+        "@cucabot/research": "workspace:*",
         "@cucabot/security": "workspace:*",
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
@@ -360,6 +375,7 @@
       "name": "@cucabot/security",
       "version": "0.0.0",
       "dependencies": {
+        "@cucabot/config": "workspace:*",
         "@cucabot/core": "workspace:*",
         "@cucabot/github": "workspace:*",
         "@cucabot/llm": "workspace:*",
@@ -539,6 +555,8 @@
     "@cucabot/llm": ["@cucabot/llm@workspace:packages/llm"],
 
     "@cucabot/memory": ["@cucabot/memory@workspace:packages/memory"],
+
+    "@cucabot/research": ["@cucabot/research@workspace:packages/research"],
 
     "@cucabot/review": ["@cucabot/review@workspace:packages/review"],
 

@@ -10,6 +10,7 @@ import {
   type WebhookEvent,
 } from "@cucabot/github";
 import { JobQueue, type SupersededReview } from "@cucabot/jobs";
+import { Memories } from "@cucabot/memory";
 import { ReviewStore } from "@cucabot/review";
 import { Tenancy } from "@cucabot/tenancy";
 import { Context, Effect, Layer, Match, Option, Redacted } from "effect";
@@ -41,6 +42,7 @@ const repoIdOf = (action: Action): number | undefined => {
     case "TrackPull":
     case "React":
     case "Reply":
+    case "Remember":
     case "NotifyWorking":
       return action.ref.repoId;
     case "UpsertInstallation":
@@ -51,6 +53,14 @@ const repoIdOf = (action: Action): number | undefined => {
     case "SetFindingStatus":
       return undefined;
   }
+};
+
+const REMEMBER_PERMISSIONS = new Set(["admin", "maintain", "write"]);
+
+/** Pure: the rule as stored: one line, trimmed, at most 500 characters. */
+export const rememberedRule = (text: string): string => {
+  const line = text.replaceAll(/\s+/g, " ").trim();
+  return line.length > 500 ? `${line.slice(0, 499)}…` : line;
 };
 
 export class Automations extends Context.Service<
@@ -80,6 +90,7 @@ export class Automations extends Context.Service<
       const tenancy = yield* Tenancy;
       const store = yield* ReviewStore;
       const github = yield* GitHubApp;
+      const memories = yield* Effect.serviceOption(Memories);
       const context = { appSlug: config.github.appSlug, botLogin: botLogin(config) };
       const help = helpText(config.github.appSlug);
       const retryStatusCleanup = (ref: RepoRef, number: number, key: string) =>
@@ -87,6 +98,53 @@ export class Automations extends Context.Service<
           { _tag: "CleanupReview", ...ref, number, orphanedStatusKey: key },
           { dedupeKey: `cleanup-review-status:${key}` },
         );
+
+      /** Stores a rule someone with write access asked the bot to remember, then replies. */
+      const rememberRule = (input: Extract<Action, { readonly _tag: "Remember" }>) =>
+        Effect.gen(function* () {
+          const client = github.forInstallation(input.ref.installationId);
+          const coordinates = { owner: input.ref.owner, repo: input.ref.repo };
+          const reply = (body: string) =>
+            client.createIssueComment(coordinates, input.number, body).pipe(Effect.asVoid);
+          const permission = yield* client
+            .getCollaboratorPermission(coordinates, input.author)
+            .pipe(Effect.orElseSucceed(() => "none"));
+          if (!REMEMBER_PERMISSIONS.has(permission)) {
+            return yield* reply(
+              `@${input.author} only people with write access to this repository can teach me rules.`,
+            );
+          }
+          if (Option.isNone(memories)) {
+            return yield* reply(`@${input.author} memory is not available on this server.`);
+          }
+          const repository = yield* client.getRepository(coordinates);
+          const settings = yield* tenancy.effectiveSettings(
+            input.ref.installationId,
+            input.ref.repoId,
+          );
+          const repoConfig = yield* loadRepoConfig(
+            client,
+            coordinates,
+            repository.default_branch,
+            settings,
+          );
+          const rule = rememberedRule(input.rule);
+          yield* memories.value.remember({
+            installationId: input.ref.installationId,
+            repoId: input.ref.repoId,
+            category: "convention",
+            pattern: rule,
+            rationale: `Asked by @${input.author} on ${input.ref.owner}/${input.ref.repo}#${input.number}.`,
+            pathGlob: null,
+            source: `${input.ref.owner}/${input.ref.repo}#${input.number} (@${input.author})`,
+            requireApproval: repoConfig.memory.requireApproval,
+          });
+          yield* reply(
+            repoConfig.memory.requireApproval
+              ? `@${input.author} noted: _${rule}_\n\nAn admin needs to approve it on the Memory page before reviews use it.`
+              : `@${input.author} got it. I'll apply this in future reviews: _${rule}_`,
+          );
+        });
 
       const execute = (action: Action, reviewStatusKey?: string, willReview?: boolean) =>
         Effect.gen(function* () {
@@ -245,6 +303,7 @@ export class Automations extends Context.Service<
                 .forInstallation(ref.installationId)
                 .createIssueComment({ owner: ref.owner, repo: ref.repo }, number, body)
                 .pipe(Effect.asVoid),
+            Remember: (remember) => rememberRule(remember),
           });
           return { status: "executed" as const };
         }).pipe(

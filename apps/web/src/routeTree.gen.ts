@@ -27,6 +27,7 @@ import { Route as AppInstallationIdCliRouteImport } from './routes/_app/$install
 import { Route as AppInstallationIdCodeGraphRouteImport } from './routes/_app/$installationId/code-graph'
 import { Route as AppInstallationIdDocsRouteImport } from './routes/_app/$installationId/docs'
 import { Route as AppInstallationIdGuidelinesRouteImport } from './routes/_app/$installationId/guidelines'
+import { Route as AppInstallationIdImpactRouteImport } from './routes/_app/$installationId/impact'
 import { Route as AppInstallationIdIntegrationsRouteImport } from './routes/_app/$installationId/integrations'
 import { Route as AppInstallationIdMembersRouteImport } from './routes/_app/$installationId/members'
 import { Route as AppInstallationIdMemoryRouteImport } from './routes/_app/$installationId/memory'
@@ -130,6 +131,11 @@ const AppInstallationIdGuidelinesRoute =
     path: '/guidelines',
     getParentRoute: () => AppInstallationIdRoute,
   } as any)
+const AppInstallationIdImpactRoute = AppInstallationIdImpactRouteImport.update({
+  id: '/impact',
+  path: '/impact',
+  getParentRoute: () => AppInstallationIdRoute,
+} as any)
 const AppInstallationIdIntegrationsRoute =
   AppInstallationIdIntegrationsRouteImport.update({
     id: '/integrations',
@@ -199,6 +205,7 @@ export interface FileRoutesByFullPath {
   '/$installationId/code-graph': typeof AppInstallationIdCodeGraphRoute
   '/$installationId/docs': typeof AppInstallationIdDocsRoute
   '/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
+  '/$installationId/impact': typeof AppInstallationIdImpactRoute
   '/$installationId/integrations': typeof AppInstallationIdIntegrationsRoute
   '/$installationId/members': typeof AppInstallationIdMembersRoute
   '/$installationId/memory': typeof AppInstallationIdMemoryRoute
@@ -226,6 +233,7 @@ export interface FileRoutesByTo {
   '/$installationId/code-graph': typeof AppInstallationIdCodeGraphRoute
   '/$installationId/docs': typeof AppInstallationIdDocsRoute
   '/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
+  '/$installationId/impact': typeof AppInstallationIdImpactRoute
   '/$installationId/integrations': typeof AppInstallationIdIntegrationsRoute
   '/$installationId/members': typeof AppInstallationIdMembersRoute
   '/$installationId/memory': typeof AppInstallationIdMemoryRoute
@@ -256,6 +264,7 @@ export interface FileRoutesById {
   '/_app/$installationId/code-graph': typeof AppInstallationIdCodeGraphRoute
   '/_app/$installationId/docs': typeof AppInstallationIdDocsRoute
   '/_app/$installationId/guidelines': typeof AppInstallationIdGuidelinesRoute
+  '/_app/$installationId/impact': typeof AppInstallationIdImpactRoute
   '/_app/$installationId/integrations': typeof AppInstallationIdIntegrationsRoute
   '/_app/$installationId/members': typeof AppInstallationIdMembersRoute
   '/_app/$installationId/memory': typeof AppInstallationIdMemoryRoute
@@ -286,6 +295,7 @@ export interface FileRouteTypes {
     | '/$installationId/code-graph'
     | '/$installationId/docs'
     | '/$installationId/guidelines'
+    | '/$installationId/impact'
     | '/$installationId/integrations'
     | '/$installationId/members'
     | '/$installationId/memory'
@@ -313,6 +323,7 @@ export interface FileRouteTypes {
     | '/$installationId/code-graph'
     | '/$installationId/docs'
     | '/$installationId/guidelines'
+    | '/$installationId/impact'
     | '/$installationId/integrations'
     | '/$installationId/members'
     | '/$installationId/memory'
@@ -342,6 +353,7 @@ export interface FileRouteTypes {
     | '/_app/$installationId/code-graph'
     | '/_app/$installationId/docs'
     | '/_app/$installationId/guidelines'
+    | '/_app/$installationId/impact'
     | '/_app/$installationId/integrations'
     | '/_app/$installationId/members'
     | '/_app/$installationId/memory'
@@ -494,6 +506,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInstallationIdGuidelinesRouteImport
       parentRoute: typeof AppInstallationIdRoute
     }
+    '/_app/$installationId/impact': {
+      id: '/_app/$installationId/impact'
+      path: '/impact'
+      fullPath: '/$installationId/impact'
+      preLoaderRoute: typeof AppInstallationIdImpactRouteImport
+      parentRoute: typeof AppInstallationIdRoute
+    }
     '/_app/$installationId/integrations': {
       id: '/_app/$installationId/integrations'
       path: '/integrations'
@@ -567,6 +586,7 @@ interface AppInstallationIdRouteChildren {
   AppInstallationIdCodeGraphRoute: typeof AppInstallationIdCodeGraphRoute
   AppInstallationIdDocsRoute: typeof AppInstallationIdDocsRoute
   AppInstallationIdGuidelinesRoute: typeof AppInstallationIdGuidelinesRoute
+  AppInstallationIdImpactRoute: typeof AppInstallationIdImpactRoute
   AppInstallationIdIntegrationsRoute: typeof AppInstallationIdIntegrationsRoute
   AppInstallationIdMembersRoute: typeof AppInstallationIdMembersRoute
   AppInstallationIdMemoryRoute: typeof AppInstallationIdMemoryRoute
@@ -585,6 +605,7 @@ const AppInstallationIdRouteChildren: AppInstallationIdRouteChildren = {
   AppInstallationIdCodeGraphRoute: AppInstallationIdCodeGraphRoute,
   AppInstallationIdDocsRoute: AppInstallationIdDocsRoute,
   AppInstallationIdGuidelinesRoute: AppInstallationIdGuidelinesRoute,
+  AppInstallationIdImpactRoute: AppInstallationIdImpactRoute,
   AppInstallationIdIntegrationsRoute: AppInstallationIdIntegrationsRoute,
   AppInstallationIdMembersRoute: AppInstallationIdMembersRoute,
   AppInstallationIdMemoryRoute: AppInstallationIdMemoryRoute,

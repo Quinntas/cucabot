@@ -1,5 +1,5 @@
 import { AGENT_RUN_LABELS, SEVERITIES } from "@cucabot/client";
-import type { OverviewView } from "@cucabot/contract";
+import type { ImpactView, OverviewView } from "@cucabot/contract";
 import {
   type ChartConfig,
   ChartContainer,
@@ -177,6 +177,44 @@ export function FindingsTrendChart({
         <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
         <ChartLegend content={<ChartLegendContent />} itemSorter={configOrder(trendsConfig)} />
         {TREND_KEYS.map((key) => (
+          <Bar
+            key={key}
+            dataKey={key}
+            fill={`var(--color-${key})`}
+            radius={[4, 4, 0, 0]}
+            maxBarSize={MAX_BAR_SIZE}
+          />
+        ))}
+      </BarChart>
+    </ChartContainer>
+  );
+}
+
+const impactConfig = {
+  found: { label: "Raised", color: "var(--chart-2)" },
+  fixed: { label: "Fixed", color: "var(--chart-1)" },
+} satisfies ChartConfig;
+
+const IMPACT_KEYS: ReadonlyArray<string> = Object.keys(impactConfig);
+
+/** Weekly bars: findings raised vs findings fixed. */
+export function ImpactTrendChart({
+  weekly,
+  className,
+}: {
+  readonly weekly: ImpactView["weekly"];
+  readonly className?: string;
+}) {
+  const data = weekly.map((point) => ({ ...point, week: point.week.slice(5) }));
+  return (
+    <ChartContainer config={impactConfig} className={chartClassName(className)}>
+      <BarChart data={data} margin={{ top: 8 }}>
+        <CartesianGrid vertical={false} strokeDasharray="3 3" />
+        <XAxis dataKey="week" {...axisProps} />
+        <YAxis {...axisProps} allowDecimals={false} width={32} />
+        <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
+        <ChartLegend content={<ChartLegendContent />} itemSorter={configOrder(impactConfig)} />
+        {IMPACT_KEYS.map((key) => (
           <Bar
             key={key}
             dataKey={key}

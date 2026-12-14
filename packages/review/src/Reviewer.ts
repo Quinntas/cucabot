@@ -25,13 +25,16 @@ import {
 } from "@cucabot/guidelines";
 import { diffUsage, type LlmError, readLlmUsage } from "@cucabot/llm";
 import { Memories, renderMemories } from "@cucabot/memory";
+import { emptyResearch, Research } from "@cucabot/research";
 import { scanSecrets } from "@cucabot/security";
 import { Clock, Context, Effect, Exit, Layer, Option, Result } from "effect";
 import { randomUUID } from "node:crypto";
 import { findingFingerprint, matchesPriorFinding, type PriorFindingSummary } from "./finding.ts";
 import { addedText, applyReviewLimits, removedFiles, reviewableFiles } from "./plan.ts";
 import { postProcess } from "./postprocess.ts";
-import { buildAgentPrompt, renderReviewBody } from "./render.ts";
+import { assessMergeRisk, decideApproval } from "./policy.ts";
+import { renderRoutingComment, splitSuggestion } from "./routing.ts";
+import { buildAgentPrompt, buildFixAllPrompt, renderReviewBody } from "./render.ts";
 import { type FindingRow, ReviewStore } from "./ReviewStore.ts";
 import { decideVerdict } from "./verdict.ts";
 import type {
@@ -48,6 +51,12 @@ import {
   unindexedContextFor,
 } from "./reviewer/passes.ts";
 import { verifyCandidates, verifyResolvedFindings } from "./reviewer/verify.ts";
+import {
+  dependencyReport,
+  iacFindings,
+  suggestReviewers,
+  syncRoutingLabels,
+} from "./reviewer/extras.ts";
 import {
   supersededReview,
   cancelledReview,
@@ -292,7 +301,9 @@ export class Reviewer extends Context.Service<
             }
             return yield* starting.failure;
           }
-          const [bundle, learned, reviewContext] = yield* Effect.all(
+          const research = yield* Effect.serviceOption(Research);
+          const wantsResearch = request.config.research.mcp || request.config.research.webSearch;
+          const [bundle, learned, reviewContext, dependencies, iac, researched] = yield* Effect.all(
             [
               guidelines
                 .load({
@@ -316,9 +327,29 @@ export class Reviewer extends Context.Service<
               structuredContextFor(request.repoId, files, readFile, request.config).pipe(
                 Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)),
               ),
+              dependencyReport({
+                files: scope.success.allFiles,
+                config: request.config,
+                readHead: readFile,
+                readBase: (path) =>
+                  request.client.getFileContent(request.coordinates, path, pull.base.sha),
+              }),
+              iacFindings(files, request.config, readFile),
+              Option.isSome(research) && wantsResearch
+                ? research.value.gather({
+                    installationId: request.installationId,
+                    repoId: request.repoId,
+                    settings: request.config.research,
+                    title: pull.title,
+                    description: pull.body ?? "",
+                    paths: changedPaths,
+                    llm: request.llm,
+                  })
+                : Effect.succeed(emptyResearch),
             ],
             { concurrency: "unbounded" },
           );
+          yield* memories.markApplied(learned.map((memory) => memory.id)).pipe(Effect.ignore);
 
           const memoriesText = renderMemories(learned);
           const raw = yield* runPasses(request.llm, request.config.reviews.sensitivity, files, {
@@ -327,6 +358,7 @@ export class Reviewer extends Context.Service<
             reviewContext,
             guidelines: bundle.text,
             memories: memoriesText,
+            research: researched.context,
             removedFiles: deletedPaths,
           });
 
@@ -355,7 +387,7 @@ export class Reviewer extends Context.Service<
             title: item.title,
           }));
           const prepared = postProcess({
-            findings: verified,
+            findings: [...verified, ...iac],
             files,
             settings: request.config.reviews,
             dismissed,
@@ -363,7 +395,64 @@ export class Reviewer extends Context.Service<
             priorFindings: priorSummaries,
           });
           const secrets = request.config.agents.securityScan ? scanSecrets(files) : [];
-          const verdict = secrets.length > 0 ? "needs_changes" : decideVerdict(prepared);
+          const dependencyFindings = dependencies.findings;
+          const verdict =
+            secrets.length > 0 || dependencyFindings.some((finding) => finding.blocking)
+              ? "needs_changes"
+              : decideVerdict(prepared);
+          const risk = assessMergeRisk({
+            files: scope.success.allFiles,
+            findings: prepared,
+            secrets: secrets.length,
+            dependencyFindings,
+            dependents: reviewContext.dependents.length,
+          });
+          const approval = decideApproval({
+            settings: request.config.approval,
+            verdict,
+            risk,
+            findings: prepared,
+            files: scope.success.allFiles,
+            author: pull.user.login,
+          });
+          const openFindings = prepared.filter((item) => item.placement !== "suppressed");
+          const fixAllPrompt =
+            openFindings.length + secrets.length + dependencyFindings.length === 0
+              ? undefined
+              : buildFixAllPrompt({
+                  repo: `${request.coordinates.owner}/${request.coordinates.repo}`,
+                  number: request.number,
+                  title: pull.title,
+                  branch: pull.head.ref,
+                  findings: openFindings,
+                  secrets,
+                  dependencyFindings,
+                });
+          // Routing runs on a pull request's first review only, so pushes don't repeat it.
+          const firstReview = row.lastReviewedSha === null;
+          const routed = firstReview
+            ? yield* suggestReviewers({
+                client: request.client,
+                coordinates: request.coordinates,
+                number: request.number,
+                baseRef: pull.base.ref,
+                author: pull.user.login,
+                requested: (pull.requested_reviewers ?? []).map((user) => user.login),
+                files: scope.success.allFiles,
+                dependents: reviewContext.dependents,
+                settings: request.config.routing,
+              })
+            : { reviewers: [], assigned: [] };
+          const routingSection = renderRoutingComment({
+            ...routed,
+            split: firstReview
+              ? splitSuggestion(scope.success.allFiles, request.config.routing.splitNudgeLines)
+              : [],
+            changedLines: scope.success.allFiles.reduce(
+              (sum, file) => sum + file.additions + file.deletions,
+              0,
+            ),
+          });
           const reviewedPathSet = new Set([...changedPaths, ...deletedPaths]);
           const fixedCheckScope = scope.success.incremental
             ? scope.success.touchedSinceLastReview
@@ -411,7 +500,10 @@ export class Reviewer extends Context.Service<
             reviewedFiles: files.length,
             incremental: scope.success.incremental,
             guidelineFooter: bundle.footer,
-            extraSections: request.extraSections ?? [],
+            extraSections: [
+              ...(request.extraSections ?? []),
+              ...(routingSection === null ? [] : [routingSection]),
+            ],
             model: request.llm.model,
             headSha: pull.head.sha,
             repoUrl,
@@ -419,6 +511,20 @@ export class Reviewer extends Context.Service<
             resolvedTitles: fixed.map((item) => item.title),
             omittedFiles: omitted,
             ...(detailsUrl === undefined ? {} : { detailsUrl }),
+            risk,
+            approval,
+            dependencyFindings,
+            dependencyNotes: [
+              ...(dependencies.checked > 0
+                ? [
+                    `Looked up ${dependencies.checked} added or upgraded dependency versions in OSV.`,
+                  ]
+                : []),
+              ...dependencies.notes,
+            ],
+            ...(fixAllPrompt === undefined ? {} : { fixAllPrompt }),
+            contextSources: researched.sources,
+            number: request.number,
           });
 
           // Once GitHub has the review, finish saving and recording it even if a
@@ -427,7 +533,7 @@ export class Reviewer extends Context.Service<
           return yield* Effect.uninterruptible(
             Effect.gen(function* () {
               const published = yield* Effect.result(
-                postReview(request, pull, body, prepared, verdict),
+                postReview(request, pull, body, prepared, verdict, approval),
               );
               if (Result.isFailure(published)) {
                 const outcome = published.failure;
@@ -470,6 +576,7 @@ export class Reviewer extends Context.Service<
                         files.length,
                         checkRunId,
                         detailsUrl,
+                        { risk, dependencyFindings },
                       ),
                     ),
                   ),
@@ -492,6 +599,16 @@ export class Reviewer extends Context.Service<
               }
               checkCompleted = true;
               yield* markReviewed;
+              if (request.config.routing.labels) {
+                yield* syncRoutingLabels({
+                  client: request.client,
+                  coordinates: request.coordinates,
+                  number: request.number,
+                  currentLabels: pull.labels.map((label) => label.name),
+                  files: scope.success.allFiles,
+                  risk,
+                });
+              }
 
               const finishedAt = yield* Clock.currentTimeMillis;
               const usage = diffUsage(usageBefore, readLlmUsage(request.llm));
@@ -538,6 +655,11 @@ export class Reviewer extends Context.Service<
                     tests: reviewContext.tests.length,
                   },
                   usage,
+                  risk,
+                  approval,
+                  ...(routed.reviewers.length === 0 ? {} : { routing: routed }),
+                  dependencyFindings,
+                  ...(fixAllPrompt === undefined ? {} : { fixAllPrompt }),
                   secrets: secrets.map((secret) => ({
                     path: secret.path,
                     line: secret.line,
@@ -553,6 +675,7 @@ export class Reviewer extends Context.Service<
                     category: item.category,
                     blocker: item.blocker,
                     confidence: item.confidence,
+                    evidence: item.evidence,
                     title: item.title,
                     explanation: item.explanation,
                     impact: item.impact,
@@ -687,8 +810,9 @@ export class Reviewer extends Context.Service<
           memories: memoriesText,
           readFile,
         });
+        const iac = yield* iacFindings(files, request.config, readFile);
         const prepared = postProcess({
-          findings: verified,
+          findings: [...verified, ...iac],
           files,
           settings: request.config.reviews,
           dismissed,

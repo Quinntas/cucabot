@@ -47,7 +47,8 @@ export const pullRequests = pgTable(
   ],
 );
 
-export type FindingStatus = "open" | "fixed" | "dismissed" | "resolved";
+/** `unaddressed`: still open when the pull request merged. */
+export type FindingStatus = "open" | "fixed" | "dismissed" | "resolved" | "unaddressed";
 
 export const findings = pgTable(
   "findings",
@@ -79,7 +80,14 @@ export const findings = pgTable(
   ],
 );
 
-export type MemoryState = "active" | "aging" | "low_confidence" | "archived" | "protected";
+/** `pending`: learned while approval is required; not used until an admin approves it. */
+export type MemoryState =
+  | "active"
+  | "aging"
+  | "low_confidence"
+  | "archived"
+  | "protected"
+  | "pending";
 
 export const memories = pgTable(
   "memories",
@@ -102,6 +110,12 @@ export const memories = pgTable(
     edited: boolean("edited").notNull().default(false),
     disabled: boolean("disabled").notNull().default(false),
     source: text("source"),
+    /** Reviews that included this memory in the prompt. */
+    appliedCount: integer("applied_count").notNull().default(0),
+    /** Fixes and lessons that backed the rule up. */
+    reinforcedCount: integer("reinforced_count").notNull().default(0),
+    /** Dismissed findings that went against the rule. */
+    weakenedCount: integer("weakened_count").notNull().default(0),
     lastSeenAt: timestampTz("last_seen_at").notNull().defaultNow(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

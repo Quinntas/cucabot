@@ -1,6 +1,8 @@
 import { queryKeys } from "@cucabot/client";
 import {
   defaultRepoConfig,
+  MCP_SERVER_SLOTS,
+  type McpServerSettings,
   RepoConfig,
   type ScopedSettingsView,
   type SecretName,
@@ -27,7 +29,7 @@ import { FieldGroup } from "@cucabot/ui/components/field";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Option, Schema } from "effect";
-import { ArrowRight, Settings2 } from "lucide-react";
+import { ArrowRight, Globe, Server, Settings2, Trash2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { toast } from "sonner";
 import { AdminButton } from "#components/admin-button";
@@ -46,7 +48,7 @@ export const Route = createFileRoute("/_app/$installationId/integrations")({
   component: IntegrationsPage,
 });
 
-type IntegrationId = "jira" | "clickup" | "notion" | "slack";
+type IntegrationId = "jira" | "clickup" | "notion" | "slack" | "web-search" | "mcp";
 
 const decodeConfig = Schema.decodeUnknownOption(RepoConfig);
 const encodeConfig = Schema.encodeSync(RepoConfig);
@@ -796,6 +798,314 @@ function SlackDialog({
   );
 }
 
+const SEARCH_PROVIDERS = [
+  { value: "brave", label: "Brave Search" },
+  { value: "tavily", label: "Tavily" },
+];
+
+function WebSearchDialog({
+  scoped,
+  repoId,
+  isAdmin,
+  onClose,
+}: {
+  readonly scoped: ScopedSettingsView;
+  readonly repoId: number | undefined;
+  readonly isAdmin: boolean;
+  readonly onClose: () => void;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const queryClient = useQueryClient();
+  const config = effectiveConfig(scoped);
+  const status = secretBadge(scoped, "web_search_key");
+  const form = useAppForm({
+    defaultValues: {
+      enabled: status === "none" ? true : config.research.webSearch,
+      provider: scoped.effective.webSearch?.provider ?? "brave",
+      key: "",
+    },
+    onSubmit: async ({ value }) => {
+      const provider = value.provider === "tavily" ? "tavily" : "brave";
+      const nextConfig = encodeConfig({
+        ...config,
+        research: { ...config.research, webSearch: value.enabled },
+      });
+      await api.updateSettings(
+        installationId,
+        {
+          ...scoped.settings,
+          defaults: { ...scoped.settings.defaults, ...nextConfig },
+          webSearch: { provider },
+        },
+        repoId,
+      );
+      if (value.key.trim() !== "") {
+        await api.putSecret(installationId, "web_search_key", value.key.trim(), repoId);
+      }
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settingsAll(installationId) });
+      toast.success("Web search saved");
+      onClose();
+    },
+  });
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Globe className="size-4" />
+            Web search
+          </DialogTitle>
+          <DialogDescription>
+            Before a review, cucabot may search the web for library docs and advisories the change
+            depends on. Results are treated as untrusted reference material.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <fieldset disabled={!isAdmin} className="flex flex-col gap-4">
+            <FieldGroup>
+              <form.AppField name="enabled">
+                {(field) => <field.SwitchField label="Search the web during reviews" />}
+              </form.AppField>
+              <form.AppField name="provider">
+                {(field) => <field.SelectField label="Provider" options={SEARCH_PROVIDERS} />}
+              </form.AppField>
+              <form.AppField name="key">
+                {(field) => (
+                  <field.TextField
+                    label="API key"
+                    type="password"
+                    placeholder={
+                      status === "none" ? "Paste the provider API key" : "•••••••• stored"
+                    }
+                  />
+                )}
+              </form.AppField>
+            </FieldGroup>
+          </fieldset>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            {isAdmin ? (
+              <form.AppForm>
+                <form.SubmitButton label="Save web search" />
+              </form.AppForm>
+            ) : null}
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+const McpServerSchema = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    enabled: Schema.Boolean,
+    name: Schema.String,
+    url: Schema.String,
+    allowedTools: Schema.Array(Schema.String),
+    authHeader: Schema.String,
+    token: Schema.String,
+  }),
+);
+
+function McpDialog({
+  scoped,
+  repoId,
+  isAdmin,
+  onClose,
+}: {
+  readonly scoped: ScopedSettingsView;
+  readonly repoId: number | undefined;
+  readonly isAdmin: boolean;
+  readonly onClose: () => void;
+}) {
+  const { installationId } = Route.useParams();
+  const { api } = Route.useRouteContext();
+  const queryClient = useQueryClient();
+  const config = effectiveConfig(scoped);
+  const servers = scoped.settings.mcpServers ?? scoped.effective.mcpServers ?? [];
+  const freeSlot = MCP_SERVER_SLOTS.find((slot) => !servers.some((server) => server.slot === slot));
+  const invalidate = () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.settingsAll(installationId) });
+
+  const saveServers = async (next: ReadonlyArray<McpServerSettings>, mcp: boolean) => {
+    const nextConfig = encodeConfig({ ...config, research: { ...config.research, mcp } });
+    await api.updateSettings(
+      installationId,
+      {
+        ...scoped.settings,
+        defaults: { ...scoped.settings.defaults, ...nextConfig },
+        mcpServers: next,
+      },
+      repoId,
+    );
+  };
+
+  const remove = useMutation({
+    mutationFn: async (server: McpServerSettings) => {
+      await saveServers(
+        servers.filter((candidate) => candidate.slot !== server.slot),
+        config.research.mcp,
+      );
+      await api.deleteSecret(installationId, `mcp_token_${server.slot}`, repoId);
+    },
+    onSuccess: async () => {
+      await invalidate();
+      toast.success("MCP server removed");
+    },
+    onError: (error) => toast.error(error.message),
+  });
+
+  const form = useAppForm({
+    defaultValues: {
+      enabled: servers.length === 0 ? true : config.research.mcp,
+      name: "",
+      url: "",
+      allowedTools: [] as ReadonlyArray<string>,
+      authHeader: "",
+      token: "",
+    },
+    validators: { onChange: McpServerSchema },
+    onSubmit: async ({ value }) => {
+      const name = value.name.trim().toLowerCase();
+      const url = value.url.trim();
+      if (name === "" && url === "") {
+        await saveServers(servers, value.enabled);
+        await invalidate();
+        toast.success("MCP settings saved");
+        onClose();
+        return;
+      }
+      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name) || !/^https?:\/\//.test(url)) {
+        toast.error("Use a short lowercase name and an http(s) URL");
+        return;
+      }
+      if (freeSlot === undefined) {
+        toast.error("Remove a server first (5 at most)");
+        return;
+      }
+      if (value.allowedTools.length === 0) {
+        toast.error("Allow at least one tool (or * for every tool)");
+        return;
+      }
+      const server: McpServerSettings = {
+        slot: freeSlot,
+        name,
+        url,
+        allowedTools: value.allowedTools,
+        ...(value.authHeader.trim() === "" ? {} : { authHeader: value.authHeader.trim() }),
+      };
+      await saveServers([...servers, server], value.enabled);
+      if (value.token.trim() !== "") {
+        await api.putSecret(installationId, `mcp_token_${freeSlot}`, value.token.trim(), repoId);
+      }
+      await invalidate();
+      toast.success(`Added ${name}`);
+      onClose();
+    },
+  });
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Server className="size-4" />
+            MCP servers
+          </DialogTitle>
+          <DialogDescription>
+            Before a review, cucabot may call allowlisted tools on these servers (Streamable HTTP)
+            to look up tickets, docs, or incidents the change relates to.
+          </DialogDescription>
+        </DialogHeader>
+        {servers.length === 0 ? null : (
+          <ul className="flex flex-col divide-y rounded-lg border">
+            {servers.map((server) => (
+              <li key={server.slot} className="flex items-center justify-between gap-3 p-3">
+                <div className="flex min-w-0 flex-col">
+                  <span className="font-mono text-sm">{server.name}</span>
+                  <span className="truncate font-mono text-xs text-muted-foreground">
+                    {server.url} · tools: {server.allowedTools.join(", ")}
+                  </span>
+                </div>
+                <AdminButton
+                  isAdmin={isAdmin}
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={`Remove ${server.name}`}
+                  disabled={remove.isPending}
+                  onClick={() => remove.mutate(server)}
+                >
+                  <Trash2 className="size-4" />
+                </AdminButton>
+              </li>
+            ))}
+          </ul>
+        )}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void form.handleSubmit();
+          }}
+        >
+          <fieldset disabled={!isAdmin} className="flex flex-col gap-4">
+            <FieldGroup>
+              <form.AppField name="enabled">
+                {(field) => <field.SwitchField label="Query MCP servers during reviews" />}
+              </form.AppField>
+              <form.AppField name="name">
+                {(field) => <field.TextField label="New server name" placeholder="linear" />}
+              </form.AppField>
+              <form.AppField name="url">
+                {(field) => (
+                  <field.TextField label="URL" placeholder="https://mcp.example.com/mcp" />
+                )}
+              </form.AppField>
+              <form.AppField name="allowedTools">
+                {(field) => (
+                  <field.TagListField label="Allowed tools" placeholder="search_issues" />
+                )}
+              </form.AppField>
+              <form.AppField name="token">
+                {(field) => (
+                  <field.TextField
+                    label="Token (optional)"
+                    type="password"
+                    placeholder="Sent as Authorization: Bearer <token>"
+                  />
+                )}
+              </form.AppField>
+              <form.AppField name="authHeader">
+                {(field) => (
+                  <field.TextField label="Token header (optional)" placeholder="authorization" />
+                )}
+              </form.AppField>
+            </FieldGroup>
+          </fieldset>
+          <DialogFooter className="mt-6">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            {isAdmin ? (
+              <form.AppForm>
+                <form.SubmitButton label="Save MCP servers" />
+              </form.AppForm>
+            ) : null}
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function IntegrationsPage() {
   const { installationId } = Route.useParams();
   const { repo } = Route.useSearch();
@@ -812,6 +1122,9 @@ function IntegrationsPage() {
   const clickupStatus = secretBadge(scoped, "clickup_token");
   const notionStatus = secretBadge(scoped, "notion_token");
   const slackStatus = secretBadge(scoped, "slack_webhook_url");
+  const webSearchStatus =
+    scoped.effective.webSearch === undefined ? "none" : secretBadge(scoped, "web_search_key");
+  const mcpServers = scoped.effective.mcpServers ?? [];
 
   return (
     <Page>
@@ -886,6 +1199,28 @@ function IntegrationsPage() {
           {...(slackStatus === "none" ? {} : { meta: "Mondays · 09:00 UTC" })}
           onOpen={() => setActiveDialog("slack")}
         />
+        <IntegrationBlockCard
+          icon={<Server className="size-5" />}
+          title="MCP servers"
+          description="Let reviews call allowlisted tools on your MCP servers (tickets, docs, incidents) for context."
+          status={mcpServers.length === 0 ? "none" : "connected"}
+          enabled={config.research.mcp}
+          {...(mcpServers.length === 0
+            ? {}
+            : { meta: mcpServers.map((server) => server.name).join(", ") })}
+          onOpen={() => setActiveDialog("mcp")}
+        />
+        <IntegrationBlockCard
+          icon={<Globe className="size-5" />}
+          title="Web search"
+          description="Let reviews look up library docs and advisories with Brave Search or Tavily."
+          status={webSearchStatus}
+          enabled={config.research.webSearch}
+          {...(scoped.effective.webSearch === undefined
+            ? {}
+            : { meta: scoped.effective.webSearch.provider })}
+          onOpen={() => setActiveDialog("web-search")}
+        />
       </div>
 
       {activeDialog === "jira" ? (
@@ -906,6 +1241,22 @@ function IntegrationsPage() {
       ) : null}
       {activeDialog === "notion" ? (
         <NotionDialog
+          scoped={scoped}
+          repoId={activeRepo?.id}
+          isAdmin={isAdmin}
+          onClose={() => setActiveDialog(null)}
+        />
+      ) : null}
+      {activeDialog === "web-search" ? (
+        <WebSearchDialog
+          scoped={scoped}
+          repoId={activeRepo?.id}
+          isAdmin={isAdmin}
+          onClose={() => setActiveDialog(null)}
+        />
+      ) : null}
+      {activeDialog === "mcp" ? (
+        <McpDialog
           scoped={scoped}
           repoId={activeRepo?.id}
           isAdmin={isAdmin}

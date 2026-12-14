@@ -37,7 +37,7 @@ export const ActivitySearch = Schema.toStandardSchemaV1(
   }),
 );
 
-export const MemoryTab = Schema.Literals(["active", "archived"]);
+export const MemoryTab = Schema.Literals(["active", "pending", "archived"]);
 export type MemoryTab = typeof MemoryTab.Type;
 
 export const MemorySearch = Schema.toStandardSchemaV1(

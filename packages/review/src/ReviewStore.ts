@@ -82,6 +82,8 @@ export class ReviewStore extends Context.Service<
       status: "dismissed" | "resolved" | "open",
     ): Effect.Effect<void, DbError>;
     markFixed(ids: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<FindingRow>, DbError>;
+    /** Findings still open when their pull request merged; returns how many changed. */
+    markUnaddressed(ids: ReadonlyArray<string>): Effect.Effect<number, DbError>;
     /** Updates a finding's status by PR key + fingerprint; returns true when at least one row matched. */
     setStatusByFingerprint?(
       key: PullKey,
@@ -282,6 +284,19 @@ export class ReviewStore extends Context.Service<
               .returning()
               .pipe(Effect.mapError(dbError));
 
+      const markUnaddressed = (ids: ReadonlyArray<string>) =>
+        ids.length === 0
+          ? Effect.succeed(0)
+          : db
+              .update(findings)
+              .set({ status: "unaddressed" })
+              .where(and(inArray(findings.id, [...ids]), eq(findings.status, "open")))
+              .returning({ id: findings.id })
+              .pipe(
+                Effect.map((rows) => rows.length),
+                Effect.mapError(dbError),
+              );
+
       const setStatusByFingerprint = (key: PullKey, fp: string, status: FindingStatus) =>
         db
           .update(findings)
@@ -379,6 +394,7 @@ export class ReviewStore extends Context.Service<
         findingByComment,
         setStatusByComments,
         markFixed,
+        markUnaddressed,
         setStatusByFingerprint,
         dismissedFingerprints,
         recordRun,

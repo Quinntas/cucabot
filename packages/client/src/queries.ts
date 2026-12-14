@@ -27,6 +27,8 @@ export const queryKeys = {
   members: (id: number) => ["installations", id, "members"] as const,
   insights: (id: number, days: number, repoId?: number) =>
     ["installations", id, "insights", days, scopeKey(repoId)] as const,
+  impact: (id: number, days: number, repoId?: number) =>
+    ["installations", id, "impact", days, scopeKey(repoId)] as const,
   runs: (id: number, kind: AgentRunKind | undefined, repoId?: number) =>
     ["installations", id, "runs", kind ?? "all", scopeKey(repoId)] as const,
   runsAll: (id: number) => ["installations", id, "runs"] as const,
@@ -91,6 +93,12 @@ export const createQueries = (api: Api) => ({
     queryOptions({
       queryKey: queryKeys.insights(id, days, repoId),
       queryFn: () => api.insights(id, days, repoId),
+      staleTime: MINUTE,
+    }),
+  impact: (id: number, days: number, repoId?: number) =>
+    queryOptions({
+      queryKey: queryKeys.impact(id, days, repoId),
+      queryFn: () => api.impact(id, days, repoId),
       staleTime: MINUTE,
     }),
   runs: (id: number, kind: AgentRunKind | undefined, repoId?: number) =>

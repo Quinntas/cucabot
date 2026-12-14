@@ -1,5 +1,10 @@
 import { formatDuration, formatNumber, formatTimestamp, queryKeys } from "@cucabot/client";
-import { BRAND, type ReviewFindingDetail, type ReviewOmittedFile } from "@cucabot/contract";
+import {
+  BRAND,
+  type ReviewDetailView,
+  type ReviewFindingDetail,
+  type ReviewOmittedFile,
+} from "@cucabot/contract";
 import { Alert, AlertDescription, AlertTitle } from "@cucabot/ui/components/alert";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
@@ -83,7 +88,131 @@ const FINDING_STATUS_STYLE: Readonly<Record<ReviewFindingDetail["status"], strin
   fixed: "bg-success/15 text-success border-transparent",
   resolved: "bg-success/15 text-success border-transparent",
   dismissed: "bg-muted text-muted-foreground border-transparent",
+  unaddressed: "bg-destructive/15 text-destructive border-transparent",
 };
+
+const RISK_STYLE: Readonly<Record<NonNullable<ReviewDetailView["risk"]>["level"], string>> = {
+  low: "bg-success/15 text-success border-transparent",
+  medium: "bg-warning/15 text-warning border-transparent",
+  high: "bg-destructive/15 text-destructive border-transparent",
+};
+
+const APPROVAL_TEXT = (approval: NonNullable<ReviewDetailView["approval"]>): string =>
+  approval.approve
+    ? "Approved by policy"
+    : approval.eligible
+      ? "Would approve (shadow mode)"
+      : "Not eligible for auto-approval";
+
+/** Risk, approval policy, dependency checks, and the hand-off prompt for a coding agent. */
+function MergePolicyCard({ review }: { readonly review: ReviewDetailView }) {
+  const [copied, setCopied] = useState(false);
+  const { risk, approval, dependencyFindings = [], fixAllPrompt } = review;
+  if (risk === undefined && fixAllPrompt === undefined && dependencyFindings.length === 0) {
+    return null;
+  }
+  const copyFixAll = async () => {
+    if (fixAllPrompt === undefined) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(fixAllPrompt);
+      setCopied(true);
+      toast.success("Copied fix-all prompt");
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      toast.error("Could not copy to clipboard");
+    }
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col gap-1.5">
+            <CardTitle className="text-base">Merge policy</CardTitle>
+            <CardDescription>
+              Merge risk, the approval policy, and dependency checks for this review.
+            </CardDescription>
+          </div>
+          {fixAllPrompt === undefined ? null : (
+            <Button size="sm" variant="outline" onClick={() => void copyFixAll()}>
+              {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              {copied ? "Copied prompt" : "Copy fix-all prompt"}
+            </Button>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        {risk === undefined ? null : (
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="eyebrow">Merge risk</span>
+              <Badge variant="outline" className={RISK_STYLE[risk.level]}>
+                {risk.level} · {risk.score}
+              </Badge>
+              {approval === undefined || approval.mode === "off" ? null : (
+                <Badge variant="secondary">{APPROVAL_TEXT(approval)}</Badge>
+              )}
+            </div>
+            {risk.factors.length === 0 ? null : (
+              <ul className="list-disc pl-5 text-sm text-muted-foreground">
+                {risk.factors.map((factor) => (
+                  <li key={factor}>{factor}</li>
+                ))}
+              </ul>
+            )}
+            {approval === undefined ||
+            approval.mode === "off" ||
+            approval.reasons.length === 0 ? null : (
+              <p className="text-sm text-muted-foreground">
+                Not auto-approved: {approval.reasons.join("; ")}
+              </p>
+            )}
+          </div>
+        )}
+        {dependencyFindings.length === 0 ? null : (
+          <div className="flex flex-col gap-2">
+            <span className="eyebrow">Dependency check</span>
+            <ul className="flex flex-col divide-y">
+              {dependencyFindings.map((finding) => (
+                <li
+                  key={`${finding.kind}:${finding.package}@${finding.version}:${finding.advisoryId ?? ""}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2"
+                >
+                  <div className="flex min-w-0 flex-col">
+                    <span className="text-[13px]">{finding.title}</span>
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {finding.ecosystem} · {finding.package}@{finding.version} · {finding.path}
+                      {finding.fixedIn === undefined ? "" : ` · fixed in ${finding.fixedIn}`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {finding.blocking ? <Badge variant="destructive">blocks merge</Badge> : null}
+                    <SeverityLabel severity={finding.severity} />
+                    {finding.url === undefined ? null : (
+                      <Button size="xs" variant="ghost" asChild>
+                        <a href={finding.url} target="_blank" rel="noreferrer">
+                          Advisory
+                          <ExternalLink className="size-3" />
+                        </a>
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {fixAllPrompt === undefined || review.prNumber === null ? null : (
+          <p className="text-xs text-muted-foreground">
+            Or from a terminal:{" "}
+            <code className="font-mono">claude "$(cucabot pr prompt {review.prNumber})"</code>
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 const OMIT_LABEL: Readonly<Record<ReviewOmittedFile["reason"], string>> = {
   "max-files": "file limit",
@@ -246,6 +375,15 @@ function FindingCard({
             <Badge variant="outline" className={FINDING_STATUS_STYLE[finding.status]}>
               {finding.status}
             </Badge>
+            {finding.evidence === undefined ? null : (
+              <Badge
+                variant="outline"
+                className="text-xs"
+                title="How the reviewer backed this finding. Only traced or reproduced findings block by default."
+              >
+                {finding.evidence}
+              </Badge>
+            )}
             {finding.placement !== "inline" ? (
               <Badge variant="secondary" className="text-xs">
                 {finding.placement}
@@ -525,6 +663,8 @@ function ReviewDetailPage() {
         />
       </div>
 
+      <MergePolicyCard review={review} />
+
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
@@ -572,6 +712,14 @@ function ReviewDetailPage() {
               <Badge variant="secondary" className="gap-1.5 font-mono text-xs">
                 Dismissed: {metrics.byStatus.dismissed}
               </Badge>
+              {(metrics.byStatus.unaddressed ?? 0) > 0 ? (
+                <Badge
+                  variant="outline"
+                  className="gap-1.5 border-transparent bg-destructive/10 font-mono text-xs text-destructive"
+                >
+                  Unaddressed: {metrics.byStatus.unaddressed}
+                </Badge>
+              ) : null}
               {metrics.resolvedSinceLastCount > 0 ? (
                 <Badge variant="outline" className="gap-1.5 font-mono text-xs">
                   Resolved since last review: {metrics.resolvedSinceLastCount}
@@ -646,6 +794,7 @@ function ReviewDetailPage() {
                 <SelectItem value="open">Open</SelectItem>
                 <SelectItem value="fixed">Fixed</SelectItem>
                 <SelectItem value="dismissed">Dismissed</SelectItem>
+                <SelectItem value="unaddressed">Unaddressed</SelectItem>
               </SelectContent>
             </Select>
           </div>
