@@ -14,6 +14,7 @@ import {
   Installation,
   InstallationRepositories,
   IssueComment,
+  OrgMembership,
   PullFile,
   PullRequest,
   Reaction,
@@ -142,6 +143,16 @@ export const makeGitHubClient = (rest: Rest) => {
   const getInstallation = (installationId: number) =>
     rest.json(Installation, { path: `/app/installations/${installationId}` });
 
+  /** App-level (JWT client only): the App's installation on an organisation, if any. */
+  const getOrgInstallation = (org: string) =>
+    rest.json(Installation, { path: `/orgs/${encodeURIComponent(org)}/installation` }).pipe(
+      Effect.map(Option.some),
+      Effect.catchIf(
+        (error) => error.isNotFound,
+        () => Effect.succeed(Option.none<Installation>()),
+      ),
+    );
+
   const listInstallationRepositories = () => {
     const page = (
       number: number,
@@ -185,6 +196,13 @@ export const makeGitHubClient = (rest: Rest) => {
   };
 
   const getAuthenticatedUser = () => rest.json(User, { path: "/user" });
+
+  /** The signed-in user's active organisation memberships. */
+  const listUserOrgMemberships = () =>
+    rest.paginate(OrgMembership, {
+      path: "/user/memberships/orgs",
+      query: { state: "active" },
+    });
 
   /** The signed-in user's role in an organisation (`admin` or `member`). */
   const getOrgMembershipRole = (org: string) =>
@@ -658,9 +676,11 @@ export const makeGitHubClient = (rest: Rest) => {
 
   return {
     getInstallation,
+    getOrgInstallation,
     listInstallationRepositories,
     listUserInstallations,
     getAuthenticatedUser,
+    listUserOrgMemberships,
     getOrgMembershipRole,
     getRepository,
     getPull,

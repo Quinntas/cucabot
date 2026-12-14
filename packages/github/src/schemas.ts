@@ -170,6 +170,14 @@ export const UserInstallations = Schema.Struct({
   installations: Schema.Array(Installation),
 });
 
+/** One entry of `GET /user/memberships/orgs`. */
+export const OrgMembership = Schema.Struct({
+  state: Schema.String,
+  role: Schema.String,
+  organization: Schema.Struct({ login: Schema.String, id: Schema.Number }),
+});
+export type OrgMembership = typeof OrgMembership.Type;
+
 export const InstallationToken = Schema.Struct({
   token: Schema.String,
   expires_at: Schema.String,

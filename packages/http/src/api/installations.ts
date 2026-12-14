@@ -1,6 +1,7 @@
 import { isSuperAdmin } from "@cucabot/config";
 import { SetRepositoryEnabledInput } from "@cucabot/contract";
 import { InvalidInputError, NotFoundError } from "@cucabot/core";
+import type { GitHubClient, Installation } from "@cucabot/github";
 import { Effect, Layer, Option } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { respond } from "../respond.ts";
@@ -11,6 +12,45 @@ import {
   body,
   makeApiContext,
 } from "./shared.ts";
+
+type OrgRole = "admin" | "member";
+
+/**
+ * Every installation a signed-in user belongs to: the ones `/user/installations`
+ * lists, plus the App's installation on each organisation the user is an active
+ * member of. GitHub lists an org installation under `/user/installations` only
+ * when the user can reach one of its repositories, so without the membership
+ * lookup org members without repository access would never see their org.
+ * Lookup failures fail the sync rather than shrink the list, since the result
+ * replaces the user's memberships. `orgRoles` maps an organisation's account id
+ * to the user's role there.
+ */
+export const discoverInstallations = (
+  user: Pick<GitHubClient, "listUserInstallations" | "listUserOrgMemberships">,
+  app: Pick<GitHubClient, "getOrgInstallation">,
+) =>
+  Effect.gen(function* () {
+    const listed = yield* user.listUserInstallations();
+    const memberships = yield* user.listUserOrgMemberships();
+    const active = memberships.filter((membership) => membership.state === "active");
+    const listedAccounts = new Set(listed.map((installation) => installation.account.id));
+    const found = yield* Effect.forEach(
+      active.filter((membership) => !listedAccounts.has(membership.organization.id)),
+      (membership) => app.getOrgInstallation(membership.organization.login),
+      { concurrency: 4 },
+    );
+    const installations = new Map<number, Installation>();
+    for (const installation of [...listed, ...found.flatMap(Option.toArray)]) {
+      installations.set(installation.id, installation);
+    }
+    const orgRoles = new Map<number, OrgRole>(
+      active.map((membership) => [
+        membership.organization.id,
+        membership.role === "admin" ? "admin" : "member",
+      ]),
+    );
+    return { installations: [...installations.values()], orgRoles };
+  });
 
 /** Session, installations, repositories, and the code graph. */
 export const InstallationRoutes = Layer.effectDiscard(
@@ -71,7 +111,7 @@ export const InstallationRoutes = Layer.effectDiscard(
           });
           const client = github.forUser(token);
           const me = yield* client.getAuthenticatedUser();
-          const installations = yield* client.listUserInstallations();
+          const { installations, orgRoles } = yield* discoverInstallations(client, github.app);
           const memberships = yield* Effect.forEach(
             installations,
             (installation) =>
@@ -111,11 +151,13 @@ export const InstallationRoutes = Layer.effectDiscard(
                     );
                   }
                 }
+                const knownOrgRole = orgRoles.get(installation.account.id);
                 const role =
                   installation.account.type === "Organization"
-                    ? yield* client
+                    ? (knownOrgRole ??
+                      (yield* client
                         .getOrgMembershipRole(installation.account.login)
-                        .pipe(Effect.orElseSucceed(() => "member" as const))
+                        .pipe(Effect.orElseSucceed(() => "member" as const))))
                     : installation.account.login === me.login
                       ? ("admin" as const)
                       : ("member" as const);
