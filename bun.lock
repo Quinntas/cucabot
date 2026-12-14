@@ -123,6 +123,9 @@
         "@cucabot/tenancy": "workspace:*",
         "effect": "catalog:",
       },
+      "devDependencies": {
+        "@cucabot/credentials": "workspace:*",
+      },
     },
     "packages/billing": {
       "name": "@cucabot/billing",

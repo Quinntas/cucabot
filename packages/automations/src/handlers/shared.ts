@@ -39,6 +39,14 @@ const RunLlms = Context.Reference<Set<Llm> | undefined>("@cucabot/automations/Ru
   defaultValue: () => undefined,
 });
 
+/** Counts a model handle created before its run started toward that run's spend. */
+export const trackRunLlm = (llm: Llm) =>
+  RunLlms.pipe(
+    Effect.map((llms) => {
+      llms?.add(llm);
+    }),
+  );
+
 export interface RunReport {
   readonly status?: AgentRunStatus;
   readonly summary: string;
@@ -143,7 +151,7 @@ export const makeHandlerContext = Effect.gen(function* () {
           repoId,
         ),
       ),
-      Effect.tap((llm) => RunLlms.pipe(Effect.map((llms) => llms?.add(llm)))),
+      Effect.tap(trackRunLlm),
       Effect.catchTag("CredentialError", (error) =>
         Effect.fail(new NonRetryableError({ message: error.message })),
       ),

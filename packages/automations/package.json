@@ -25,5 +25,8 @@
     "@cucabot/security": "workspace:*",
     "@cucabot/tenancy": "workspace:*",
     "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@cucabot/credentials": "workspace:*"
   }
 }
