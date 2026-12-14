@@ -202,6 +202,7 @@ test("model variants: pick effort and fast mode, saved with the credential", asy
   await expect(page.getByText("Low", { exact: true })).toBeVisible();
   // Per-repo models come from repo credentials; the overrides card is gone.
   await expect(page.getByText(/Model overrides/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Use account" })).toHaveCount(0);
   await shot(page, "models-table");
 
   await page.getByRole("button", { name: "Add API key" }).click();

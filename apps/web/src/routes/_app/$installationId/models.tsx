@@ -1,18 +1,15 @@
 import { formatTimestamp, linkAccount, queryKeys, type SocialProvider } from "@cucabot/client";
 import {
-  AccountProviderId,
   ApiKeyProviderId,
   ConnectProviderId,
   type ConnectStartView,
   type CredentialView,
   ModelVariants,
-  oauthProviderFor,
   PROVIDER_LABELS,
   PROVIDER_MODELS,
   type ProviderId,
   requiresApiKey,
   requiresBaseUrl,
-  VERTEX_LOCATIONS,
 } from "@cucabot/contract";
 import {
   AlertDialog,
@@ -56,7 +53,6 @@ import {
   Star,
   Trash2,
   Unplug,
-  UserRound,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -86,7 +82,7 @@ export const Route = createFileRoute("/_app/$installationId/models")({
   component: ModelsPage,
 });
 
-type Dialogs = "api-key" | "account" | "chatgpt" | "openrouter" | null;
+type Dialogs = "api-key" | "chatgpt" | "openrouter" | null;
 
 const providerOptions = (providers: ReadonlyArray<keyof typeof PROVIDER_LABELS>) =>
   providers.map((provider) => ({ value: provider, label: PROVIDER_LABELS[provider] }));
@@ -303,212 +299,6 @@ function ApiKeyDialog({
                   }
                 />
               )}
-            </form.AppField>
-          </FieldGroup>
-          <DialogFooter className="mt-6">
-            <Button type="button" variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-            <form.AppForm>
-              <form.SubmitButton label="Add credential" pendingLabel="Adding…" />
-            </form.AppForm>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-const AccountForm = Schema.Struct({
-  provider: AccountProviderId,
-  label: Schema.NonEmptyString,
-  reviewModel: Schema.NonEmptyString,
-  fastModel: Schema.String,
-  variants: ModelVariants,
-  project: Schema.String,
-  location: Schema.String,
-  makeDefault: Schema.Boolean,
-});
-const AccountSchema = Schema.toStandardSchemaV1(AccountForm);
-
-const accountDefaults: typeof AccountForm.Encoded = {
-  provider: "github-models",
-  label: "GitHub Models",
-  reviewModel: defaultModelFor("github-models", "review"),
-  fastModel: defaultModelFor("github-models", "fast"),
-  variants: {},
-  project: "",
-  location: "global",
-  makeDefault: true,
-};
-
-function AccountDialog({
-  repoId,
-  repoName,
-  linked,
-  onClose,
-}: {
-  readonly repoId: number | undefined;
-  readonly repoName: string | undefined;
-  readonly linked: ReadonlySet<string>;
-  readonly onClose: () => void;
-}) {
-  const { installationId } = Route.useParams();
-  const { api } = Route.useRouteContext();
-  const invalidate = useInvalidateModels();
-  const form = useAppForm({
-    defaultValues: accountDefaults,
-    validators: { onChange: AccountSchema },
-    onSubmit: async ({ value }) => {
-      if (value.provider === "vertex" && value.project === "") {
-        toast.error("Vertex AI needs a Google Cloud project");
-        return;
-      }
-      await api.addAccountCredential(installationId, {
-        ...(repoId === undefined ? {} : { repoId }),
-        provider: value.provider,
-        label: value.label,
-        reviewModel: value.reviewModel,
-        makeDefault: value.makeDefault,
-        ...(value.fastModel === "" ? {} : { fastModel: value.fastModel }),
-        variants: variantsToSave(
-          value.provider,
-          value.reviewModel,
-          value.fastModel,
-          value.variants,
-        ),
-        ...(value.provider === "vertex"
-          ? { options: { project: value.project, location: value.location || "global" } }
-          : {}),
-      });
-      await invalidate();
-      toast.success("Account credential added");
-      onClose();
-    },
-  });
-
-  return (
-    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>
-            Use connected account {repoName === undefined ? "(All repositories)" : `(${repoName})`}
-          </DialogTitle>
-          <DialogDescription>
-            Uses your signed-in GitHub or Google OAuth token (official API routes only).
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void form.handleSubmit();
-          }}
-        >
-          <FieldGroup>
-            <form.AppField
-              name="provider"
-              listeners={{
-                onChange: ({ value }) => {
-                  form.setFieldValue("label", PROVIDER_LABELS[value]);
-                  form.setFieldValue("reviewModel", defaultModelFor(value, "review"));
-                  form.setFieldValue("fastModel", defaultModelFor(value, "fast"));
-                  form.setFieldValue("variants", {});
-                },
-              }}
-            >
-              {(field) => (
-                <field.SelectField
-                  label="Provider"
-                  options={providerOptions(AccountProviderId.literals)}
-                />
-              )}
-            </form.AppField>
-            <form.Subscribe selector={(state) => state.values.provider}>
-              {(provider) => {
-                const oauth = oauthProviderFor(provider);
-                const connected = linked.has(oauth);
-                return (
-                  <>
-                    {connected ? null : (
-                      <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
-                        Connect your {oauth === "github" ? "GitHub" : "Google"} account above before
-                        saving this credential.
-                      </p>
-                    )}
-                    <form.AppField name="label">
-                      {(field) => <field.TextField label="Label" />}
-                    </form.AppField>
-                    {provider === "vertex" ? (
-                      <div className="grid gap-4 sm:grid-cols-2">
-                        <form.AppField name="project">
-                          {(field) => (
-                            <field.TextField label="GCP project ID" placeholder="my-gcp-project" />
-                          )}
-                        </form.AppField>
-                        <form.AppField name="location">
-                          {(field) => (
-                            <field.SelectField label="Region" options={VERTEX_LOCATIONS} />
-                          )}
-                        </form.AppField>
-                      </div>
-                    ) : null}
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <form.AppField name="reviewModel">
-                        {(field) => (
-                          <field.ModelComboboxField
-                            labelAction={
-                              <form.AppField name="variants">
-                                {(variants) => (
-                                  <variants.ModelVariantField
-                                    provider={provider}
-                                    model={field.state.value}
-                                    tier="review"
-                                  />
-                                )}
-                              </form.AppField>
-                            }
-                            label="Review model"
-                            description="Reviews, Q&A, and fixes."
-                            provider={provider}
-                            tier="review"
-                          />
-                        )}
-                      </form.AppField>
-                      <form.AppField name="fastModel">
-                        {(field) => (
-                          <field.ModelComboboxField
-                            labelAction={
-                              <form.Subscribe selector={(state) => state.values.reviewModel}>
-                                {(reviewModel) => (
-                                  <form.AppField name="variants">
-                                    {(variants) => (
-                                      <variants.ModelVariantField
-                                        provider={provider}
-                                        model={
-                                          field.state.value === "" ? reviewModel : field.state.value
-                                        }
-                                        tier="fast"
-                                      />
-                                    )}
-                                  </form.AppField>
-                                )}
-                              </form.Subscribe>
-                            }
-                            label="Fast model"
-                            description="Summaries and notes (optional)."
-                            provider={provider}
-                            tier="fast"
-                            allowEmpty
-                          />
-                        )}
-                      </form.AppField>
-                    </div>
-                  </>
-                );
-              }}
-            </form.Subscribe>
-            <form.AppField name="makeDefault">
-              {(field) => <field.SwitchField label="Make default" />}
             </form.AppField>
           </FieldGroup>
           <DialogFooter className="mt-6">
@@ -1520,10 +1310,6 @@ function ModelsPage() {
         }
         actions={
           <div className="flex items-center gap-2">
-            <AdminButton isAdmin={isAdmin} variant="outline" onClick={() => setDialog("account")}>
-              <UserRound />
-              Use account
-            </AdminButton>
             <AdminButton isAdmin={isAdmin} onClick={() => setDialog("api-key")}>
               <KeyRound />
               Add API key
@@ -1596,14 +1382,6 @@ function ModelsPage() {
         <OpenRouterDialog
           repoId={activeRepo?.id}
           repoName={repoName}
-          onClose={() => setDialog(null)}
-        />
-      ) : null}
-      {dialog === "account" ? (
-        <AccountDialog
-          repoId={activeRepo?.id}
-          repoName={repoName}
-          linked={linked}
           onClose={() => setDialog(null)}
         />
       ) : null}
