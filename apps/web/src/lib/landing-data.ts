@@ -40,7 +40,7 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
       maxFilesPerReview: 50,
     },
     highlights: [
-      "Multi-pass PR reviews & sticky summaries",
+      "PR reviews with finding verification & sticky summaries",
       "Tree-sitter code graph & deterministic secret scan",
       "Repo review memory & REVIEW.md guidelines",
       "Private repos, local Bun CLI & PR thread Q&A",

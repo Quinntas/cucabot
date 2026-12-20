@@ -25,6 +25,7 @@ import {
   storedFindingDetail,
   generateSummary,
   renderSummary,
+  summaryImpact,
   Reviewer,
   ReviewStore,
 } from "@cucabot/review";
@@ -336,23 +337,15 @@ export const CliRoutes = Layer.effectDiscard(
           }
           const config = yield* resolveConfig(input.installationId, input.repoId);
           const llm = yield* gatedModel(input.installationId, "fast", config, input.repoId);
-          const fileMap = toFileMap(input.files);
-          const graphContext =
-            input.repoId === undefined
-              ? ""
-              : yield* reviewer
-                  .contextFor(
-                    input.repoId,
-                    files,
-                    (path) => Effect.succeed(Option.fromNullishOr(fileMap.get(path))),
-                    config,
-                  )
-                  .pipe(Effect.catchTag("GitHubError", () => Effect.succeed("")));
+          const impact = yield* summaryImpact(input.repoId, files, config.codeGraph).pipe(
+            Effect.provideService(CodeGraph, graph),
+          );
           const summary = yield* generateSummary(llm, {
+            level: config.summary.level,
             title: input.title ?? "Local changes",
             description: input.description ?? "",
             files,
-            context: graphContext,
+            context: impact.context,
           });
           const durationMillis = (yield* Clock.currentTimeMillis) - startedAt;
           yield* store.recordRun({

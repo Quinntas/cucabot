@@ -1,10 +1,10 @@
 import { answerQuestion, applyReviewFix, fixCi, generateReleaseNotes } from "@cucabot/agents";
-import { emptyContext, renderContext } from "@cucabot/code-graph";
+import { CodeGraph, renderContext } from "@cucabot/code-graph";
 import { hasMarker, renderNumberedDiff } from "@cucabot/github";
 import { type JobOf } from "@cucabot/jobs";
 import { readLlmUsage } from "@cucabot/llm";
 import { renderMemories } from "@cucabot/memory";
-import { generateSummary, renderSummary } from "@cucabot/review";
+import { generateSummary, renderSummary, summaryImpact } from "@cucabot/review";
 import { renderComplianceReport, runComplianceScan } from "@cucabot/security";
 import { Effect, Option } from "effect";
 import { syncReviewState } from "../cleanupReview.ts";
@@ -105,29 +105,21 @@ export const makePullAgentHandlers = Effect.gen(function* () {
             context.coordinates,
             job.number,
           );
-          const readHeadFile = (path: string) =>
-            context.client.getFileContent(context.coordinates, path, pull.head.sha);
-          const structured =
-            reviewer.structuredContextFor !== undefined
-              ? yield* reviewer
-                  .structuredContextFor(job.repoId, files, readHeadFile, config)
-                  .pipe(Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)))
-              : emptyContext;
-          const graphContext =
-            reviewer.structuredContextFor !== undefined
-              ? renderContext(structured)
-              : yield* reviewer.contextFor(job.repoId, files, readHeadFile, config);
+          const impact = yield* summaryImpact(job.repoId, files, config.codeGraph).pipe(
+            Effect.provideService(CodeGraph, graph),
+          );
           const summary = yield* generateSummary(llm, {
+            level: config.summary.level,
             title: pull.title,
             description: pull.body ?? "",
             files,
-            context: graphContext,
+            context: impact.context,
           });
           const body = renderSummary(summary, config.summary.level, files, {
             headSha: pull.head.sha,
             repoUrl: `https://github.com/${context.coordinates.owner}/${context.coordinates.repo}`,
             appSlug: appConfig.github.appSlug,
-            relatedTests: structured.tests,
+            relatedTests: impact.tests,
           });
           const key = { repoId: job.repoId, number: job.number };
           const row = yield* store.getPull(key);

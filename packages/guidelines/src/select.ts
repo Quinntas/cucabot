@@ -35,6 +35,8 @@ export interface AppliedGuideline {
   readonly content: string;
   /** Higher wins on conflict (deeper directories, then patterns, then dashboard rules, then shared rules). */
   readonly priority: number;
+  /** Absent for global rules, shared rules and playground overrides. */
+  readonly paths?: ReadonlySet<string>;
 }
 
 export const selectRepoGuidelines = (
@@ -42,42 +44,35 @@ export const selectRepoGuidelines = (
   guidelines: ReadonlyArray<RepoGuideline>,
 ): ReadonlyArray<AppliedGuideline> =>
   guidelines
-    .filter(
-      (guideline) =>
-        guideline.enabled &&
-        (guideline.pathGlob === null ||
-          guideline.pathGlob.trim() === "" ||
-          changedPaths.some((path) => matchesGlob(guideline.pathGlob ?? "", path))),
-    )
-    .map((guideline) => ({
-      label:
-        guideline.repoId === null
-          ? guideline.pathGlob
-            ? `Org guideline (\`${guideline.pathGlob}\`)`
-            : "Org guideline"
-          : guideline.pathGlob
-            ? `Repo guideline (\`${guideline.pathGlob}\`)`
-            : "Repo guideline",
-      title: guideline.title,
-      content: guideline.content,
-      priority: guideline.repoId === null ? 5 : 50,
-    }));
+    .filter((guideline) => guideline.enabled)
+    .flatMap((guideline) => {
+      const glob = guideline.pathGlob;
+      const paths = glob?.trim()
+        ? new Set(changedPaths.filter((path) => matchesGlob(glob, path)))
+        : undefined;
+      if (paths?.size === 0) return [];
+      return [
+        {
+          ...(paths && { paths }),
+          label:
+            guideline.repoId === null
+              ? guideline.pathGlob
+                ? `Org guideline (\`${guideline.pathGlob}\`)`
+                : "Org guideline"
+              : guideline.pathGlob
+                ? `Repo guideline (\`${guideline.pathGlob}\`)`
+                : "Repo guideline",
+          title: guideline.title,
+          content: guideline.content,
+          priority: guideline.repoId === null ? 5 : 50,
+        },
+      ];
+    });
 
 export const MAX_SHARED_RULES_PER_REVIEW = 12;
 const MAX_GUIDELINE_CHARS = 12_000;
 
 const depth = (directory: string) => (directory === "" ? 0 : directory.split("/").length);
-
-const appliesTo = (file: InstructionFile, path: string): boolean => {
-  if (!isAgentInstructionFile(file.path)) {
-    return isWithinDirectory(dirname(file.path), path);
-  }
-  const scope = instructionScope(file.path, file.content);
-  if (!scope.applies || !isWithinDirectory(scope.directory, path)) {
-    return false;
-  }
-  return scope.globs.length === 0 || scope.globs.some((glob) => matchesGlob(glob, path));
-};
 
 /**
  * Directory-scoped instruction files apply when the PR touches a file inside their
@@ -88,14 +83,23 @@ export const selectInstructionFiles = (
   changedPaths: ReadonlyArray<string>,
   files: ReadonlyArray<InstructionFile>,
 ): ReadonlyArray<AppliedGuideline> =>
-  files
-    .filter((file) => changedPaths.some((path) => appliesTo(file, path)))
-    .map((file) => {
-      const agent = isAgentInstructionFile(file.path);
-      const directory = agent
-        ? instructionScope(file.path, file.content).directory
-        : dirname(file.path);
-      return {
+  files.flatMap((file) => {
+    const agent = isAgentInstructionFile(file.path);
+    const { directory, globs, applies } = agent
+      ? instructionScope(file.path, file.content)
+      : { directory: dirname(file.path), globs: [], applies: true };
+    if (!applies) return [];
+    const paths = new Set(
+      changedPaths.filter(
+        (path) =>
+          isWithinDirectory(directory, path) &&
+          (globs.length === 0 || globs.some((glob) => matchesGlob(glob, path))),
+      ),
+    );
+    if (paths.size === 0) return [];
+    return [
+      {
+        paths,
         label: agent
           ? "Agent instructions"
           : file.source === "auto-detected"
@@ -104,21 +108,27 @@ export const selectInstructionFiles = (
         title: file.path,
         content: agent ? agentInstructionText(file.content) : file.content,
         priority: 10 + depth(directory) - (agent ? 0.5 : 0),
-      };
-    });
+      },
+    ];
+  });
 
 export const selectPatternRules = (
   changedPaths: ReadonlyArray<string>,
   patterns: ReadonlyArray<PatternInstruction>,
 ): ReadonlyArray<AppliedGuideline> =>
-  patterns
-    .filter((rule) => changedPaths.some((path) => matchesGlob(rule.pattern, path)))
-    .map((rule) => ({
-      label: `Files matching \`${rule.pattern}\``,
-      title: rule.pattern,
-      content: rule.instructions,
-      priority: 100,
-    }));
+  patterns.flatMap((rule) => {
+    const paths = new Set(changedPaths.filter((path) => matchesGlob(rule.pattern, path)));
+    if (paths.size === 0) return [];
+    return [
+      {
+        paths,
+        label: `Files matching \`${rule.pattern}\``,
+        title: rule.pattern,
+        content: rule.instructions,
+        priority: 100,
+      },
+    ];
+  });
 
 /** Owner-pinned rules always apply; the rest are ranked by relevance to the change. */
 export const selectSharedRules = (
@@ -144,9 +154,13 @@ export const selectSharedRules = (
 };
 
 /** Pure: renders guidelines for the prompt, most specific last so it reads as overriding. */
-export const renderGuidelines = (guidelines: ReadonlyArray<AppliedGuideline>): string =>
+export const renderGuidelines = (
+  guidelines: ReadonlyArray<AppliedGuideline>,
+  batch?: ReadonlyArray<string>,
+): string =>
   truncate(
     guidelines
+      .filter(({ paths }) => !batch || !paths || batch.some((path) => paths.has(path)))
       .toSorted((left, right) => left.priority - right.priority)
       .map(
         (guideline) => `### ${guideline.title} (${guideline.label})\n${guideline.content.trim()}`,

@@ -8,6 +8,7 @@ import {
   decodeWebhook,
   makeGitHubClient,
   parsePatch,
+  renderNumberedDiff,
   makeRest,
   signAppJwt,
   toChangedFile,
@@ -44,6 +45,9 @@ describe("diff", () => {
       deletions: 1,
       patch,
     });
+    expect(renderNumberedDiff(file)).toContain(
+      "1 import a from 'a';\n-const x = 1;\n2+const x = 2;",
+    );
     expect([...commentableLines(file)]).toEqual([1, 2, 3, 4]);
     expect(addedLines(file).map((line) => line.line)).toEqual([2, 3]);
   });

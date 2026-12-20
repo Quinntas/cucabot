@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { toChangedFile } from "@cucabot/github";
 import {
   buildResolveContext,
   edgesFor,
+  emptyContext,
   extractEnclosingItems,
   filterContextForFiles,
   needsFullReparse,
+  renderBatchContext,
   renderContext,
   resolveImport,
   sliceLines,
@@ -12,7 +15,7 @@ import {
 
 describe("context", () => {
   test("sliceLines numbers lines", () => {
-    expect(sliceLines("a\nb\nc\nd", 2, 3)).toBe("   2 | b\n   3 | c");
+    expect(sliceLines("a\nb\nc\nd", 2, 3)).toBe("2|b\n3|c");
   });
 
   test("renderContext omits empty sections", () => {
@@ -25,6 +28,42 @@ describe("context", () => {
     });
     expect(rendered).toContain("## Impacted files");
     expect(rendered).toContain("- src/app.test.ts");
+  });
+
+  test("batch context removes only exact overlaps and marks gaps in source excerpts", () => {
+    const file = toChangedFile({
+      filename: "a.ts",
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: "@@ -2,2 +2,2 @@\n guard();\n-old();\n+changed();",
+    });
+    const source = "start();\nguard();\nchanged();\nfinish();";
+    const item = {
+      kind: "enclosing" as const,
+      title: "function",
+      path: "a.ts",
+      startLine: 1,
+      endLine: 4,
+      snippet: sliceLines(source, 1, 4),
+    };
+    const context = {
+      ...emptyContext,
+      items: [
+        item,
+        { ...item, startLine: 3, snippet: sliceLines(source, 3, 4) },
+        { ...item, path: "b.ts" },
+        { ...item, snippet: sliceLines("different();", 1, 1), endLine: 1 },
+      ],
+    };
+    const compact = renderBatchContext(context, [file]);
+    expect(compact).toContain("start();\n…\n4| finish();");
+    expect(compact).not.toContain("function — a.ts:3");
+    expect(compact.match(/finish\(\);/g)).toHaveLength(2);
+    expect(compact.match(/changed\(\);/g)).toHaveLength(1);
+    expect(compact).toContain("different();");
+    expect(renderBatchContext(context, [])).toContain("guard();\nchanged();");
+    expect(renderContext(context)).toContain("3|changed();");
   });
 
   test("extractEnclosingItems captures file header and enclosing symbols", () => {

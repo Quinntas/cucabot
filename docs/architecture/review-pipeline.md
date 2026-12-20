@@ -37,11 +37,11 @@ These load in parallel:
 
 ## 4. Passes (`reviewer/passes.ts`)
 
-Files are batched by token budget (about 24k tokens per batch). Each batch runs the review prompt through the model, up to three batches at a time. A failed batch is logged and the others still count. The output is a list of structured findings.
+Files are batched by the size of the compact diff (about 24k tokens per batch). Review and verification prompts include global rules and only the scoped instructions matching files in that batch. Each batch checks correctness, security and design in one model call, with up to three batches running concurrently. If a batch fails, the review fails so a partial review cannot approve the PR.
 
 ## 5. Verification (`reviewer/verify.ts`)
 
-- **New findings**: a second model call re-reads each candidate with a numbered excerpt of the code and keeps only confirmed ones. This removes most false positives. Each finding carries an evidence grade: `reproduced`, `traced`, `likely`, `possible`, or `speculative`.
+- **New findings**: a separate model call checks candidates against numbered source excerpts. Candidates in the same request share overlapping lines from the same file. Each finding carries an evidence grade of `reproduced`, `traced`, `likely`, `possible`, or `speculative`.
 - **Fixed findings**: open findings from earlier reviews whose code changed are checked against the new diff. A confirmed fix marks the finding `fixed`, resolves its thread, and [reinforces](memory-lifecycle.md#positive-signals) matching memories.
 
 ## 6. Post-processing (`postprocess.ts`)

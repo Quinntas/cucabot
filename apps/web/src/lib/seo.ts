@@ -118,7 +118,7 @@ export function buildHomeJsonLd(
           },
           featureList: [
             "Tree-sitter code graph with tsconfig path-alias and monorepo resolution across 7 languages",
-            "Multi-pass correctness, security, and design reviews with skeptic verification pass",
+            "Correctness, security, and design reviews with separate finding verification",
             "Findings at a Glance summary, review risk/effort badges, and auto-resolving fixed threads",
             "Durable review memory with org-wide norm promotion, negative-feedback learning, and guideline dry-run playground",
             "Diff-aware CI Fixer, multi-file Review Fixer, Release Notes, and SOC 2 compliance scan agents",

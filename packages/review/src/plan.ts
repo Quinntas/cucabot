@@ -1,6 +1,8 @@
 import type { ReviewSettings } from "@cucabot/config";
 import { dirname, estimateTokens, matchesAnyGlob } from "@cucabot/core";
-import { type ChangedFile, renderNumberedDiff } from "@cucabot/github";
+import type { ChangedFile, DiffLine } from "@cucabot/github";
+
+export const BATCH_TOKENS = 24_000;
 
 const GENERATED = [
   "*.lock",
@@ -28,6 +30,8 @@ const GENERATED = [
   "*.generated.*",
   "*.pb.go",
 ];
+
+export const isGeneratedFile = (path: string): boolean => matchesAnyGlob(GENERATED, path);
 
 const HIGH_RISK_PATH =
   /(?:^|\/)(?:auth|security|crypto|token|session|permission|rbac|acl|billing|payment|webhook|migration|schema|sql|db|middleware|api|routes?|handlers?|server)\b/i;
@@ -58,7 +62,9 @@ export const reviewableFiles = (
     .filter(
       (file) => file.status !== "removed" && file.patch !== undefined && file.hunks.length > 0,
     )
-    .filter((file) => !matchesAnyGlob([...GENERATED, ...settings.skipFiles], file.path));
+    .filter(
+      (file) => !isGeneratedFile(file.path) && !matchesAnyGlob(settings.skipFiles, file.path),
+    );
 
 /** Pure: paths of non-generated files deleted in this PR (surfaced to the reviewer for dangling-reference checks). */
 export const removedFiles = (
@@ -67,7 +73,7 @@ export const removedFiles = (
 ): ReadonlyArray<string> =>
   files
     .filter((file) => file.status === "removed")
-    .filter((file) => !matchesAnyGlob([...GENERATED, ...settings.skipFiles], file.path))
+    .filter((file) => !isGeneratedFile(file.path) && !matchesAnyGlob(settings.skipFiles, file.path))
     .map((file) => file.path);
 
 export type OmitReason = "max-files" | "max-file-lines" | "max-total-lines";
@@ -137,28 +143,148 @@ const clusterKey = (path: string): string => {
   return `${normalizedDir}::${baseName}`;
 };
 
+// Only consider paired minified replacements in scripts larger than a batch.
+const minifiedLine = (text: string): boolean =>
+  text.length > 4_096 &&
+  ((text.slice(0, 2_048) + text.slice(-2_048)).match(/[;{}]/g)?.length ?? 0) >= 40;
+
+// Match exact, ordered spans. Retain both sides of every edit, including
+// deleted guards, and enough surrounding text to locate it in the new code.
+const bundleDelta = (before: string, after: string): readonly [string, string] => {
+  const width = 16;
+  const anchors = new Map<string, number>();
+  for (let i = 0; i + width <= before.length; i += 4) {
+    const anchor = before.slice(i, i + width);
+    anchors.set(anchor, anchors.has(anchor) ? -1 : i);
+  }
+  const removed: Array<string> = [];
+  const added: Array<string> = [];
+  let oldEnd = 0;
+  let newEnd = 0;
+  for (let i = 0; i + width <= after.length; i++) {
+    const start = anchors.get(after.slice(i, i + width));
+    if (start === undefined || start < oldEnd) continue;
+    // A common short identifier sequence can recur much later in a bundle.
+    // Require a longer exact match before jumping to a distant offset.
+    if (
+      Math.abs(start - oldEnd - (i - newEnd)) > 64 &&
+      before.slice(start, start + 64) !== after.slice(i, i + 64)
+    )
+      continue;
+    // Extend backwards to cover the gap between sampled anchors.
+    let back = 0;
+    while (
+      start - back > oldEnd &&
+      i - back > newEnd &&
+      before[start - back - 1] === after[i - back - 1]
+    )
+      back++;
+    removed.push(before.slice(Math.max(0, oldEnd - 2), start - back + 2), "…");
+    added.push(after.slice(Math.max(0, newEnd - 7), i - back + 7), "…");
+    oldEnd = start + width;
+    i += width;
+    while (i < after.length && after[i] === before[oldEnd]) {
+      i++;
+      oldEnd++;
+    }
+    newEnd = i;
+    i--;
+  }
+  if (added.length === 0) return [before, after];
+  return [
+    "[… = unchanged] " + removed.join("") + before.slice(oldEnd - 2),
+    "[… = unchanged] " + added.join("") + after.slice(newEnd - 7),
+  ];
+};
+
+/** Keep short edits numbered individually. Bound the distance to a line anchor
+ * on long runs without repeating a number and marker on every source line. */
+const renderAdditions = (added: ReadonlyArray<DiffLine>, output: Array<string>) => {
+  for (let i = 0; i < added.length; i += 16) {
+    const block = added.slice(i, i + 16);
+    if (block.length < 4) {
+      for (const line of block) output.push(`${line.newLine}+${line.content}`);
+    } else {
+      output.push(`+${block[0]?.newLine}-${block.at(-1)?.newLine}`);
+      for (const line of block) output.push(line.content);
+    }
+  }
+};
+
+/** Compact review-only diff. The original patch remains available to scanners and verification. */
+export const reviewDiff = (file: ChangedFile): string => {
+  const oversizedScript =
+    /\.(?:[cm]?js|css)$/i.test(file.path) && estimateTokens(file.patch ?? "") > BATCH_TOKENS;
+  const lines = [
+    `File: ${file.path}${file.previousPath === undefined ? "" : ` (renamed from ${file.previousPath})`}`,
+  ];
+  for (const hunk of file.hunks) {
+    const scope = hunk.header.replace(/^@@ -[\d,]+ \+[\d,]+ @@/, "");
+    // An addition-only hunk already starts with its exact new-side line number.
+    if (scope !== "" || hunk.lines.some((line) => line.kind !== "add")) {
+      lines.push(`@@${hunk.newStart}${scope}`);
+    }
+    for (let i = 0; i < hunk.lines.length;) {
+      const line = hunk.lines[i];
+      if (!line) break;
+      if (line.kind === "context") {
+        lines.push(` ${line.content}`);
+        i++;
+        continue;
+      }
+      const start = i;
+      while (hunk.lines[i]?.kind === "delete") i++;
+      const deleted = hunk.lines.slice(start, i);
+      const split = i;
+      while (hunk.lines[i]?.kind === "add") i++;
+      const added = hunk.lines.slice(split, i);
+      for (const [index, old] of deleted.entries()) {
+        const replacement = added[index];
+        if (
+          oversizedScript &&
+          replacement &&
+          minifiedLine(old.content) &&
+          minifiedLine(replacement.content)
+        ) {
+          const [before, after] = bundleDelta(old.content, replacement.content);
+          lines.push(`-${before}`);
+          added[index] = { ...replacement, content: after };
+        } else lines.push(`-${old.content}`);
+      }
+      renderAdditions(added, lines);
+    }
+  }
+  return lines.join("\n");
+};
+
 /**
  * Pure: clusters related files (same directory / module / matching test file) and
  * groups them into batches whose rendered diff fits a token budget.
  */
-export const batchFiles = (
-  files: ReadonlyArray<ChangedFile>,
+export const batchFiles = <T extends ChangedFile>(
+  files: ReadonlyArray<T>,
   budgetTokens: number,
-): ReadonlyArray<ReadonlyArray<ChangedFile>> => {
+  render: (file: T) => string = reviewDiff,
+): ReadonlyArray<ReadonlyArray<T>> => {
   const clustered = files
     .map((file, index) => ({ file, index, key: clusterKey(file.path) }))
     .toSorted((left, right) => left.key.localeCompare(right.key) || left.index - right.index)
     .map((entry) => entry.file);
 
-  return clustered.reduce<ReadonlyArray<ReadonlyArray<ChangedFile>>>((batches, file) => {
-    const cost = estimateTokens(renderNumberedDiff(file));
+  const batches: Array<Array<T>> = [];
+  let used = 0;
+  for (const file of clustered) {
+    const cost = estimateTokens(render(file));
     const last = batches.at(-1);
-    const lastCost =
-      last?.reduce((sum, item) => sum + estimateTokens(renderNumberedDiff(item)), 0) ?? 0;
-    return last !== undefined && lastCost + cost <= budgetTokens
-      ? batches.slice(0, -1).concat([last.concat(file)])
-      : batches.concat([[file]]);
-  }, []);
+    if (last === undefined || used + cost > budgetTokens) {
+      batches.push([file]);
+      used = cost;
+    } else {
+      last.push(file);
+      used += cost;
+    }
+  }
+  return batches;
 };
 
 export const addedText = (files: ReadonlyArray<ChangedFile>): string =>

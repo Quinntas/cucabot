@@ -11,9 +11,13 @@ import {
   parseBump,
   prioritizeFilesForQuestion,
   renderReleaseNotes,
+  renderFiles,
 } from "../src/index.ts";
 
 describe("edits", () => {
+  test("prompt line numbers preserve blank lines and source indentation", () => {
+    expect(renderFiles(new Map([["a.ts", "one\n\n  two"]]))).toContain("1|one\n2|\n3|  two");
+  });
   test("applies unique search/replace edits", () => {
     const result = applyEdits("const a = 1;\nconst b = 2;\n", [
       { search: "const b = 2;", replace: "const b = 3;" },

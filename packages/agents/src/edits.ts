@@ -70,7 +70,7 @@ export const renderFiles = (files: ReadonlyMap<string, string>): string =>
       ([path, content]) =>
         `### ${path}\n\`\`\`\n${content
           .split("\n")
-          .map((line, index) => `${String(index + 1).padStart(4)} | ${line}`)
+          .map((line, index) => `${index + 1}|${line}`)
           .join("\n")}\n\`\`\``,
     )
     .join("\n\n");

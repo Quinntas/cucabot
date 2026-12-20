@@ -155,6 +155,8 @@ export const answerQuestion = Effect.fn("answerQuestion")(function* (input: Answ
   const pull = yield* input.client.getPull(input.coordinates, input.number);
   let replyTargetId = input.commentId;
   let thread = "";
+  const isHistory = (comment: { readonly id: number; readonly body: string }) =>
+    comment.id !== input.commentId || comment.body.trim() !== input.question.trim();
 
   if (input.commentKind === "review") {
     const allReviewComments = yield* input.client.listReviewComments(
@@ -170,6 +172,7 @@ export const answerQuestion = Effect.fn("answerQuestion")(function* (input: Answ
       .filter((item) => item.id === rootId || item.in_reply_to_id === rootId)
       .toSorted((left, right) => left.id - right.id);
     const messages = threadComments
+      .filter(isHistory)
       .map((item) => `@${item.user?.login ?? "unknown"}: ${truncate(item.body, 1500)}`)
       .join("\n\n");
     const hunk = current.diff_hunk.trim();
@@ -183,6 +186,7 @@ export const answerQuestion = Effect.fn("answerQuestion")(function* (input: Answ
   } else {
     thread = (yield* input.client.listIssueComments(input.coordinates, input.number))
       .slice(-10)
+      .filter(isHistory)
       .map((comment) => `@${comment.user?.login ?? "unknown"}: ${truncate(comment.body, 1500)}`)
       .join("\n\n");
   }
