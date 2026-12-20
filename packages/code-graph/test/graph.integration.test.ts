@@ -86,18 +86,15 @@ describe.skipIf(databaseUrl === undefined)("CodeGraph (Postgres)", () => {
           .values({ id: repoId, installationId: repoId, owner: "acme", name: `app-${repoId}` })
           .onConflictDoNothing();
         const graph = yield* CodeGraph;
-        const stats = yield* graph.index({
+        const input = {
           target: { installationId: repoId, owner: "acme", repo: "app" },
           repoId,
           sha: "head",
           maxFileBytes: 100_000,
-        });
-        const reindexed = yield* graph.index({
-          target: { installationId: repoId, owner: "acme", repo: "app" },
-          repoId,
-          sha: "head",
-          maxFileBytes: 100_000,
-        });
+        };
+        const stats = yield* graph.index(input);
+        const rebuilt = yield* graph.index(input);
+        const reindexed = yield* graph.index({ ...input, changedPaths: Object.keys(FILES) });
         const dependents = yield* graph.dependents(repoId, ["src/db.ts"], 3);
         const callers = yield* graph.callers(repoId, [{ path: "src/db.ts", name: "query" }], 10);
         const tests = yield* graph.relatedTests(repoId, ["src/service.ts"]);
@@ -118,12 +115,14 @@ describe.skipIf(databaseUrl === undefined)("CodeGraph (Postgres)", () => {
           depth: 2,
           budgetTokens: 4000,
         });
-        return { stats, reindexed, dependents, callers, tests, definitions, context };
+        return { stats, rebuilt, reindexed, dependents, callers, tests, definitions, context };
       }).pipe(Effect.provide(layer)),
     );
 
     expect(result.stats.parsed).toBe(4);
+    expect(result.rebuilt.parsed).toBe(4);
     expect(result.reindexed.parsed).toBe(0);
+    expect(result.reindexed.skipped).toBe(4);
     expect(result.dependents).toEqual(
       [
         { path: "src/service.test.ts", depth: 2 },

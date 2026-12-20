@@ -2,6 +2,7 @@
 import type { ApprovalSettings, RiskLevel } from "@cucabot/config";
 import { matchesGlob } from "@cucabot/core";
 import type { ChangedFile } from "@cucabot/github";
+import { isLockfile } from "@cucabot/security";
 import { type PreparedFinding, SEVERITY_RANK } from "./finding.ts";
 import { isBlocking, type Verdict } from "./verdict.ts";
 
@@ -12,13 +13,25 @@ const SENSITIVE_PATH =
 const TEST_PATH = /(^|\/)(tests?|__tests__|spec|e2e)(\/|$)|\.(test|spec)\.[a-z]+$|_test\.(go|py)$/i;
 
 const MANIFEST_PATH =
-  /(^|\/)(package\.json|package-lock\.json|bun\.lockb?|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|poetry\.lock|Pipfile\.lock|go\.mod|go\.sum|Cargo\.(toml|lock)|Gemfile(\.lock)?|composer\.(json|lock)|pom\.xml|build\.gradle(\.kts)?)$/;
+  /(^|\/)(package\.json|requirements[^/]*\.txt|go\.mod|Cargo\.toml|Gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?)$/;
 
 const DOC_PATH = /\.(md|mdx|txt|rst)$|(^|\/)docs?\//i;
 
 export const isTestPath = (path: string): boolean => TEST_PATH.test(path);
 export const isSensitivePath = (path: string): boolean => SENSITIVE_PATH.test(path);
-export const isManifestPath = (path: string): boolean => MANIFEST_PATH.test(path);
+export const isLockfilePath = (path: string): boolean =>
+  isLockfile(path) || /(^|\/)(bun\.lockb|go\.sum)$/.test(path);
+export const isManifestPath = (path: string): boolean =>
+  isLockfilePath(path) || MANIFEST_PATH.test(path);
+
+/** Generated lockfile churn does not measure the amount of code a reviewer must read. */
+export const reviewSize = (files: ReadonlyArray<ChangedFile>) => {
+  const reviewable = files.filter((file) => !isLockfilePath(file.path));
+  return {
+    files: reviewable.length,
+    lines: reviewable.reduce((sum, file) => sum + file.additions + file.deletions, 0),
+  };
+};
 
 export interface RiskInput {
   readonly files: ReadonlyArray<ChangedFile>;
@@ -28,6 +41,8 @@ export interface RiskInput {
   readonly dependencyFindings: ReadonlyArray<{ readonly blocking: boolean }>;
   /** Code that imports or calls the changed code (from the code graph). */
   readonly dependents: number;
+  /** True when parsed dependencies actually changed; falls back to manifest path matching when omitted. */
+  readonly dependenciesChanged?: boolean | undefined;
 }
 
 export interface MergeRisk {
@@ -78,7 +93,7 @@ export const assessMergeRisk = (input: RiskInput): MergeRisk => {
   } else if (input.dependents >= 5) {
     factors.push([1, `${input.dependents} places depend on the changed code`]);
   }
-  const changed = input.files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
+  const changed = reviewSize(input.files).lines;
   if (changed > 1_000) {
     factors.push([3, `large change (${changed} lines)`]);
   } else if (changed > 400) {
@@ -93,8 +108,13 @@ export const assessMergeRisk = (input: RiskInput): MergeRisk => {
   if (sourceLines >= 50 && !input.files.some((file) => isTestPath(file.path))) {
     factors.push([1, "code changed without test changes"]);
   }
-  if (input.files.some((file) => isManifestPath(file.path))) {
+  if (input.dependenciesChanged === true) {
     factors.push([1, "changes dependencies"]);
+  } else if (
+    input.dependenciesChanged === undefined &&
+    input.files.some((file) => isManifestPath(file.path))
+  ) {
+    factors.push([1, "touches dependency files"]);
   }
   const score = factors.reduce((sum, [points]) => sum + points, 0);
   return {

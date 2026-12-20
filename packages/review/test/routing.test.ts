@@ -55,6 +55,25 @@ describe("splitSuggestion", () => {
     expect(splitSuggestion([changed("a/x.ts", 10), changed("b/y.ts", 10)], 1_000)).toEqual([]);
     expect(splitSuggestion([changed("a/x.ts", 900), changed("b/y.ts", 900)], 0)).toEqual([]);
   });
+
+  test("ignores lockfile lines when deciding whether to suggest a split", () => {
+    expect(
+      splitSuggestion([changed("bun.lock", 25_000), changed("apps/web/src/a.ts", 100)], 1_000),
+    ).toEqual([]);
+    expect(
+      splitSuggestion(
+        [
+          changed("bun.lock", 25_000),
+          changed("packages/api/src/a.ts", 700),
+          changed("apps/web/src/page.tsx", 400),
+        ],
+        1_000,
+      ),
+    ).toEqual([
+      { area: "packages/api", files: 1, lines: 700 },
+      { area: "apps/web", files: 1, lines: 400 },
+    ]);
+  });
 });
 
 describe("reviewers", () => {

@@ -118,14 +118,15 @@ export const makeReviewHandlers = Effect.gen(function* () {
         job.statusKey === undefined
           ? reviewOwnsStatus(pull, job.trigger, rawConfig, dbConfig)
           : job.statusKey !== null;
-      const clearStatus = () =>
-        ownsStatus
+      const clearStatus = (options?: { readonly clearStaleReviewNotices?: boolean }) =>
+        ownsStatus || options?.clearStaleReviewNotices === true
           ? clearStatusComment(
               context.client,
               context.coordinates,
               job.number,
               ownBotLogin,
-              statusKey,
+              ownsStatus ? statusKey : null,
+              options,
             )
           : Effect.void;
       if (Option.isSome(reviewAvailabilityReason(pull, rawConfig.reviews.onDraft))) {
@@ -354,7 +355,7 @@ export const makeReviewHandlers = Effect.gen(function* () {
           }
           return;
         }
-        yield* clearStatus();
+        yield* clearStatus({ clearStaleReviewNotices: true });
       }).pipe(
         Effect.onExit((exit) =>
           // A newer push or a close cancels the job and interrupts the review.

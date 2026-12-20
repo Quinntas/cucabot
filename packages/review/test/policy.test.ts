@@ -83,6 +83,21 @@ describe("assessMergeRisk", () => {
     });
     expect(risk.score).toBeGreaterThanOrEqual(4);
   });
+
+  test("excludes lockfile churn from change size and skips dependency risk when only scripts changed", () => {
+    const risk = assessMergeRisk({
+      ...noRisk,
+      files: [
+        changed("apps/frontend/package.json", 2),
+        changed("bun.lock", 12_000, 10_000),
+        changed("src/app.ts", 20),
+        changed("src/app.test.ts", 10),
+      ],
+      dependenciesChanged: false,
+    });
+    expect(risk.level).toBe("low");
+    expect(risk.factors).toEqual([]);
+  });
 });
 
 const decideWithPrior = (priorOpen: ReadonlyArray<{ severity: string; blocker: boolean }>) =>

@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { Option, Result } from "effect";
+import { toChangedFile } from "@cucabot/github";
+import { Effect, Option, Result } from "effect";
 import {
+  answerFileContext,
   applyEdits,
   applyFileEdits,
   extractFailure,
   implicatedPaths,
   isAllowedAdditionalFixPath,
   parseBump,
+  prioritizeFilesForQuestion,
   renderReleaseNotes,
 } from "../src/index.ts";
 
@@ -85,6 +88,63 @@ describe("dependency bundler", () => {
       Option.getOrNull(parseBump(5, "chore(deps): bump zod from v3.23.0 to v3.24.1"))?.major,
     ).toBe(false);
     expect(Option.isNone(parseBump(6, "Update readme"))).toBe(true);
+  });
+});
+
+const changed = (filename: string, status: string, patch?: string) =>
+  toChangedFile({
+    filename,
+    status,
+    additions: 1,
+    deletions: 1,
+    ...(patch === undefined ? {} : { patch }),
+  });
+
+describe("answerQuestion helpers", () => {
+  test("keeps targeted patches and looks up omitted lockfiles on the correct side", async () => {
+    const files = [
+      changed("huge.ts", "modified", "@@ -1 +1 @@\n+" + "x".repeat(70_000)),
+      ...Array.from({ length: 205 }, (_, i) => changed(`unrelated-${i}.ts`, "modified")),
+      changed("pnpm-lock.yaml", "removed"),
+      changed("bun.lock", "added"),
+      changed("apps/web/Dockerfile", "modified", "@@ -1 +1 @@\n+RUN bun install"),
+    ];
+    const reads: Array<string> = [];
+    const context = await Effect.runPromise(
+      answerFileContext(
+        files,
+        "Compare @grpc/grpc-js in bun.lock and pnpm-lock.yaml. Check the Dockerfile.",
+        "Earlier: huge.ts",
+        (path, side) => {
+          reads.push(`${side}:${path}`);
+          return Effect.succeed(Option.some("other\n".repeat(2000) + "@grpc/grpc-js@1.14.0"));
+        },
+      ),
+    );
+    expect(reads.toSorted()).toEqual(["base:pnpm-lock.yaml", "head:bun.lock"]);
+    expect(context).toContain("pnpm-lock.yaml (removed");
+    expect(context).toContain("RUN bun install");
+    expect(context.match(/@grpc\/grpc-js@1\.14\.0/g)).toHaveLength(2);
+    expect(context.length).toBeLessThan(85_000);
+  });
+
+  test("prioritizes files mentioned in the question ahead of unrelated diffs", () => {
+    const files = [
+      changed("apps/a/src/one.ts", "modified"),
+      changed("apps/frontend/package.json", "modified"),
+      changed("apps/backend/Dockerfile", "modified"),
+      changed("bun.lock", "added"),
+    ];
+    const ordered = prioritizeFilesForQuestion(
+      files,
+      "Check apps/frontend/package.json and the Dockerfile, vite is never in an image.",
+    );
+    expect(ordered.map((file) => file.path)).toEqual([
+      "apps/frontend/package.json",
+      "apps/backend/Dockerfile",
+      "apps/a/src/one.ts",
+      "bun.lock",
+    ]);
   });
 });
 

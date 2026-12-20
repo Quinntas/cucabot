@@ -1163,6 +1163,51 @@ describe("automation helpers", () => {
     await notice("manual");
     expect(comments).toHaveLength(1);
     expect(comments[0]?.body).toContain("Skipped this review: superseded by newer commit.");
+
+    // Preserving the review key lets clearStatusComment target the updated comment directly.
+    await clear("manual");
+    expect(comments).toHaveLength(0);
+
+    // A later successful review clears stale failure/skip notices from earlier attempts
+    // without touching another review's active working-status comment.
+    await post("failed");
+    await Effect.runPromise(
+      updateReviewStatus(
+        client,
+        coordinates,
+        7,
+        renderStatusNotice("⚠️ Could not review this PR: No model credential configured."),
+        botUser.login,
+        "failed",
+      ),
+    );
+    await post("active");
+    await post("succeeded");
+    const newerNotice = await post("newer-failure");
+    await Effect.runPromise(
+      updateReviewStatus(
+        client,
+        coordinates,
+        7,
+        renderStatusNotice("⏭️ Skipped this review: superseded."),
+        botUser.login,
+        "newer-failure",
+      ),
+    );
+    await Effect.runPromise(
+      clearStatusComment(client, coordinates, 7, botUser.login, "succeeded", {
+        clearStaleReviewNotices: true,
+      }),
+    );
+    expect(comments).toHaveLength(2);
+    expect(comments[1]?.id).toBe(newerNotice.id);
+    await Effect.runPromise(
+      clearStatusComment(client, coordinates, 7, botUser.login, null, {
+        clearStaleReviewNotices: true,
+      }),
+    );
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain("Reviewing your pull request");
   });
 });
 

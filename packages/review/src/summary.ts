@@ -4,7 +4,7 @@ import { truncate } from "@cucabot/core";
 import { type ChangedFile, renderNumberedDiff, withMarker } from "@cucabot/github";
 import type { Llm, LlmError } from "@cucabot/llm";
 import { Effect, Schema } from "effect";
-import { fileRiskScore } from "./plan.ts";
+import { reviewSize } from "./policy.ts";
 
 const withDefault =
   <S extends Schema.Top>(value: S["Encoded"]) =>
@@ -18,7 +18,6 @@ const Bullet = Schema.Struct({
 
 const Bullets = Schema.Array(Bullet);
 const Strings = Schema.Array(Schema.String);
-const RiskLevel = Schema.Literals(["low", "medium", "high"]);
 
 export const PullRequestSummary = Schema.Struct({
   overview: Schema.String.annotate({
@@ -35,9 +34,6 @@ export const PullRequestSummary = Schema.Struct({
   ).annotate({ description: "Grouped walkthrough of the changes for reviewers" }),
   risks: Schema.Array(Schema.String).annotate({
     description: "Risk areas reviewers should look at",
-  }),
-  riskLevel: RiskLevel.pipe(withDefault<typeof RiskLevel>("low")).annotate({
-    description: "Overall merge risk: low, medium, or high",
   }),
   architecturalImpact: Schema.String.annotate({ description: "Impact on architecture, or 'None'" }),
   testing: Schema.String.annotate({ description: "How the change is (or should be) tested" }),
@@ -67,30 +63,11 @@ export interface SummaryRenderMeta {
   readonly relatedTests?: ReadonlyArray<string>;
 }
 
-/** Pure: estimates reviewer effort (minutes) and merge risk badge from diff stats + LLM risk. */
-export const estimateReviewEffort = (
-  files: ReadonlyArray<ChangedFile>,
-  llmRisk: "low" | "medium" | "high" = "low",
-): { readonly risk: "low" | "medium" | "high"; readonly minutes: number } => {
-  const totalLines = files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
-  const highRiskCount = files.filter((file) => fileRiskScore(file.path) >= 3).length;
-  const minutes = Math.max(1, Math.min(45, Math.round(totalLines / 45 + files.length * 0.7)));
-  const riskRank = { low: 0, medium: 1, high: 2 } as const;
-  const heuristicRisk: "low" | "medium" | "high" =
-    highRiskCount >= 2 || totalLines >= 600 || files.length >= 20
-      ? "high"
-      : highRiskCount >= 1 || totalLines >= 180 || files.length >= 7
-        ? "medium"
-        : "low";
-  const risk = riskRank[llmRisk] >= riskRank[heuristicRisk] ? llmRisk : heuristicRisk;
-  return { risk, minutes };
+// Only the completed review knows the findings and can assign a merge risk.
+export const estimateReviewEffort = (files: ReadonlyArray<ChangedFile>): number => {
+  const size = reviewSize(files);
+  return Math.max(1, Math.min(45, Math.round(size.lines / 45 + size.files * 0.7)));
 };
-
-const RISK_BADGE = {
-  low: "🟢 Low risk",
-  medium: "🟡 Medium risk",
-  high: "🔴 High risk",
-} as const;
 
 const linkFile = (path: string, repoUrl?: string, headSha?: string): string => {
   if (repoUrl === undefined || headSha === undefined) {
@@ -118,17 +95,17 @@ export const generateSummary = (
       .join("\n\n"),
   });
 
-/** Pure: sticky summary comment body with effort/risk estimate, test delta, and optional Mermaid diagram. */
+/** Pure: sticky summary comment body with effort estimate, test delta, and optional Mermaid diagram. */
 export const renderSummary = (
   summary: PullRequestSummary,
   level: SummaryLevel,
   files: ReadonlyArray<ChangedFile>,
   meta: SummaryRenderMeta = {},
 ): string => {
-  const effort = estimateReviewEffort(files, summary.riskLevel);
+  const effort = estimateReviewEffort(files);
   const totalAdd = files.reduce((sum, file) => sum + file.additions, 0);
   const totalDel = files.reduce((sum, file) => sum + file.deletions, 0);
-  const effortLine = `${RISK_BADGE[effort.risk]} · ⏱️ ~${effort.minutes} min review · ${files.length} file${files.length === 1 ? "" : "s"} (+${totalAdd} / -${totalDel})`;
+  const effortLine = `⏱️ ~${effort} min review · ${files.length} file${files.length === 1 ? "" : "s"} (+${totalAdd} / -${totalDel})`;
 
   const bullets =
     summary.bullets.length > 0

@@ -255,22 +255,39 @@ export const upsertStatusComment = (
     return yield* client.createIssueComment(coordinates, number, body, options);
   });
 
+const isReviewNotice = (body: string): boolean =>
+  /^(?:⚠️ Could not review this PR:|⏭️ Skipped this review:)/.test(
+    body.replace(/^(?:<!--[^\n]*-->\s*)+/, ""),
+  );
+
 /** Best-effort removal of this bot's active status comments once the real response is posted. */
 export const clearStatusComment = (
   client: StatusClient,
   coordinates: RepoCoordinates,
   number: number,
   ownerBotLogin: string,
-  reviewKey?: string,
+  // A review without its own working comment may still retire earlier notices.
+  reviewKey?: string | null,
+  options?: { readonly clearStaleReviewNotices?: boolean },
 ): Effect.Effect<void> =>
   findStatusComments(client, coordinates, number, ownerBotLogin).pipe(
-    Effect.flatMap((comments) =>
-      Effect.forEach(
-        comments.filter((comment) => ownedStatus(comment.body, reviewKey)),
+    Effect.flatMap((comments) => {
+      const own =
+        typeof reviewKey !== "string"
+          ? undefined
+          : comments.find((comment) => ownedStatus(comment.body, reviewKey));
+      return Effect.forEach(
+        comments.filter(
+          (comment) =>
+            (reviewKey !== null && ownedStatus(comment.body, reviewKey)) ||
+            (options?.clearStaleReviewNotices === true &&
+              (own === undefined || comment.id < own.id) &&
+              isReviewNotice(comment.body)),
+        ),
         (comment) => client.deleteIssueComment(coordinates, comment.id).pipe(Effect.ignore),
         { discard: true },
-      ),
-    ),
+      );
+    }),
     Effect.ignore,
   );
 
@@ -319,9 +336,10 @@ export const updateReviewStatus = (
   findStatusComments(client, coordinates, number, ownerBotLogin).pipe(
     Effect.flatMap((comments) => {
       const comment = comments.findLast((entry) => ownedStatus(entry.body, reviewKey));
+      const rendered = reviewKey === undefined ? body : renderReviewStatus(body, reviewKey);
       return comment === undefined
         ? Effect.void
-        : client.updateIssueComment(coordinates, comment.id, body, options).pipe(Effect.asVoid);
+        : client.updateIssueComment(coordinates, comment.id, rendered, options).pipe(Effect.asVoid);
     }),
     Effect.ignore,
   );
