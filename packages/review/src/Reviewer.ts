@@ -32,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import { findingFingerprint, matchesPriorFinding, type PriorFindingSummary } from "./finding.ts";
 import { addedText, applyReviewLimits, removedFiles, reviewableFiles } from "./plan.ts";
 import { postProcess } from "./postprocess.ts";
-import { assessMergeRisk, decideApproval } from "./policy.ts";
+import { assessMergeRisk, decideApproval, reviewSize } from "./policy.ts";
 import { renderRoutingComment, splitSuggestion } from "./routing.ts";
 import { buildAgentPrompt, buildFixAllPrompt, renderReviewBody } from "./render.ts";
 import { type FindingRow, ReviewStore } from "./ReviewStore.ts";
@@ -406,6 +406,7 @@ export class Reviewer extends Context.Service<
             secrets: secrets.length,
             dependencyFindings,
             dependents: reviewContext.dependents.length,
+            dependenciesChanged: dependencies.dependenciesChanged,
           });
           const openFindings = prepared.filter((item) => item.placement !== "suppressed");
           const fixAllPrompt =
@@ -440,10 +441,7 @@ export class Reviewer extends Context.Service<
             split: firstReview
               ? splitSuggestion(scope.success.allFiles, request.config.routing.splitNudgeLines)
               : [],
-            changedLines: scope.success.allFiles.reduce(
-              (sum, file) => sum + file.additions + file.deletions,
-              0,
-            ),
+            changedLines: reviewSize(scope.success.allFiles).lines,
           });
           const reviewedPathSet = new Set([...changedPaths, ...deletedPaths]);
           const fixedCheckScope = scope.success.incremental

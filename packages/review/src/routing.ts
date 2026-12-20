@@ -2,6 +2,7 @@
 import { matchesGlob } from "@cucabot/core";
 import type { RiskLevel } from "@cucabot/config";
 import type { ChangedFile } from "@cucabot/github";
+import { isLockfilePath } from "./policy.ts";
 
 export interface RoutingLabel {
   readonly name: string;
@@ -77,12 +78,13 @@ export const splitSuggestion = (
   files: ReadonlyArray<ChangedFile>,
   thresholdLines: number,
 ): ReadonlyArray<SplitGroup> => {
-  const total = files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
+  const reviewable = files.filter((file) => !isLockfilePath(file.path));
+  const total = reviewable.reduce((sum, file) => sum + file.additions + file.deletions, 0);
   if (thresholdLines === 0 || total <= thresholdLines) {
     return [];
   }
   const groups = new Map<string, { files: number; lines: number }>();
-  for (const file of files) {
+  for (const file of reviewable) {
     const area = areaOf(file.path);
     const group = groups.get(area) ?? { files: 0, lines: 0 };
     groups.set(area, {

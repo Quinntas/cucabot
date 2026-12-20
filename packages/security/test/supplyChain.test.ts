@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { defaultRepoConfig } from "@cucabot/config";
 import { toChangedFile } from "@cucabot/github";
+import { Effect } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import {
+  SupplyChain,
   addedDependencies,
   advisorySeverity,
   editDistance,
+  fixedVersion,
   isDependencyFile,
+  isLockfile,
   licenseVerdict,
   newDirectDependencies,
   parseDependencyFile,
@@ -94,6 +99,9 @@ describe("dependency parsing", () => {
     ).toEqual(["laravel/framework@10.0.0"]);
     expect(isDependencyFile("node_modules/x/package.json")).toBe(false);
     expect(isDependencyFile("README.md")).toBe(false);
+    expect(isLockfile("bun.lock")).toBe(true);
+    expect(isLockfile("pnpm-lock.yaml")).toBe(true);
+    expect(isLockfile("package.json")).toBe(false);
   });
 
   test("diffs report added and upgraded dependencies, and new direct ones", () => {
@@ -112,6 +120,58 @@ describe("dependency parsing", () => {
 });
 
 describe("supply chain checks", () => {
+  test("fetches later advisories and reports missing details without losing other fixes", async () => {
+    const vulns = Array.from({ length: 105 }, (_, i) => ({ id: `GHSA-${i}` }));
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        const id = request.url.split("/").at(-1);
+        const body =
+          id === "querybatch"
+            ? { results: [{ vulns }] }
+            : {
+                id,
+                summary: "Advisory " + id,
+                database_specific: { severity: "CRITICAL" },
+                affected: [
+                  {
+                    package: { name: "pkg", ecosystem: "npm" },
+                    ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "2.0.0" }] }],
+                  },
+                ],
+              };
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json(body, { status: id === "GHSA-1" ? 500 : 200 }),
+        );
+      }),
+    );
+    const report = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* SupplyChain;
+        return yield* service.check({
+          dependencies: [
+            { path: "bun.lock", name: "pkg", version: "1.0.0", direct: false, ecosystem: "npm" },
+          ],
+          newDirect: [],
+          settings: defaultRepoConfig.security,
+        });
+      }).pipe(
+        Effect.provide(SupplyChain.layerNoDeps),
+        Effect.provideService(HttpClient.HttpClient, http),
+      ),
+    );
+    expect(report.findings).toHaveLength(105);
+    expect(report.findings.find((item) => item.advisoryId === "GHSA-104")).toMatchObject({
+      severity: "critical",
+      blocking: true,
+      fixedIn: "2.0.0",
+    });
+    expect(report.findings.find((item) => item.advisoryId === "GHSA-1")?.detail).toContain(
+      "Severity unavailable",
+    );
+    expect(report.notes.join(" ")).toContain("1 of 105");
+  });
+
   test("typosquats are one edit or a separator away from a popular package", () => {
     expect(editDistance("raect", "react")).toBe(1);
     expect(typosquatTarget("npm", "raect")).toBe("react");
@@ -144,6 +204,58 @@ describe("supply chain checks", () => {
     expect(advisorySeverity({ id: "GHSA-2", database_specific: { severity: "HIGH" } })).toBe(
       "high",
     );
+  });
+
+  test("fixedVersion selects the fix for the matching release branch and never suggests a downgrade", () => {
+    const grpcVuln = {
+      id: "GHSA-5375-pq7m-f5r2",
+      affected: [
+        {
+          package: { name: "@grpc/grpc-js" },
+          ranges: [{ type: "SEMVER", events: [{ introduced: "0" }, { fixed: "1.9.16" }] }],
+        },
+        {
+          package: { name: "@grpc/grpc-js" },
+          ranges: [{ type: "SEMVER", events: [{ introduced: "1.13.0" }, { fixed: "1.13.5" }] }],
+        },
+        {
+          package: { name: "@grpc/grpc-js" },
+          ranges: [{ type: "SEMVER", events: [{ introduced: "1.14.0" }, { fixed: "1.14.4" }] }],
+        },
+      ],
+    };
+    expect(fixedVersion(grpcVuln, "@grpc/grpc-js", "1.14.0", "npm")).toBe("1.14.4");
+    expect(fixedVersion(grpcVuln, "@grpc/grpc-js", "1.13.2", "npm")).toBe("1.13.5");
+    expect(fixedVersion(grpcVuln, "@grpc/grpc-js", "1.9.10", "npm")).toBe("1.9.16");
+    expect(fixedVersion(grpcVuln, "@grpc/grpc-js", "1.14.4", "npm")).toBeUndefined();
+
+    const nextVuln = {
+      id: "GHSA-2464-fhr4-w9xw",
+      affected: [
+        {
+          package: { name: "next" },
+          ranges: [
+            {
+              type: "SEMVER",
+              events: [
+                { introduced: "10.0.0" },
+                { fixed: "15.5.28" },
+                { introduced: "16.0.0" },
+                { fixed: "16.4.1" },
+              ],
+            },
+            { type: "GIT", events: [{ introduced: "0" }, { fixed: "deadbeef" }] },
+          ],
+        },
+      ],
+    };
+    expect(fixedVersion(nextVuln, "next", "16.2.12", "npm")).toBe("16.4.1");
+    expect(fixedVersion(nextVuln, "next", "15.5.0", "npm")).toBe("15.5.28");
+    expect(fixedVersion(nextVuln, "next", "16.4.6", "npm")).toBeUndefined();
+    expect(fixedVersion(nextVuln, "next", "15.5.28", "npm")).toBeUndefined();
+    expect(fixedVersion(nextVuln, "next", "15.9.0", "npm")).toBeUndefined();
+    expect(fixedVersion(nextVuln, "next", "16.4.1-rc.1", "npm")).toBe("16.4.1");
+    expect(fixedVersion(nextVuln, "next", "unparseable", "npm")).toBeUndefined();
   });
 });
 

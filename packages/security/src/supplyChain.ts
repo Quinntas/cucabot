@@ -43,6 +43,8 @@ export interface DependencyReport {
   readonly checked: number;
   /** Lookups that failed (the review still continues). */
   readonly notes: ReadonlyArray<string>;
+  /** Whether any parsed dependency version was added, upgraded, or removed. */
+  readonly dependenciesChanged?: boolean;
 }
 
 export interface DependencyCheckInput {
@@ -57,7 +59,6 @@ export const emptyDependencyReport: DependencyReport = { findings: [], checked: 
 
 /** Most dependency versions sent to OSV per check. */
 export const MAX_OSV_QUERIES = 1_000;
-const MAX_ADVISORY_DETAILS = 40;
 const MAX_REGISTRY_LOOKUPS = 25;
 const TIMEOUT = Duration.seconds(15);
 
@@ -116,11 +117,21 @@ const OsvVuln = Schema.Struct({
   affected: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
-        package: Schema.optionalKey(Schema.Struct({ name: Schema.String })),
+        package: Schema.optionalKey(
+          Schema.Struct({ name: Schema.String, ecosystem: Schema.optionalKey(Schema.String) }),
+        ),
         ranges: Schema.optionalKey(
           Schema.Array(
             Schema.Struct({
-              events: Schema.Array(Schema.Struct({ fixed: Schema.optionalKey(Schema.String) })),
+              type: Schema.optionalKey(Schema.String),
+              events: Schema.Array(
+                Schema.Struct({
+                  introduced: Schema.optionalKey(Schema.String),
+                  fixed: Schema.optionalKey(Schema.String),
+                  last_affected: Schema.optionalKey(Schema.String),
+                  limit: Schema.optionalKey(Schema.String),
+                }),
+              ),
             }),
           ),
         ),
@@ -129,6 +140,27 @@ const OsvVuln = Schema.Struct({
   ),
 });
 type OsvVuln = typeof OsvVuln.Type;
+
+// Normalize short numeric versions before comparing. Never infer a fix from
+// versions using an unsupported ecosystem-specific ordering.
+const normalizedVersion = (raw: string): string | undefined => {
+  const match = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+    raw,
+  );
+  if (match === null) return undefined;
+  return [match[1], match[2] ?? "0", match[3] ?? "0"].join(".") + (match[4] ?? "");
+};
+
+const compareVersions = (left: string, right: string): number | undefined => {
+  const a = normalizedVersion(left);
+  const b = normalizedVersion(right);
+  if (a === undefined || b === undefined) return undefined;
+  try {
+    return Bun.semver.order(a, b);
+  } catch {
+    return undefined;
+  }
+};
 
 /** Pure: OSV advisory severity mapped to cucabot's scale (`MODERATE` → medium). */
 export const advisorySeverity = (vuln: OsvVuln): VulnerabilitySeverity => {
@@ -147,13 +179,42 @@ export const advisorySeverity = (vuln: OsvVuln): VulnerabilitySeverity => {
   }
 };
 
-const fixedVersion = (vuln: OsvVuln, name: string): string | undefined =>
-  vuln.affected
-    ?.filter((affected) => affected.package?.name === name)
-    .flatMap((affected) => affected.ranges ?? [])
-    .flatMap((range) => range.events)
-    .map((event) => event.fixed)
-    .find((fixed) => fixed !== undefined);
+/** OSV decides whether the package is affected. Only display a fix from a matching interval. */
+export const fixedVersion = (
+  vuln: OsvVuln,
+  name: string,
+  version: string,
+  ecosystem: Ecosystem,
+): string | undefined => {
+  let best: string | undefined;
+  for (const affected of vuln.affected ?? []) {
+    const pkg = affected.package;
+    if (pkg?.name !== name || (pkg.ecosystem !== undefined && pkg.ecosystem !== ecosystem))
+      continue;
+    for (const range of affected.ranges ?? []) {
+      if (range.type === "GIT") continue;
+      let inRange = false;
+      for (const event of range.events) {
+        if (event.introduced !== undefined) {
+          inRange =
+            event.introduced === "0" || (compareVersions(version, event.introduced) ?? -1) >= 0;
+        } else if (event.fixed !== undefined) {
+          if (
+            inRange &&
+            (compareVersions(version, event.fixed) ?? 0) < 0 &&
+            (best === undefined || (compareVersions(event.fixed, best) ?? 0) < 0)
+          ) {
+            best = event.fixed;
+          }
+          inRange = false;
+        } else if (event.last_affected !== undefined || event.limit !== undefined) {
+          inRange = false;
+        }
+      }
+    }
+  }
+  return best;
+};
 
 const NpmVersion = Schema.Struct({
   license: Schema.optionalKey(
@@ -201,6 +262,7 @@ export class SupplyChain extends Context.Service<
       const osvFindings = (
         dependencies: ReadonlyArray<LocatedDependency>,
         settings: SecuritySettings,
+        notes: Array<string>,
       ) =>
         Effect.gen(function* () {
           const queried = dependencies.slice(0, MAX_OSV_QUERIES);
@@ -225,22 +287,29 @@ export class SupplyChain extends Context.Service<
               ? []
               : (result.vulns ?? []).map((vuln) => ({ dep, id: vuln.id }));
           });
-          const ids = [...new Set(hits.map((hit) => hit.id))].slice(0, MAX_ADVISORY_DETAILS);
-          const details = yield* Effect.forEach(
-            ids,
+          const uniqueIds = [...new Set(hits.map((hit) => hit.id))];
+          // Keep completed lookups if OSV stalls. A fixed ID cutoff used to
+          // silently turn later high-severity findings into medium warnings.
+          const byId = new Map<string, OsvVuln>();
+          yield* Effect.forEach(
+            uniqueIds,
             (id) =>
               getJson(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`, OsvVuln).pipe(
-                Effect.map((vuln) => [id, vuln] as const),
-                Effect.orElseSucceed(() => [id, { id }] as const),
+                Effect.tap((vuln) => Effect.sync(() => byId.set(id, vuln))),
+                Effect.ignore,
               ),
-            { concurrency: 6 },
-          );
-          const byId = new Map<string, OsvVuln>(details);
+            { concurrency: 6, discard: true },
+          ).pipe(Effect.timeoutOption("30 seconds"));
+          if (byId.size < uniqueIds.length) {
+            notes.push(
+              `OSV details unavailable for ${uniqueIds.length - byId.size} of ${uniqueIds.length} advisories. Check their severity and fixes manually.`,
+            );
+          }
           return hits.map(({ dep, id }): DependencyFinding => {
             const vuln = byId.get(id) ?? { id };
             const malicious = id.startsWith("MAL-");
             const severity = advisorySeverity(vuln);
-            const fixedIn = fixedVersion(vuln, dep.name);
+            const fixedIn = fixedVersion(vuln, dep.name, dep.version, dep.ecosystem);
             const alias = vuln.aliases?.find((item) => item.startsWith("CVE-"));
             return {
               kind: malicious ? "malicious" : "vulnerability",
@@ -253,10 +322,11 @@ export class SupplyChain extends Context.Service<
               title: malicious
                 ? `Known malicious package ${dep.name}@${dep.version}`
                 : `${id}${alias === undefined ? "" : ` (${alias})`} in ${dep.name}@${dep.version}`,
-              detail: (vuln.summary ?? vuln.details ?? "See the advisory for details.").slice(
-                0,
-                300,
-              ),
+              detail: !byId.has(id)
+                ? malicious
+                  ? "Advisory details unavailable."
+                  : "Severity unavailable. Policy assumes medium severity."
+                : (vuln.summary ?? vuln.details ?? "See the advisory for details.").slice(0, 300),
               advisoryId: id,
               ...(fixedIn === undefined ? {} : { fixedIn }),
               url: `https://osv.dev/vulnerability/${encodeURIComponent(id)}`,
@@ -375,7 +445,7 @@ export class SupplyChain extends Context.Service<
       const check = Effect.fn("SupplyChain.check")(function* (input: DependencyCheckInput) {
         const notes: Array<string> = [];
         const vulnerabilities = input.settings.dependencies
-          ? yield* osvFindings(input.dependencies, input.settings).pipe(
+          ? yield* osvFindings(input.dependencies, input.settings, notes).pipe(
               Effect.catch((error) =>
                 Effect.sync(() => {
                   notes.push(`OSV lookup failed: ${String(error).slice(0, 160)}`);

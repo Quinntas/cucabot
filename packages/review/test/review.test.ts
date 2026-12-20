@@ -333,10 +333,12 @@ describe("verdict and rendering", () => {
       guidelineFooter: ["REVIEW.md — Auto-detected"],
       extraSections: [],
       model: "m",
+      omittedFiles: [{ path: "tiny.ts", changes: 1, reason: "max-files" }],
       headSha: "abcdef1234567",
       repoUrl: "https://github.com/acme/app",
       detailsUrl: "https://cucabot.example.com/1/reviews/rev-123",
     });
+    expect(body).toContain("(1 line, file limit)");
     expect(body).toContain("Needs Changes");
     expect(body).toContain("Must fix before merge (1)");
     expect(body).toContain("https://github.com/acme/app/blob/abcdef1234567/src/user.ts#L11");
@@ -383,7 +385,7 @@ describe("verdict and rendering", () => {
     expect(clampedCheck.annotations[0]?.endLine).toBe(200);
   });
 
-  test("summary renders risk/effort badge, test coverage delta, diagram, and @ mention help", () => {
+  test("summary estimates effort without lockfile churn and leaves the risk rating to the review", () => {
     const body = renderSummary(
       {
         overview: "Adds user validation.",
@@ -391,13 +393,15 @@ describe("verdict and rendering", () => {
         envVars: [],
         changes: [],
         risks: [],
-        riskLevel: "medium",
         architecturalImpact: "None",
         testing: "",
         diagram: "flowchart LR\n  A --> B",
       },
       "detailed",
-      [file],
+      [
+        file,
+        toChangedFile({ filename: "bun.lock", status: "added", additions: 15000, deletions: 0 }),
+      ],
       {
         headSha: "abcdef1234567",
         repoUrl: "https://github.com/acme/app",
@@ -405,7 +409,9 @@ describe("verdict and rendering", () => {
         relatedTests: ["src/user.test.ts"],
       },
     );
-    expect(body).toContain("🟡 Medium risk");
+    expect(body).toContain("~1 min review");
+    expect(body).toContain("2 files (+15003 / -0)");
+    expect(body).not.toMatch(/(Low|Medium|High) risk/);
     expect(body).toContain("Related tests not updated");
     expect(body).toContain("```mermaid");
     expect(body).toContain("`@cucabot help`");

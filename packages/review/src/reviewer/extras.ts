@@ -1,21 +1,24 @@
 /** Deterministic checks and side effects around a review: dependencies, IaC, labels. */
 import type { RepoConfig } from "@cucabot/config";
+import { dirname, isWithinDirectory } from "@cucabot/core";
 import type { ChangedFile, GitHubClient, GitHubError, RepoCoordinates } from "@cucabot/github";
 import {
-  addedDependencies,
+  type Dependency,
   type DependencyReport,
   emptyDependencyReport,
   type IacFinding,
   isDependencyFile,
+  isLockfile,
   type LocatedDependency,
   mayBeIac,
-  newDirectDependencies,
+  packageDependenciesChanged,
+  parseDependencyFile,
   scanIacChanges,
   SupplyChain,
 } from "@cucabot/security";
 import { Clock, Effect, Option } from "effect";
 import type { ReviewFinding } from "../finding.ts";
-import type { MergeRisk } from "../policy.ts";
+import { isManifestPath, type MergeRisk, reviewSize } from "../policy.ts";
 import {
   CODEOWNERS_PATHS,
   labelChanges,
@@ -29,7 +32,7 @@ import {
   sizeLabel,
 } from "../routing.ts";
 
-/** Most manifests and lockfiles read per review. */
+/** Per-side limit for current dependency files and removed lockfile baselines. */
 const MAX_DEPENDENCY_FILES = 12;
 /** Most files read for IaC checks per review. */
 const MAX_IAC_FILES = 40;
@@ -77,6 +80,25 @@ export const iacFindings = (
   );
 };
 
+const lockfilesFirst = (files: ReadonlyArray<ChangedFile>): ReadonlyArray<ChangedFile> =>
+  files.toSorted((left, right) => Number(isLockfile(right.path)) - Number(isLockfile(left.path)));
+
+const versionKey = (dep: Dependency) => `${dep.ecosystem}:${dep.name}@${dep.version}`;
+
+const dedupeLocated = (
+  deps: ReadonlyArray<LocatedDependency>,
+): ReadonlyArray<LocatedDependency> => {
+  const byKey = new Map<string, LocatedDependency>();
+  for (const dep of deps) {
+    const key = versionKey(dep);
+    const existing = byKey.get(key);
+    if (existing === undefined || (!existing.direct && dep.direct)) {
+      byKey.set(key, dep);
+    }
+  }
+  return [...byKey.values()];
+};
+
 /**
  * Added or upgraded dependencies across changed manifests and lockfiles, checked against
  * OSV and the license and supply-chain policy. Never fails; skipped without the service.
@@ -90,59 +112,109 @@ export const dependencyReport = (input: {
   Effect.gen(function* () {
     const { security } = input.config;
     const supplyChain = yield* Effect.serviceOption(SupplyChain);
-    if (
-      Option.isNone(supplyChain) ||
-      (!security.dependencies &&
-        !security.supplyChain &&
-        security.licenseDeny.length === 0 &&
-        security.licenseAllow.length === 0)
-    ) {
-      return emptyDependencyReport;
-    }
-    const manifests = input.files
-      .filter((file) => file.status !== "removed" && isDependencyFile(file.path))
-      .slice(0, MAX_DEPENDENCY_FILES);
-    if (manifests.length === 0) {
-      return emptyDependencyReport;
-    }
+    const scan =
+      Option.isSome(supplyChain) &&
+      (security.dependencies ||
+        security.supplyChain ||
+        security.licenseDeny.length > 0 ||
+        security.licenseAllow.length > 0);
+    const manifests = input.files.filter((file) => isManifestPath(file.path));
+    if (manifests.length === 0) return emptyDependencyReport;
+
+    // Keep package.json risk accurate even when registry lookups are disabled.
+    const candidates = lockfilesFirst(
+      manifests.filter((file) =>
+        scan ? isDependencyFile(file.path) : /(^|\/)package\.json$/.test(file.path),
+      ),
+    );
+    const active = candidates.filter((file) => file.status !== "removed");
+    const removed = candidates.filter((file) => file.status === "removed" && isLockfile(file.path));
     const read = (reader: typeof input.readHead, path: string) =>
       reader(path).pipe(
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-    const changes = yield* Effect.forEach(
-      manifests,
+    const entries = yield* Effect.forEach(
+      [...active.slice(0, MAX_DEPENDENCY_FILES), ...removed.slice(0, MAX_DEPENDENCY_FILES)],
       (file) =>
         Effect.gen(function* () {
-          const head = yield* read(input.readHead, file.path);
-          if (head === undefined) {
-            return { added: [], direct: [] };
-          }
-          const base =
-            file.status === "added"
-              ? undefined
-              : yield* read(input.readBase, file.previousPath ?? file.path);
-          const locate = (dep: Omit<LocatedDependency, "path">): LocatedDependency => ({
-            ...dep,
-            path: file.path,
-          });
-          return {
-            added: addedDependencies(file.path, base, head).map(locate),
-            direct: newDirectDependencies(file.path, base, head).map(locate),
-          };
+          const basePath = file.previousPath ?? file.path;
+          const base = file.status === "added" ? undefined : yield* read(input.readBase, basePath);
+          const head =
+            file.status === "removed" ? undefined : yield* read(input.readHead, file.path);
+          const unreadable =
+            (file.status !== "added" && base === undefined) ||
+            (file.status !== "removed" && head === undefined);
+          const before = base === undefined ? [] : parseDependencyFile(basePath, base);
+          const after = head === undefined ? [] : parseDependencyFile(file.path, head);
+          const versions = new Set(before.map(versionKey));
+          const names = new Set(before.map((dep) => dep.name));
+          const changed =
+            !unreadable &&
+            !isLockfile(file.path) &&
+            (/(^|\/)package\.json$/.test(file.path)
+              ? packageDependenciesChanged(base ?? "{}", head ?? "{}")
+              : before.length !== after.length ||
+                after.some((dep) => !versions.has(versionKey(dep))));
+          return { file, versions, names, after, changed, unreadable };
         }),
       { concurrency: 4 },
     );
-    const added = changes.flatMap((change) => change.added);
-    const direct = changes.flatMap((change) => change.direct);
-    if (added.length === 0 && direct.length === 0) {
-      return emptyDependencyReport;
+
+    // Compare a replacement lockfile to the old format in the same directory.
+    // Don't let an unrelated workspace's existing version hide an upgrade.
+    const locks = new Map<string, { before: Set<string>; after: Set<string> }>();
+    for (const { file, versions, after } of entries) {
+      if (!isLockfile(file.path)) continue;
+      const dir = dirname(file.path);
+      const lock = locks.get(dir) ?? { before: new Set<string>(), after: new Set<string>() };
+      for (const key of versions) lock.before.add(key);
+      for (const dep of after) lock.after.add(versionKey(dep));
+      locks.set(dir, lock);
     }
-    return yield* supplyChain.value.check({
-      dependencies: added,
-      newDirect: direct,
-      settings: security,
-    });
+    const directories = [...locks.keys()].toSorted((a, b) => b.length - a.length);
+    const added: Array<LocatedDependency> = [];
+    const direct: Array<LocatedDependency> = [];
+    for (const { file, versions, names, after } of entries) {
+      const directory = directories.find((dir) => isWithinDirectory(dir, file.path));
+      const baseline = directory === undefined ? undefined : locks.get(directory)?.before;
+      for (const dep of after) {
+        const key = versionKey(dep);
+        const upgrade = dep.direct && names.has(dep.name);
+        if (!versions.has(key) && (upgrade || !baseline?.has(key))) {
+          added.push({ ...dep, path: file.path });
+        }
+        // A newly declared direct dependency still needs license and install-script checks.
+        if (dep.direct && !names.has(dep.name)) direct.push({ ...dep, path: file.path });
+      }
+    }
+    const report =
+      scan && (added.length > 0 || direct.length > 0)
+        ? yield* supplyChain.value.check({
+            dependencies: dedupeLocated(added),
+            newDirect: dedupeLocated(direct),
+            settings: security,
+          })
+        : emptyDependencyReport;
+    const notes = [...report.notes];
+    if (scan && entries.some((entry) => entry.unreadable)) {
+      notes.push("Some dependency files could not be read. The comparison may be incomplete.");
+    }
+    if (scan && entries.length < active.length + removed.length) {
+      notes.push(
+        `Dependency checks covered ${entries.length} of ${active.length + removed.length} files, prioritizing lockfiles.`,
+      );
+    }
+    const changed =
+      entries.some((entry) => entry.changed) ||
+      [...locks.values()].some(
+        ({ before, after }) =>
+          before.size !== after.size || [...after].some((key) => !before.has(key)),
+      ) ||
+      manifests.some((file) => file.status === "removed" && !isLockfile(file.path));
+    const complete =
+      entries.length === manifests.length && !entries.some((entry) => entry.unreadable);
+    return { ...report, notes, ...(changed || complete ? { dependenciesChanged: changed } : {}) };
   });
 
 /**
@@ -157,7 +229,7 @@ export const syncRoutingLabels = (input: {
   readonly files: ReadonlyArray<ChangedFile>;
   readonly risk: MergeRisk;
 }): Effect.Effect<void> => {
-  const changed = input.files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
+  const changed = reviewSize(input.files).lines;
   const { add, remove } = labelChanges(input.currentLabels, [
     sizeLabel(changed),
     riskLabel(input.risk.level),

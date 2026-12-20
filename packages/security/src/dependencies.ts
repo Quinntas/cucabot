@@ -47,6 +47,28 @@ export const versionFromRange = (range: string): string | undefined => {
   return /\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?/.exec(range)?.[0];
 };
 
+/** Policy needs the original declarations, including ranges and workspace references. */
+export const packageDependenciesChanged = (before: string, after: string): boolean => {
+  const base = tryJson(before);
+  const head = tryJson(after);
+  if (!isRecord(base) || !isRecord(head)) return true;
+  return [
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+    "bundledDependencies",
+    "bundleDependencies",
+    "peerDependenciesMeta",
+    "overrides",
+    "resolutions",
+    "pnpm",
+    "workspaces",
+    "catalog",
+    "catalogs",
+  ].some((key) => !Bun.deepEquals(base[key], head[key]));
+};
+
 const packageJson: Parser = {
   ecosystem: "npm",
   direct: true,
@@ -290,6 +312,12 @@ const parserFor = (path: string): Parser | undefined => {
 
 /** Pure: true for a manifest or lockfile cucabot can read. */
 export const isDependencyFile = (path: string): boolean => parserFor(path) !== undefined;
+
+/** Pure: true for a lockfile (resolved versions, not a hand-edited manifest). */
+export const isLockfile = (path: string): boolean => {
+  const parser = parserFor(path);
+  return parser !== undefined && !parser.direct;
+};
 
 /** Pure: the dependencies a manifest or lockfile declares (deduplicated). */
 export const parseDependencyFile = (path: string, content: string): ReadonlyArray<Dependency> => {

@@ -592,7 +592,8 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
     collapsible(
       `⚠️ Not reviewed: ${omitted.length} file${omitted.length === 1 ? "" : "s"} over the review limits`,
       omitted.map(
-        (file) => `- \`${file.path}\` (${file.changes} lines, ${OMIT_LABEL[file.reason]})`,
+        (file) =>
+          `- \`${file.path}\` (${file.changes} line${file.changes === 1 ? "" : "s"}, ${OMIT_LABEL[file.reason]})`,
       ),
     ),
     collapsible(
