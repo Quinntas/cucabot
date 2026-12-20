@@ -6,6 +6,7 @@ import {
   selectInstructionFiles,
   selectPatternRules,
   selectSharedRules,
+  selectRepoGuidelines,
 } from "../src/index.ts";
 
 describe("guideline selection", () => {
@@ -22,6 +23,37 @@ describe("guideline selection", () => {
       "frontend/REVIEW.md",
     ]);
     expect(applied[1]!.priority).toBeGreaterThan(applied[0]!.priority);
+  });
+
+  test("scopes instructions and dashboard rules before applying the prompt budget", () => {
+    const paths = ["frontend/app.tsx", "backend/app.ts"];
+    const rule = {
+      id: "a",
+      repoId: 1,
+      enabled: true,
+      updatedAt: new Date(),
+      title: "Backend",
+      pathGlob: "backend/**",
+      content: "backend only",
+    };
+    const selected = [
+      ...selectInstructionFiles(paths, files),
+      ...selectRepoGuidelines(paths, [
+        rule,
+        { ...rule, pathGlob: null, title: "Everywhere", content: "check all files" },
+      ]),
+      ...selectPatternRules(paths, [
+        { pattern: "backend/**", instructions: "x".repeat(13000) },
+        { pattern: "*.tsx", instructions: "frontend only" },
+      ]),
+    ];
+    const prompt = renderGuidelines(selected, ["frontend/app.tsx"]);
+    expect(prompt).toContain("check all files");
+    expect(prompt).toContain("root rules");
+    expect(prompt).toContain("frontend rules");
+    expect(prompt).toContain("frontend only");
+    expect(prompt).not.toContain("backend");
+    expect(renderGuidelines(selected, ["backend/app.ts"])).toContain("backend only");
   });
 
   test("pattern rules match by glob", () => {

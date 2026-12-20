@@ -2,7 +2,7 @@
 import {
   extractEnclosingItems,
   filterContextForFiles,
-  renderContext,
+  renderBatchContext,
   type ReviewContext,
 } from "@cucabot/code-graph";
 import type { ReviewSettings } from "@cucabot/config";
@@ -15,15 +15,15 @@ import {
   type RepoCoordinates,
   toChangedFile,
 } from "@cucabot/github";
+import { type AppliedGuideline, renderGuidelines } from "@cucabot/guidelines";
 import type { Llm } from "@cucabot/llm";
 import { Effect, Option, Result } from "effect";
-import { type ReviewFinding, ReviewPassResult } from "../finding.ts";
-import { batchFiles } from "../plan.ts";
-import { reviewPasses, reviewPrompt, systemPrompt } from "../prompts.ts";
+import { ReviewPassResult } from "../finding.ts";
+import { BATCH_TOKENS, batchFiles, reviewDiff } from "../plan.ts";
+import { reviewPrompt, systemPrompt } from "../prompts.ts";
 import type { PullRequestRow } from "../ReviewStore.ts";
 import type { ReviewRequest } from "./types.ts";
 
-export const BATCH_TOKENS = 24_000;
 export const PASS_CONCURRENCY = 3;
 
 /** Pure: reasons an automatic review should not run. */
@@ -71,7 +71,7 @@ export interface SharedPrompt {
   readonly title: string;
   readonly description: string;
   readonly reviewContext: ReviewContext;
-  readonly guidelines: string;
+  readonly guidelines: ReadonlyArray<AppliedGuideline>;
   readonly memories: string;
   readonly research?: string;
   readonly removedFiles: ReadonlyArray<string>;
@@ -139,7 +139,7 @@ export const scopeFor = (
     });
   });
 
-/** Runs every review pass over every batch (prefix-cache friendly); tolerates partial failures. */
+/** Send each batch once. A failed batch leaves its files unreviewed, so fail the review. */
 export const runPasses = (
   llm: Llm,
   sensitivity: ReviewSettings["sensitivity"],
@@ -147,51 +147,35 @@ export const runPasses = (
   shared: SharedPrompt,
 ) =>
   Effect.gen(function* () {
-    const batches = batchFiles(files, BATCH_TOKENS);
-    const passes = reviewPasses(sensitivity, files);
-    const tasks = batches.flatMap((batch) => {
-      const batchPaths = new Set(batch.map((file) => file.path));
-      const scopedContext =
-        batches.length === 1
-          ? renderContext(shared.reviewContext)
-          : renderContext(filterContextForFiles(shared.reviewContext, batchPaths));
-      return passes.map((pass) =>
-        llm
-          .generateObject({
-            name: `review_${pass.id}`,
-            schema: ReviewPassResult,
-            system: systemPrompt(pass),
-            prompt: reviewPrompt({
-              title: shared.title,
-              description: shared.description,
-              files: batch,
-              context: scopedContext,
-              guidelines: shared.guidelines,
-              memories: shared.memories,
-              ...(shared.research === undefined ? {} : { research: shared.research }),
-              removedFiles: shared.removedFiles,
-              pass,
-            }),
-          })
-          .pipe(Effect.map((result) => result.findings)),
-      );
-    });
-    const results = yield* Effect.forEach(tasks, (task) => Effect.result(task), {
-      concurrency: PASS_CONCURRENCY,
-    });
-    const successes = results.flatMap((result) =>
-      Result.isSuccess(result) ? [result.success] : [],
+    // Reuse the exact text measured for batching, especially for large bundles.
+    const prepared = files.map((file) => ({ ...file, diff: reviewDiff(file) }));
+    const batches = batchFiles(prepared, BATCH_TOKENS, (file) => file.diff);
+    const system = systemPrompt(sensitivity);
+    const results = yield* Effect.forEach(
+      batches,
+      (batch) => {
+        const context =
+          batches.length === 1
+            ? shared.reviewContext
+            : filterContextForFiles(shared.reviewContext, new Set(batch.map((file) => file.path)));
+        return llm.generateObject({
+          name: "review_unified",
+          schema: ReviewPassResult,
+          system,
+          prompt: reviewPrompt({
+            ...shared,
+            diff: batch.map((file) => file.diff).join("\n\n"),
+            guidelines: renderGuidelines(
+              shared.guidelines,
+              batch.map((file) => file.path),
+            ),
+            context: renderBatchContext(context, batch),
+          }),
+        });
+      },
+      { concurrency: PASS_CONCURRENCY },
     );
-    const [firstFailure] = results.flatMap((result) =>
-      Result.isFailure(result) ? [result.failure] : [],
-    );
-    if (successes.length === 0 && firstFailure !== undefined) {
-      return yield* Effect.fail(firstFailure);
-    }
-    if (firstFailure !== undefined) {
-      yield* Effect.logWarning(`Some review passes failed: ${firstFailure.message}`);
-    }
-    return successes.flat() satisfies ReadonlyArray<ReviewFinding>;
+    return results.flatMap((result) => result.findings);
   });
 
 /** Builds lightweight file-header context even when the repository code graph is not indexed. */

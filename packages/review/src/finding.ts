@@ -25,26 +25,19 @@ export type Category = typeof Category.Type;
 /** What a review pass returns per issue (structured output). */
 export const ReviewFinding = Schema.Struct({
   path: Schema.String,
-  line: Schema.Int.annotate({ description: "New-side line number the issue is on" }),
-  endLine: Schema.NullOr(Schema.Int).annotate({ description: "Last line for multi-line issues" }),
+  line: Schema.Int.annotate({ description: "New-side line number" }),
+  endLine: Schema.NullOr(Schema.Int).annotate({ description: "Last line if multiline" }),
   severity: Severity,
   category: Category,
-  blocker: Schema.Boolean.annotate({ description: "True when the PR should not merge as-is" }),
-  confidence: Schema.Number.annotate({
-    description: "0..1 confidence that this is a real problem",
-  }),
+  blocker: Schema.Boolean,
+  confidence: Schema.Number.annotate({ description: "0..1" }),
   title: Schema.String,
   explanation: Schema.String,
-  impact: Schema.String.pipe(withDefault("")).annotate({
-    description: "1 short sentence explaining the concrete failure or risk if merged as-is",
-  }),
+  impact: Schema.String.pipe(withDefault("")).annotate({ description: "Concrete consequence" }),
   suggestion: Schema.NullOr(Schema.String).annotate({
     description: "Exact drop-in replacement code for lines line..endLine, or null",
   }),
-  evidence: Evidence.pipe(withDefault<typeof Evidence>("traced")).annotate({
-    description:
-      "How strongly the code backs this up: reproduced (a test or concrete input shows the failure), traced (the failing path is followed through the code shown), likely, possible, speculative",
-  }),
+  evidence: Evidence.pipe(withDefault<typeof Evidence>("traced")),
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 

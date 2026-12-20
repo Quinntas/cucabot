@@ -9,7 +9,8 @@ import {
   type PullRequest,
   toChangedFile,
 } from "@cucabot/github";
-import { emptyBundle, Guidelines } from "@cucabot/guidelines";
+import { verifyCandidates } from "../src/reviewer/verify.ts";
+import { emptyBundle, Guidelines, selectPatternRules } from "@cucabot/guidelines";
 import { scriptedLlm } from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect";
@@ -29,6 +30,7 @@ import {
   postProcess,
   Reviewer,
   type ReviewFinding,
+  verificationPrompt,
   ReviewStore,
   renderReviewBody,
   renderSummary,
@@ -905,6 +907,96 @@ const makeHarness = (
   };
 };
 
+describe("Review token usage", () => {
+  test("verification sends only the rules for candidate files", async () => {
+    let prompt = "";
+    await Effect.runPromise(
+      verifyCandidates({
+        title: "Example",
+        memories: "",
+        sensitivity: "medium",
+        files: [file, { ...file, path: "docs.md" }],
+        candidates: [finding({})],
+        guidelines: selectPatternRules(
+          [file.path, "docs.md"],
+          [
+            { pattern: "*.ts", instructions: "Typescript rule" },
+            { pattern: "*.md", instructions: "Documentation rule" },
+          ],
+        ),
+        readFile: () => Effect.succeed(Option.some("const b = user.name;")),
+        llm: scriptedLlm((_, text) => {
+          prompt = text;
+          return { findings: [] };
+        }),
+      }),
+    );
+    expect(prompt).toContain("Typescript rule");
+    expect(prompt).not.toContain("Documentation rule");
+  });
+
+  test("shares overlapping verification evidence per file without dropping candidates", () => {
+    const prompt = verificationPrompt({
+      title: "Example",
+      guidelines: "",
+      memories: "",
+      candidates: [
+        { finding: finding({ line: 12, title: "Later" }), excerpt: "11|shared\n12|end" },
+        {
+          finding: finding({ line: 10, title: "Earlier" }),
+          excerpt: "10|start\n11|shared",
+        },
+        { finding: finding({ path: "other.ts" }), excerpt: "11|shared\n20|  another" },
+      ],
+    });
+    expect(prompt).toContain("10|start\n11|shared\n12|end");
+    expect(prompt.match(/11\|shared/g)).toHaveLength(2);
+    expect(prompt).toContain("Title: Earlier");
+    expect(prompt).toContain("Title: Later");
+    expect(prompt).toContain("Evidence for other.ts");
+    expect(prompt).toContain("11|shared\n…\n20|  another");
+  });
+
+  const pull = makePull("abc123");
+  const files = Array.from({ length: 6 }, (_, index) => ({
+    filename: index === 0 ? "src/user.ts" : `src/module${index}.ts`,
+    status: "modified" as const,
+    additions: 1,
+    deletions: 1,
+    changes: 2,
+    patch: `@@ -11 +11 @@\n-const value = null;\n+const value = user.name; // ${index}`,
+  }));
+
+  test("a large review sends each file once and still verifies candidates independently", async () => {
+    const calls: Array<string> = [];
+    const review = makeHarness([pull, pull, pull, pull], {
+      pullFiles: files,
+      llmResponder: (name, prompt) => {
+        calls.push(name);
+        if (name === "review_verify") return { findings: [] };
+        for (const item of files) expect(prompt).toContain(`File: ${item.filename}`);
+        expect(prompt).toContain("-const value = null;");
+        expect(prompt).toContain("11+const value = user.name;");
+        return { findings: [finding({})] };
+      },
+    });
+    expect(await review.run()).toMatchObject({ _tag: "Reviewed", files: 6, findings: 0 });
+    expect(calls).toEqual(["review_unified", "review_verify"]);
+  });
+
+  test("a failed batch cannot mark a partially reviewed PR as ready", async () => {
+    const review = makeHarness([pull, pull, pull, pull], {
+      pullFiles: files.slice(0, 2).map((item) => ({
+        ...item,
+        patch: item.patch + "x".repeat(60_000),
+      })),
+      llmResponder: (_, prompt) => (prompt.includes("src/user.ts") ? {} : { findings: [] }),
+    });
+    expect(await review.run().catch((error: unknown) => error)).toMatchObject({ _tag: "LlmError" });
+    expect(review.counts()).toMatchObject({ createReviewCalls: 0, markReviewedCalls: 0 });
+  });
+});
+
 describe("Reviewer superseded commits", () => {
   const oldSha = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -1113,8 +1205,10 @@ describe("Reviewer superseded commits", () => {
     const pull = makePull(newSha);
     const harness = makeHarness([pull, pull, pull, pull, pull], {
       previousFindings: [priorUnfixed, priorFixed],
-      llmResponder: (name) => {
+      llmResponder: (name, prompt) => {
         if (name === "review_verify_fixed") {
+          expect(prompt.match(/\x60\x60\x60diff/g)).toHaveLength(1);
+          expect(prompt.match(/Current head excerpts/g)).toHaveLength(1);
           return {
             results: [
               { fingerprint: priorUnfixed.fingerprint, fixed: false },

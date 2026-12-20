@@ -91,7 +91,7 @@ const QUICKSTART_STEPS = [
     icon: ScanSearch,
     title: "Open a PR, ship cleaner code",
     description:
-      "cucabot builds the tree-sitter code graph, runs multi-pass reviews with committable fixes, and learns from every resolved thread.",
+      "cucabot builds the tree-sitter code graph, reviews changes, suggests committable fixes, and learns from every resolved thread.",
   },
 ] as const;
 
@@ -321,7 +321,7 @@ function LandingPage() {
           </div>
           <div className="space-y-1.5">
             <p className="eyebrow">Critic-verified review</p>
-            <p className="text-sm font-semibold">Multi-pass + Skeptic check</p>
+            <p className="text-sm font-semibold">Independent finding verification</p>
             <p className="text-xs text-muted-foreground">
               Disproves false positives before posting, auto-resolves fixed threads
             </p>

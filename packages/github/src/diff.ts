@@ -192,8 +192,8 @@ export const renderNumberedDiff = (file: ChangedFile): string =>
       hunk.header,
       ...hunk.lines.map((line) => {
         const marker = line.kind === "add" ? "+" : line.kind === "delete" ? "-" : " ";
-        const number = line.newLine === undefined ? "    " : String(line.newLine).padStart(4);
-        return `${number} ${marker}${line.content}`;
+        const number = line.newLine ?? "";
+        return `${number}${marker}${line.content}`;
       }),
     ]),
   ].join("\n");

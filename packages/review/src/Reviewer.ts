@@ -17,7 +17,6 @@ import {
   emptyBundle,
   Guidelines,
   guidelineFooter,
-  renderGuidelines,
   selectInstructionFiles,
   selectPatternRules,
   selectRepoGuidelines,
@@ -356,7 +355,7 @@ export class Reviewer extends Context.Service<
             title: pull.title,
             description: pull.body ?? "",
             reviewContext,
-            guidelines: bundle.text,
+            guidelines: bundle.applied,
             memories: memoriesText,
             research: researched.context,
             removedFiles: deletedPaths,
@@ -368,7 +367,7 @@ export class Reviewer extends Context.Service<
             candidates: raw,
             files,
             sensitivity: request.config.reviews.sensitivity,
-            guidelines: bundle.text,
+            guidelines: bundle.applied,
             memories: memoriesText,
             readFile,
           });
@@ -797,13 +796,12 @@ export class Reviewer extends Context.Service<
             priority: 200,
           })),
         ];
-        const guidelinesText = renderGuidelines(applied);
         const memoriesText = renderMemories(learned);
         const raw = yield* runPasses(request.llm, request.config.reviews.sensitivity, files, {
           title: request.title,
           description: request.description,
           reviewContext,
-          guidelines: guidelinesText,
+          guidelines: applied,
           memories: memoriesText,
           removedFiles: deletedPaths,
         });
@@ -813,7 +811,7 @@ export class Reviewer extends Context.Service<
           candidates: raw,
           files,
           sensitivity: request.config.reviews.sensitivity,
-          guidelines: guidelinesText,
+          guidelines: applied,
           memories: memoriesText,
           readFile,
         });

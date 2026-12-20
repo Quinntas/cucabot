@@ -1,9 +1,11 @@
-import type { SummaryLevel } from "@cucabot/config";
+import { CodeGraph, emptyContext, renderContext } from "@cucabot/code-graph";
+import type { RepoConfig, SummaryLevel } from "@cucabot/config";
 import { BRAND } from "@cucabot/contract";
 import { truncate } from "@cucabot/core";
-import { type ChangedFile, renderNumberedDiff, withMarker } from "@cucabot/github";
+import { type ChangedFile, withMarker } from "@cucabot/github";
 import type { Llm, LlmError } from "@cucabot/llm";
 import { Effect, Schema } from "effect";
+import { fileRiskScore, isGeneratedFile } from "./plan.ts";
 import { reviewSize } from "./policy.ts";
 
 const withDefault =
@@ -19,7 +21,7 @@ const Bullet = Schema.Struct({
 const Bullets = Schema.Array(Bullet);
 const Strings = Schema.Array(Schema.String);
 
-export const PullRequestSummary = Schema.Struct({
+const basicFields = {
   overview: Schema.String.annotate({
     description: "One or two punchy sentences summarizing the PR intent",
   }),
@@ -29,13 +31,17 @@ export const PullRequestSummary = Schema.Struct({
   envVars: Strings.pipe(withDefault<typeof Strings>([])).annotate({
     description: "Names of any new environment variables introduced or read by this PR, else []",
   }),
-  changes: Schema.Array(
-    Schema.Struct({ area: Schema.String, description: Schema.String }),
-  ).annotate({ description: "Grouped walkthrough of the changes for reviewers" }),
   risks: Schema.Array(Schema.String).annotate({
     description: "Risk areas reviewers should look at",
   }),
   architecturalImpact: Schema.String.annotate({ description: "Impact on architecture, or 'None'" }),
+};
+const BasicSummary = Schema.Struct(basicFields);
+export const PullRequestSummary = Schema.Struct({
+  ...basicFields,
+  changes: Schema.Array(
+    Schema.Struct({ area: Schema.String, description: Schema.String }),
+  ).annotate({ description: "Grouped walkthrough of the changes for reviewers" }),
   testing: Schema.String.annotate({ description: "How the change is (or should be) tested" }),
   diagram: Schema.String.pipe(withDefault("")).annotate({
     description:
@@ -44,17 +50,102 @@ export const PullRequestSummary = Schema.Struct({
 });
 export type PullRequestSummary = typeof PullRequestSummary.Type;
 
-const SYSTEM = `You write concise, high-signal pull request summaries for reviewers.
-Lead with a single crisp overview sentence, followed by short action bullets (Adds / Updates / Fixes / Removes).
-Explain intent and impact, not line-by-line edits. Never invent behaviour that is not in the diff.
+const SYSTEM = `Summarize intent and impact for reviewers in one sentence and short action bullets. Files and patches may be excerpted. Only describe behaviour supported by the diff.`;
+
+const DETAILED_SYSTEM = `${SYSTEM}
 Only include a short Mermaid diagram (flowchart LR or sequenceDiagram, without fences) when the PR changes a multi-component workflow or data flow; otherwise return "".`;
 
 export interface SummaryInput {
+  readonly level?: SummaryLevel;
   readonly title: string;
   readonly description: string;
   readonly files: ReadonlyArray<ChangedFile>;
   readonly context: string;
 }
+
+/** Summaries need the impact and test links, without reloading source excerpts for a second review. */
+export const summaryImpact = (
+  repoId: number | undefined,
+  files: ReadonlyArray<ChangedFile>,
+  settings: RepoConfig["codeGraph"],
+) =>
+  Effect.gen(function* () {
+    const paths = files.filter((file) => file.hunks.length > 0).map((file) => file.path);
+    if (repoId === undefined || !settings.enabled || paths.length === 0) return emptyContext;
+    const graph = yield* CodeGraph;
+    if (!(yield* graph.isIndexed(repoId))) return emptyContext;
+    const [dependents, tests] = yield* Effect.all([
+      graph.dependents(repoId, paths, settings.depth),
+      graph.relatedTests(repoId, paths),
+    ]);
+    return { ...emptyContext, dependents, tests };
+  }).pipe(
+    Effect.map((impact) => ({
+      context: renderContext(impact),
+      tests: impact.tests,
+    })),
+  );
+
+// A basic summary reads a typical pull request (about 500 changed lines) in full.
+// Larger ones share the budget across files, so every file still contributes its first edits.
+const SUMMARY_DIFF_CHARS = { basic: 20_000, detailed: 40_000 } as const;
+
+const summaryHeader = (file: ChangedFile): string =>
+  `${file.status} ${file.path}${file.previousPath === undefined ? "" : ` (from ${file.previousPath})`} +${file.additions} -${file.deletions}`;
+
+const summaryPriority = (file: ChangedFile) =>
+  !file.patch || isGeneratedFile(file.path) ? -1 : fileRiskScore(file.path);
+
+// The posted summary lists every file. Reserve about half the basic prompt
+// for patches even when a large PR's file list would exhaust the entire budget.
+const basicSample = (files: ReadonlyArray<ChangedFile>): ReadonlyArray<ChangedFile> => {
+  const limit = SUMMARY_DIFF_CHARS.basic / 2;
+  if (files.map(summaryHeader).join("\n").length <= limit) return files;
+  const ordered = files
+    .map((file) => ({ file, score: summaryPriority(file) }))
+    .toSorted((a, b) => b.score - a.score);
+  let remaining = limit;
+  const sample: Array<ChangedFile> = [];
+  for (const { file } of ordered) {
+    const cost = summaryHeader(file).length + 1;
+    if (cost > remaining) continue;
+    sample.push(file);
+    remaining -= cost;
+  }
+  return sample;
+};
+
+/** Reserve space for file names first, then share the remaining space among raw patches.
+ * Short patches release their unused share to larger ones, regardless of GitHub file order. */
+export const summaryDiff = (
+  changed: ReadonlyArray<ChangedFile>,
+  level: SummaryLevel = "detailed",
+): string => {
+  const budget = SUMMARY_DIFF_CHARS[level];
+  const files = level === "basic" ? basicSample(changed) : changed;
+  const sections = files.map(summaryHeader);
+  if (files.length < changed.length)
+    sections.push(`… ${changed.length - files.length} other files`);
+  const headers = sections.join("\n");
+  let remaining = budget - headers.length;
+  if (remaining <= 0) return truncate(headers, budget);
+  const patches = files
+    .flatMap((file, index) =>
+      file.patch && !isGeneratedFile(file.path) ? [{ index, patch: file.patch }] : [],
+    )
+    .toSorted((a, b) => a.patch.length - b.patch.length);
+  for (const [i, { index, patch }] of patches.entries()) {
+    const share = Math.floor(remaining / (patches.length - i)) - 1;
+    const marker = "\n…[truncated]";
+    if (share <= marker.length) break;
+    // With a small share a hunk header and unchanged context can crowd out the edit.
+    const firstChange = level === "basic" && patch.length > share ? patch.search(/^[+-]/m) : 0;
+    const excerpt = truncate(patch.slice(Math.max(0, firstChange)), share, marker);
+    sections[index] += `\n${excerpt}`;
+    remaining -= excerpt.length + 1;
+  }
+  return sections.join("\n");
+};
 
 export interface SummaryRenderMeta {
   readonly headSha?: string;
@@ -80,20 +171,23 @@ const linkFile = (path: string, repoUrl?: string, headSha?: string): string => {
 export const generateSummary = (
   llm: Llm,
   input: SummaryInput,
-): Effect.Effect<PullRequestSummary, LlmError> =>
-  llm.generateObject({
-    name: "pull_request_summary",
-    schema: PullRequestSummary,
-    system: SYSTEM,
-    prompt: [
-      `# ${input.title}`,
-      input.description,
-      input.context === "" ? "" : `## Impact from the code graph\n${input.context}`,
-      `## Diff\n${truncate(input.files.map(renderNumberedDiff).join("\n\n"), 120_000)}`,
-    ]
-      .filter((part) => part !== "")
-      .join("\n\n"),
-  });
+): Effect.Effect<PullRequestSummary, LlmError> => {
+  const name = "pull_request_summary";
+  const prompt = [
+    `# ${input.title}`,
+    truncate(input.description, 4_000),
+    input.context === "" ? "" : `## Impact from the code graph\n${truncate(input.context, 3_000)}`,
+    `## Diff\n${summaryDiff(input.files, input.level)}`,
+  ]
+    .filter((part) => part !== "")
+    .join("\n\n");
+  if (input.level === "basic") {
+    return llm
+      .generateObject({ name, schema: BasicSummary, system: SYSTEM, prompt })
+      .pipe(Effect.map((summary) => ({ ...summary, changes: [], testing: "", diagram: "" })));
+  }
+  return llm.generateObject({ name, schema: PullRequestSummary, system: DETAILED_SYSTEM, prompt });
+};
 
 /** Pure: sticky summary comment body with effort estimate, test delta, and optional Mermaid diagram. */
 export const renderSummary = (

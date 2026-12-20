@@ -110,12 +110,14 @@ export const NOISY_CALL_NAMES: ReadonlySet<string> = new Set([
   "init",
 ]);
 
+const linePrefix = (line: number): string => `${line}|`;
+
 /** Pure: numbered slice of a source file (1-based, inclusive). */
 export const sliceLines = (source: string, start: number, end: number): string =>
   source
     .split("\n")
     .slice(Math.max(0, start - 1), Math.max(start, end))
-    .map((line, index) => `${String(start + index).padStart(4)} | ${line}`)
+    .map((line, index) => linePrefix(start + index) + line)
     .join("\n");
 
 const inRanges = (ranges: ReadonlyArray<LineRange>, line: number) =>
@@ -240,6 +242,54 @@ export const filterContextForFiles = (
     dependents: context.dependents,
     tests: context.tests,
   };
+};
+
+/** Omit exact source lines already visible in this batch's diff or another excerpt.
+ * Keep the original graph intact for other batches, routing and standalone queries. */
+export const renderBatchContext = (
+  context: ReviewContext,
+  files: ReadonlyArray<ChangedFile>,
+): string => {
+  const seen = new Map<string, Map<number, string>>();
+  for (const item of context.items) {
+    if (!seen.has(item.path)) seen.set(item.path, new Map());
+  }
+  for (const file of files) {
+    const lines = seen.get(file.path);
+    if (!lines) continue;
+    for (const hunk of file.hunks) {
+      for (const line of hunk.lines) {
+        if (line.newLine !== undefined) lines.set(line.newLine, line.content);
+      }
+    }
+  }
+  const items = context.items.flatMap((item) => {
+    const lines = seen.get(item.path);
+    const excerpt: Array<string> = [];
+    let gap = false;
+    for (const [index, row] of item.snippet.split("\n").entries()) {
+      const n = item.startLine + index;
+      const prefix = linePrefix(n);
+      if (!row.startsWith(prefix)) {
+        excerpt.push(row);
+        gap = false;
+        continue;
+      }
+      const text = row.slice(prefix.length);
+      if (lines?.get(n) === text) {
+        if (!gap) excerpt.push("…");
+        gap = true;
+        continue;
+      }
+      lines?.set(n, text);
+      excerpt.push(gap ? `${n}| ${text}` : text);
+      gap = false;
+    }
+    // A fully duplicated excerpt would only add a path, fences and an ellipsis.
+    if (excerpt.length === 1 && gap) return [];
+    return [{ ...item, snippet: excerpt.join("\n") }];
+  });
+  return renderContext({ ...context, items });
 };
 
 /** Pure: renders the context block injected into review prompts. */

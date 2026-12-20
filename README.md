@@ -17,11 +17,11 @@ and Agent Skill.
 | Area | What it does |
 | --- | --- |
 | **Per-repo opt-in & scoping** | Repositories are opt-in (off by default); configure settings, models, guidelines, memory, and integrations org-wide or per-repository via the sidebar scope picker, with copy-between-repos for memory and guidelines |
-| **Reviews** | Full PR reviews (batched by LLM token budget, with configurable file, line and comment limits for very large PRs) · auto review on open (optional on push / draft / after CI) · multi-pass (correctness, security, design) · severity + blocker + confidence · committable suggestions · **Ready to Merge / Needs Changes** · checkbox re-review · optional approve / request changes · GitHub check run |
+| **Reviews** | Full PR reviews (batched by LLM token budget, with configurable file, line and comment limits for very large PRs) · auto review on open (optional on push / draft / after CI) · combined correctness, security and design checks with separate finding verification · severity + blocker + confidence · committable suggestions · **Ready to Merge / Needs Changes** · checkbox re-review · optional approve / request changes · GitHub check run |
 | **Evidence & merge policy** | Every finding carries an evidence grade (`reproduced` / `traced` / `likely` / `possible` / `speculative`); only blockers at or above `reviews.blockingEvidence` block the merge · merge risk score (low / medium / high) from size, sensitive paths, open findings, and dependency alerts · policy auto-approve (`approval.mode`: `off` / `shadow` / `on`) with severity, risk, path, author, and size limits, never approving the author's own PR |
 | **Hand off to a coding agent** | Every review with open findings includes a copyable **fix-all prompt** for Claude Code, Codex, or Cursor (also on the review page and via `cucabot pr prompt <n>`) |
 | **Routing** | Optional `size/*` and `risk/*` labels · reviewer suggestions or requests from CODEOWNERS, git history, and code-graph dependents · split suggestion for very large PRs (suggestions come on the first review and don't ping anyone) |
-| **Summaries** | Sticky Optibot-style PR summaries (`basic` default, optional `detailed` walkthrough) |
+| **Summaries** | Sticky PR summaries (`basic` default, optional `detailed` walkthrough). The summary prompt reads up to 20,000 characters of patches for `basic` and 40,000 for `detailed`; larger PRs share that budget across files, so each file contributes its first edits. The posted summary still lists every changed file. |
 | **Noise control & threads** | Sensitivity (`low`/`medium`/`high`) · skip globs · excluded labels/users · resolve a thread or react 👎 to dismiss · suppress repeated issues · outside-diff findings · optional automatic follow-up replies in the same review thread (`reviews.replyToThreads`) |
 | **Code graph** | tree-sitter (TS/TSX/JS/Python/Go/Java/Rust/C#/C/C++/PHP/Ruby) symbols, imports, calls, heritage, test links · incremental re-index on push · callers, outbound definitions, import dependents, and related tests injected into every review · the dashboard lists languages it can't graph yet (Kotlin, Swift, …), which are still reviewed |
 | **Guidelines** | Directory-scoped `REVIEW.md` (deeper wins) · instruction files written for other AI tools (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, Cursor / Claude / Windsurf rules, Copilot instructions) · file-pattern instructions · org-wide or per-repo shared rules repo (owner / pick / excluded) · read from the base branch only |
@@ -33,6 +33,12 @@ and Agent Skill.
 | **CLI & Agent Skill** | Thin Bun client with browser-once login (90-day token) for local reviews, summaries, security scans, code-graph impact, codebase Q&A, remote PR commands, and repo enable/disable |
 | **Insights & orgs** | PR cycle time, activity log, contributors, **resolution rate** (was each finding actually fixed by merge, checked against the final code), finding acceptance rate by category and severity with calibration suggestions (mute noisy categories, adjust sensitivity), agent runs, model usage, and organization member management |
 | **Operations** | Monthly LLM spend cap with a warning banner (switch to the fast model or pause when over) · `/health` and Prometheus `/metrics` · webhook delivery list with redeliver · hourly and startup catch-up of missed pull request events · rate limits on CLI LLM calls and bad webhook signatures · audit log of settings, secret, credential, member, and repository changes |
+
+Review prompts label short additions by line and longer ones by ranges of up to 16 lines.
+Code graph excerpts omit lines the diff already shows. For oversized JavaScript and CSS patches,
+Cuca marks long exact matches between paired minified lines with an ellipsis and retains edits on
+both sides. Deterministic scanners and independent finding verification still use the original
+inputs.
 
 ## PR Commands
 
@@ -188,7 +194,7 @@ packages/
   guidelines             REVIEW.md discovery, pattern rules, shared rules sync
   memory                 thread & PR feedback extraction, lifecycle maintenance, norm promotion
   security               deterministic secret scanner + compliance scan
-  review                 planning, batching, multi-pass reviewer, post-processing, Optibot-style rendering
+  review                 planning, batching, review and verification, post-processing, Optibot-style rendering
   agents                 Q&A thread responder, review fixer, CI fixer, dependency bundler, release notes
   integrations           Jira, ClickUp, Notion, and Slack integrations
   insights               cycle time, finding acceptance, contributor & agent metrics

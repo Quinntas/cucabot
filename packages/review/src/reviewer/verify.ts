@@ -2,6 +2,7 @@
 import { sliceLines } from "@cucabot/code-graph";
 import type { ReviewSettings } from "@cucabot/config";
 import { type ChangedFile, renderNumberedDiff } from "@cucabot/github";
+import { type AppliedGuideline, renderGuidelines } from "@cucabot/guidelines";
 import type { Llm } from "@cucabot/llm";
 import { Effect, Option } from "effect";
 import { FixedVerificationResult, type ReviewFinding, ReviewPassResult } from "../finding.ts";
@@ -40,7 +41,7 @@ export const verifyCandidates = <E>(input: {
   readonly candidates: ReadonlyArray<ReviewFinding>;
   readonly files: ReadonlyArray<ChangedFile>;
   readonly sensitivity: ReviewSettings["sensitivity"];
-  readonly guidelines: string;
+  readonly guidelines: ReadonlyArray<AppliedGuideline>;
   readonly memories: string;
   readonly readFile: (path: string) => Effect.Effect<Option.Option<string>, E>;
 }) =>
@@ -94,7 +95,10 @@ export const verifyCandidates = <E>(input: {
             prompt: verificationPrompt({
               title: input.title,
               candidates: batch,
-              guidelines: input.guidelines,
+              guidelines: renderGuidelines(
+                input.guidelines,
+                batch.map(({ finding }) => finding.path),
+              ),
               memories: input.memories,
             }),
           })
