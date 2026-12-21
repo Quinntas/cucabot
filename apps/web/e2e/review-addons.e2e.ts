@@ -422,6 +422,22 @@ test("settings expose merge policy, routing, security, and context tabs", async 
   await openTab("Context & Memory", "Instructions and research");
 });
 
+test("the split suggestion is on by default and its threshold hides when it's off", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.goto(`/${INSTALLATION}/settings`);
+  await page.getByRole("tab", { name: "Routing" }).click();
+  const toggle = page.getByRole("switch", { name: "Suggest splitting large pull requests" });
+  const threshold = page.getByLabel("Suggest a split above this many changed lines");
+  await expect(toggle).toBeChecked();
+  await expect(threshold).toBeVisible();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(threshold).toHaveCount(0);
+  await shot(page, "settings-split-off");
+});
+
 test("integrations list MCP servers and web search", async ({ page }) => {
   await mockApi(page);
   await page.goto(`/${INSTALLATION}/integrations`);

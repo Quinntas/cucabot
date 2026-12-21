@@ -10,6 +10,7 @@ import {
   riskLabel,
   sizeLabel,
   splitSuggestion,
+  splitThreshold,
 } from "../src/index.ts";
 
 const changed = (path: string, additions: number): ChangedFile =>
@@ -122,5 +123,12 @@ describe("reviewers", () => {
     expect(
       renderRoutingComment({ reviewers: [], assigned: [], split: [], changedLines: 10 }),
     ).toBeNull();
+  });
+});
+
+describe("splitThreshold", () => {
+  test("the settings toggle turns the split suggestion on and off", () => {
+    expect(splitThreshold({ splitNudge: true, splitNudgeLines: 1_000 })).toBe(1_000);
+    expect(splitThreshold({ splitNudge: false, splitNudgeLines: 1_000 })).toBe(0);
   });
 });

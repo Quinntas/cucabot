@@ -70,6 +70,12 @@ const areaOf = (path: string): string => {
     : (parts[0] ?? path);
 };
 
+/** Pure: the line count above which a split is suggested; `0` when the suggestion is off. */
+export const splitThreshold = (settings: {
+  readonly splitNudge: boolean;
+  readonly splitNudgeLines: number;
+}): number => (settings.splitNudge ? settings.splitNudgeLines : 0);
+
 /**
  * Pure: how a large PR could be split, by package or top-level directory, largest first.
  * Empty when the PR is under `thresholdLines` or touches a single area.

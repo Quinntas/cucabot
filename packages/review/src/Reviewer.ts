@@ -32,7 +32,7 @@ import { findingFingerprint, matchesPriorFinding, type PriorFindingSummary } fro
 import { addedText, applyReviewLimits, removedFiles, reviewableFiles } from "./plan.ts";
 import { postProcess } from "./postprocess.ts";
 import { assessMergeRisk, decideApproval, reviewSize } from "./policy.ts";
-import { renderRoutingComment, splitSuggestion } from "./routing.ts";
+import { renderRoutingComment, splitSuggestion, splitThreshold } from "./routing.ts";
 import { buildAgentPrompt, buildFixAllPrompt, renderReviewBody } from "./render.ts";
 import { type FindingRow, ReviewStore } from "./ReviewStore.ts";
 import { decideVerdict } from "./verdict.ts";
@@ -438,7 +438,7 @@ export class Reviewer extends Context.Service<
           const routingSection = renderRoutingComment({
             ...routed,
             split: firstReview
-              ? splitSuggestion(scope.success.allFiles, request.config.routing.splitNudgeLines)
+              ? splitSuggestion(scope.success.allFiles, splitThreshold(request.config.routing))
               : [],
             changedLines: reviewSize(scope.success.allFiles).lines,
           });

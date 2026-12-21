@@ -199,6 +199,7 @@ function SettingsForm({
         labels: config.routing.labels,
         reviewers: config.routing.reviewers,
         maxReviewers: config.routing.maxReviewers,
+        splitNudge: config.routing.splitNudge,
         splitNudgeLines: config.routing.splitNudgeLines,
       },
       security: {
@@ -652,16 +653,29 @@ function SettingsForm({
                   <field.NumberField label="Reviewers per pull request" min={1} max={10} />
                 )}
               </form.AppField>
-              <form.AppField name="routing.splitNudgeLines">
+              <form.AppField name="routing.splitNudge">
                 {(field) => (
-                  <field.NumberField
-                    label="Suggest a split above this many changed lines"
-                    min={0}
-                    max={100000}
-                    description="0 turns the suggestion off."
+                  <field.SwitchField
+                    label="Suggest splitting large pull requests"
+                    description="Adds a “Consider splitting this pull request” section to the first review, listing the areas that could ship separately."
                   />
                 )}
               </form.AppField>
+              <form.Subscribe selector={(state) => state.values.routing.splitNudge}>
+                {(splitNudge) =>
+                  splitNudge ? (
+                    <form.AppField name="routing.splitNudgeLines">
+                      {(field) => (
+                        <field.NumberField
+                          label="Suggest a split above this many changed lines"
+                          min={0}
+                          max={100000}
+                        />
+                      )}
+                    </form.AppField>
+                  ) : null
+                }
+              </form.Subscribe>
             </Section>
           </fieldset>
         </TabsContent>
