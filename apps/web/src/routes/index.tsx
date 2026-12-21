@@ -1,4 +1,4 @@
-import { type BillingInterval, BRAND } from "@cucabot/contract";
+import { type BillingInterval, BRAND, contactMailto } from "@cucabot/contract";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
 import {
@@ -221,7 +221,7 @@ function PricingCard({
       <CardFooter>
         {plan.contactSales ? (
           <Button variant="outline" className="w-full" asChild>
-            <a href="mailto:sales@cucabot.com?subject=cucabot%20Business%20Plan">
+            <a href={contactMailto(`${BRAND.displayName} Business plan`)}>
               <Mail className="size-4" aria-hidden />
               Contact sales
             </a>

@@ -1,6 +1,7 @@
 import { queryKeys } from "@cucabot/client";
 import {
   BRAND,
+  contactMailto,
   type InstallationBillingView,
   type InstallationSummary,
   type Me,
@@ -49,6 +50,7 @@ import {
   FolderGit2,
   Gauge,
   LayoutDashboard,
+  LifeBuoy,
   LogOut,
   Network,
   Plug,
@@ -257,6 +259,12 @@ function UserMenu({ me }: { readonly me: Me }) {
           </>
         ) : null}
         <DropdownMenuSeparator />
+        <DropdownMenuItem asChild>
+          <a href={contactMailto(`${BRAND.displayName} support`)}>
+            <LifeBuoy />
+            Contact support
+          </a>
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut />
           Sign out

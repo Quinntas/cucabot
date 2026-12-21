@@ -12,5 +12,6 @@
   "commentMarker": "cucabot",
   "botAlias": "cucabot",
   "url": "https://cucabot.com",
+  "contactEmail": "caioquintassantiago@gmail.com",
   "tagline": "Self-hosted AI code review that knows your codebase."
 }
