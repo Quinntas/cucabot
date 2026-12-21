@@ -166,6 +166,8 @@ export const RoutingSettings = Schema.Struct({
   /** Suggest (comment) or request reviewers who know the changed code. */
   reviewers: ReviewerRouting.pipe(withDefault<typeof ReviewerRouting>("off")),
   maxReviewers: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(withDefault(2)),
+  /** Suggest splitting large PRs into smaller ones on their first review. */
+  splitNudge: Schema.Boolean.pipe(withDefault(true)),
   /** Suggest splitting PRs with more changed lines than this. `0` = off. */
   splitNudgeLines: Limit.pipe(withDefault(1_000)),
 });

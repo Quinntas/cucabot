@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { RepoConfig } from "@cucabot/contract";
+import { Effect, Schema } from "effect";
 import { defaultRepoConfig, mergeLayers, resolveRepoConfig } from "../src/index.ts";
 
 describe("RepoConfig", () => {
@@ -50,5 +51,14 @@ describe("RepoConfig", () => {
       Effect.result(resolveRepoConfig([{ reviews: { maxFiles: -1 } }])),
     );
     expect(negative._tag).toBe("Failure");
+  });
+});
+
+describe("split suggestion setting", () => {
+  test("is on by default and can be turned off", () => {
+    expect(defaultRepoConfig.routing.splitNudge).toBe(true);
+    expect(
+      Schema.decodeUnknownSync(RepoConfig)({ routing: { splitNudge: false } }).routing.splitNudge,
+    ).toBe(false);
   });
 });

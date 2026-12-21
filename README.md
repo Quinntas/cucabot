@@ -359,7 +359,7 @@ Read from the repository's base branch. Overrides org defaults and per-repo dash
     "neverApproveAuthors": ["*[bot]"],
     "maxChangedLines": 400
   },
-  "routing": { "labels": false, "reviewers": "off", "maxReviewers": 2, "splitNudgeLines": 1000 },
+  "routing": { "labels": false, "reviewers": "off", "maxReviewers": 2, "splitNudge": true, "splitNudgeLines": 1000 },
   "security": {
     "dependencies": true,
     "supplyChain": true,
