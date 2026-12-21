@@ -64,15 +64,16 @@ export const revenueSummary = (
       continue;
     }
     paying += 1;
+    // Credited to the plan the installation is on, so each tier's paying count is part of its
+    // installations even when an override moves a paying customer to another tier.
+    if (tier !== undefined) {
+      tier.paying += 1;
+    }
     if (row.status === "past_due") {
       pastDue += 1;
     }
     if (row.cancelAtPeriodEnd) {
       canceling += 1;
-    }
-    const base = tiers.get(resolved.basePlan);
-    if (base !== undefined) {
-      base.paying += 1;
     }
     if (resolved.basePlan === "business") {
       business += 1;
@@ -81,8 +82,8 @@ export const revenueSummary = (
     const monthly = monthlyListPriceUsd(resolved.basePlan, row.billingInterval);
     mrr += monthly;
     selfServePaying += 1;
-    if (base !== undefined) {
-      base.mrrUsd += monthly;
+    if (tier !== undefined) {
+      tier.mrrUsd += monthly;
     }
   }
 

@@ -52,8 +52,12 @@ export const AdminTierRevenue = Schema.Struct({
   tier: PlanTier,
   /** Installations on this effective plan, overrides included. */
   installations: Count,
-  /** Installations paying Polar for this tier (active or past due). */
+  /**
+   * Of those installations, the ones Polar is charging (active or past due), whatever tier they
+   * pay for: a paying customer moved to another tier by an override counts on the tier they are on.
+   */
   paying: Count,
+  /** MRR from this tier's installations. */
   mrrUsd: Schema.Number,
 });
 export type AdminTierRevenue = typeof AdminTierRevenue.Type;

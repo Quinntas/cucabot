@@ -1,0 +1,186 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "2f1c54ff-d80a-480c-9963-8ab1032aec2f",
+  "prevIds": [
+    "018bc45f-55b5-4dab-b8bb-415fa00de1dc",
+    "25ca2b09-8341-4187-8fdb-60639ef77d07"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "session",
+        "session_updated_at_idx"
+      ],
+      "writes": [
+        "s|idx|public.session_updated_at_idx",
+        "n|idx|public.session_updated_at_idx",
+        "e|idx|public.session_updated_at_idx",
+        "n|rel|public.session_updated_at_idx"
+      ],
+      "reads": [
+        "n|tbl|public.session",
+        "n|sch|public",
+        "n|col|public.session.updated_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_runs",
+        "agent_runs_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.agent_runs_created_idx",
+        "n|idx|public.agent_runs_created_idx",
+        "e|idx|public.agent_runs_created_idx",
+        "n|rel|public.agent_runs_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.agent_runs",
+        "n|sch|public",
+        "n|col|public.agent_runs.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "findings",
+        "findings_created_idx"
+      ],
+      "writes": [
+        "s|idx|public.findings_created_idx",
+        "n|idx|public.findings_created_idx",
+        "e|idx|public.findings_created_idx",
+        "n|rel|public.findings_created_idx"
+      ],
+      "reads": [
+        "n|tbl|public.findings",
+        "n|sch|public",
+        "n|col|public.findings.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "pull_requests",
+        "pull_requests_first_review_idx"
+      ],
+      "writes": [
+        "s|idx|public.pull_requests_first_review_idx",
+        "n|idx|public.pull_requests_first_review_idx",
+        "e|idx|public.pull_requests_first_review_idx",
+        "n|rel|public.pull_requests_first_review_idx"
+      ],
+      "reads": [
+        "n|tbl|public.pull_requests",
+        "n|sch|public",
+        "n|col|public.pull_requests.first_review_at"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "session",
+        "name": "session_updated_at_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "updated_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_runs",
+        "name": "agent_runs_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "findings",
+        "name": "findings_created_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "pull_requests",
+        "name": "pull_requests_first_review_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "first_review_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    }
+  ]
+}
