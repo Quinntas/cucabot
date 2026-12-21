@@ -1,12 +1,15 @@
 import { AppConfig, isBillingEnabled } from "@cucabot/config";
-import type {
-  AdminInstallationBillingView,
-  BillingInterval,
-  InstallationBillingView,
-  PaidSelfServeTier,
-  PlanTier,
-  SetPlanOverrideInput,
-  SubscriptionStatus,
+import {
+  BRAND,
+  type AdminInstallationBillingView,
+  type BillingInterval,
+  type BusinessCheckoutView,
+  type CreateBusinessCheckoutInput,
+  type InstallationBillingView,
+  type PaidSelfServeTier,
+  type PlanTier,
+  type SetPlanOverrideInput,
+  type SubscriptionStatus,
 } from "@cucabot/contract";
 import { InvalidInputError, NotFoundError } from "@cucabot/core";
 import {
@@ -21,6 +24,9 @@ import { asc, eq } from "drizzle-orm";
 import { Context, Effect, Layer, Option } from "effect";
 import {
   buildCatalogItems,
+  businessProductMetadata,
+  installationIdFromSubscription,
+  planFromSubscription,
   externalCustomerIdFor,
   matchProductToPlan,
   parseExternalCustomerId,
@@ -89,6 +95,15 @@ export class Billing extends Context.Service<
       headers: Readonly<Record<string, string>>,
     ): Effect.Effect<WebhookResult, BillingWebhookError | BillingError | DbError>;
     listAdminInstallations(): Effect.Effect<ReadonlyArray<AdminInstallationBillingView>, DbError>;
+    /**
+     * Super-admin: creates a private Polar product for one installation's Business deal and a
+     * permanent checkout link for it. The webhook then moves the installation to Business.
+     */
+    createBusinessCheckout(
+      installationId: number,
+      input: CreateBusinessCheckoutInput,
+      operatorEmail: string,
+    ): Effect.Effect<BusinessCheckoutView, BillingError | DbError | NotFoundError>;
     setOverride(
       installationId: number,
       input: SetPlanOverrideInput,
@@ -153,17 +168,9 @@ export class Billing extends Context.Service<
         subscription: PolarSubscription,
       ): Effect.Effect<number | null, DbError> =>
         Effect.gen(function* () {
-          const subMeta = parsePolarMetadata(subscription.metadata);
-          if (subMeta.installationId !== null) {
-            return subMeta.installationId;
-          }
-          const customerMeta = parsePolarMetadata(subscription.customer.metadata);
-          if (customerMeta.installationId !== null) {
-            return customerMeta.installationId;
-          }
-          const fromExternal = parseExternalCustomerId(subscription.customer.external_id);
-          if (fromExternal !== null) {
-            return fromExternal;
+          const fromMetadata = installationIdFromSubscription(subscription);
+          if (fromMetadata !== null) {
+            return fromMetadata;
           }
           const bySub = yield* db
             .select({ installationId: installationBilling.installationId })
@@ -228,12 +235,9 @@ export class Billing extends Context.Service<
             return installationId;
           }
 
-          const productMeta = parsePolarMetadata(subscription.product.metadata);
-          const subMeta = parsePolarMetadata(subscription.metadata);
+          const plan = planFromSubscription(subscription, products, existing?.plan);
+          const tier: PlanTier = plan.tier;
           const matchedProduct = matchProductToPlan(products, subscription.product_id);
-
-          const tier: PlanTier =
-            subMeta.plan ?? productMeta.plan ?? matchedProduct?.tier ?? existing?.plan ?? "plus";
           const interval =
             normalizeInterval(subscription.recurring_interval) ??
             matchedProduct?.interval ??
@@ -241,14 +245,8 @@ export class Billing extends Context.Service<
             null;
           const status = normalizePolarStatus(subscription.status, revoked);
 
-          const mergedPolarFeatures = {
-            ...productMeta.features,
-            ...subMeta.features,
-          };
-          const mergedPolarLimits = {
-            ...productMeta.limits,
-            ...subMeta.limits,
-          };
+          const mergedPolarFeatures = plan.features;
+          const mergedPolarLimits = plan.limits;
 
           const currentPeriodStart = parseIsoDate(subscription.current_period_start);
           const currentPeriodEnd = parseIsoDate(subscription.current_period_end);
@@ -459,6 +457,12 @@ export class Billing extends Context.Service<
             billingInterval: data.resolved.billingInterval,
             polarCustomerId: data.row?.polarCustomerId ?? null,
             polarSubscriptionId: data.row?.polarSubscriptionId ?? null,
+            polarSubscriptionUrl:
+              data.row?.polarSubscriptionId === null || data.row?.polarSubscriptionId === undefined
+                ? null
+                : Option.getOrNull(
+                    yield* polar.subscriptionDashboardUrl(data.row.polarSubscriptionId),
+                  ),
             currentPeriodEnd: data.resolved.currentPeriodEnd?.toISOString() ?? null,
             cancelAtPeriodEnd: data.resolved.cancelAtPeriodEnd,
             override: data.resolved.override,
@@ -476,6 +480,48 @@ export class Billing extends Context.Service<
             .orderBy(asc(installations.accountLogin))
             .pipe(Effect.mapError(dbError));
           return yield* Effect.forEach(rows, toAdminView, { concurrency: 4 });
+        });
+
+      const createBusinessCheckout = (
+        installationId: number,
+        input: CreateBusinessCheckoutInput,
+        operatorEmail: string,
+      ) =>
+        Effect.gen(function* () {
+          if (!billingEnabled) {
+            return yield* new BillingError({
+              message: "Billing is disabled in self-hosted mode.",
+            });
+          }
+          const installation = yield* findInstallation(installationId);
+          if (Option.isNone(installation)) {
+            return yield* new NotFoundError({ entity: "installation", id: String(installationId) });
+          }
+          const login = installation.value.accountLogin;
+          const metadata = businessProductMetadata(
+            installationId,
+            sanitizePartialLimits(input.limits),
+          );
+          const product = yield* polar.createPrivateProduct({
+            name: `${BRAND.displayName} Business – ${login}`,
+            description: `${BRAND.displayName} Business for ${login} (installation #${installationId}).`,
+            priceCents: input.priceCents,
+            interval: input.interval,
+            trialDays: input.trialDays,
+            metadata,
+          });
+          const baseUrl = billingUrlFor(appConfig.publicUrl, installationId);
+          const link = yield* polar.createCheckoutLink({
+            productId: product.id,
+            label: `Business – ${login}`,
+            metadata: { installationId: String(installationId) },
+            successUrl: `${baseUrl}?checkout=success&checkout_id={CHECKOUT_ID}`,
+            returnUrl: baseUrl,
+          });
+          yield* Effect.logInfo(
+            `${operatorEmail} created Business checkout ${link.id} (product ${product.id}) for installation ${installationId}`,
+          );
+          return { url: link.url, productId: product.id, productName: product.name };
         });
 
       const setOverride = (
@@ -576,6 +622,7 @@ export class Billing extends Context.Service<
         reconcileCheckout,
         handleWebhook,
         listAdminInstallations,
+        createBusinessCheckout,
         setOverride,
         clearOverride,
       });

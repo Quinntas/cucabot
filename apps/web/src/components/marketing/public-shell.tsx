@@ -1,4 +1,4 @@
-import { BRAND } from "@cucabot/contract";
+import { BRAND, contactMailto } from "@cucabot/contract";
 import { Button } from "@cucabot/ui/components/button";
 import { type Theme, useTheme } from "@cucabot/ui/hooks/use-theme";
 import { Link, useRouterState } from "@tanstack/react-router";
@@ -240,6 +240,14 @@ export function PublicFooter() {
                 <Link to="/app" className="transition-colors hover:text-foreground">
                   Open dashboard
                 </Link>
+              </li>
+              <li>
+                <a
+                  href={contactMailto(`${BRAND.displayName} support`)}
+                  className="transition-colors hover:text-foreground"
+                >
+                  Support
+                </a>
               </li>
             </ul>
           </div>

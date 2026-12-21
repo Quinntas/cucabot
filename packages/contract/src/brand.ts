@@ -15,12 +15,20 @@ export const BrandConfig = Schema.Struct({
   commentMarker: Schema.NonEmptyString,
   botAlias: Schema.NonEmptyString,
   url: Schema.NonEmptyString,
+  /** Where "Contact sales" and "Support" links send people. */
+  contactEmail: Schema.NonEmptyString,
   tagline: Schema.NonEmptyString,
 });
 export type BrandConfig = typeof BrandConfig.Type;
 
 /** Single source of truth for product, CLI, env, token, and skill names (from `brand.config.json`). */
 export const BRAND: BrandConfig = Schema.decodeUnknownSync(BrandConfig)(rawBrand);
+
+/** `mailto:` link to the contact address, with an optional subject line. */
+export const contactMailto = (subject?: string, brand: BrandConfig = BRAND): string =>
+  subject === undefined
+    ? `mailto:${brand.contactEmail}`
+    : `mailto:${brand.contactEmail}?subject=${encodeURIComponent(subject)}`;
 
 export const CLI_VERSION = "0.1.0";
 

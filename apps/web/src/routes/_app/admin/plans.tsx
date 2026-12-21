@@ -31,13 +31,15 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowLeft, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ArrowLeft, ExternalLink, Link2, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { PlanTierBadge } from "#components/billing-banner";
+import { CopySnippet } from "#components/copy-snippet";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
 import { Page, PageHeader } from "#components/page";
 import { EmptyState, PageSkeleton } from "#components/states";
+import { dollarsToCents } from "#lib/money";
 
 export const Route = createFileRoute("/_app/admin/plans")({
   head: () => ({ meta: [{ title: "Plan Overrides · Admin · cucabot" }] }),
@@ -63,19 +65,98 @@ const limitDraftFor = (custom: PartialPlanLimits, key: PlanLimitKey): LimitDraft
   return { mode: "custom", value: String(value) };
 };
 
-const initLimitDrafts = (row: AdminInstallationBillingView): Record<PlanLimitKey, LimitDraft> => {
-  const custom = row.override?.customLimits ?? {};
-  return {
-    maxEnabledRepos: limitDraftFor(custom, "maxEnabledRepos"),
-    maxMembers: limitDraftFor(custom, "maxMembers"),
-    reviewsPerMonth: limitDraftFor(custom, "reviewsPerMonth"),
-    agentRunsPerMonth: limitDraftFor(custom, "agentRunsPerMonth"),
-    insightsHistoryDays: limitDraftFor(custom, "insightsHistoryDays"),
-    maxCustomGuidelines: limitDraftFor(custom, "maxCustomGuidelines"),
-    maxFilesPerReview: limitDraftFor(custom, "maxFilesPerReview"),
-    hostedModelRunsPerMonth: limitDraftFor(custom, "hostedModelRunsPerMonth"),
-  };
+const limitDraftsFrom = (custom: PartialPlanLimits): Record<PlanLimitKey, LimitDraft> => ({
+  maxEnabledRepos: limitDraftFor(custom, "maxEnabledRepos"),
+  maxMembers: limitDraftFor(custom, "maxMembers"),
+  reviewsPerMonth: limitDraftFor(custom, "reviewsPerMonth"),
+  agentRunsPerMonth: limitDraftFor(custom, "agentRunsPerMonth"),
+  insightsHistoryDays: limitDraftFor(custom, "insightsHistoryDays"),
+  maxCustomGuidelines: limitDraftFor(custom, "maxCustomGuidelines"),
+  maxFilesPerReview: limitDraftFor(custom, "maxFilesPerReview"),
+  hostedModelRunsPerMonth: limitDraftFor(custom, "hostedModelRunsPerMonth"),
+});
+
+const initLimitDrafts = (row: AdminInstallationBillingView): Record<PlanLimitKey, LimitDraft> =>
+  limitDraftsFrom(row.override?.customLimits ?? {});
+
+const emptyLimitDrafts = (): Record<PlanLimitKey, LimitDraft> => limitDraftsFrom({});
+
+/** Throws on a custom value that isn't a non-negative integer. */
+const limitsFromDrafts = (
+  drafts: Record<PlanLimitKey, LimitDraft>,
+): Partial<Record<PlanLimitKey, number | null>> => {
+  const limits: Partial<Record<PlanLimitKey, number | null>> = {};
+  for (const key of PLAN_LIMIT_KEYS) {
+    const draft = drafts[key];
+    if (draft.mode === "unlimited") {
+      limits[key] = null;
+    } else if (draft.mode === "custom") {
+      const parsed = Number.parseInt(draft.value, 10);
+      if (!Number.isSafeInteger(parsed) || parsed < 0) {
+        throw new Error(`Enter a valid non-negative integer for ${key}`);
+      }
+      limits[key] = parsed;
+    }
+  }
+  return limits;
 };
+
+function LimitDraftFields({
+  drafts,
+  onChange,
+}: {
+  readonly drafts: Record<PlanLimitKey, LimitDraft>;
+  readonly onChange: (
+    update: (prev: Record<PlanLimitKey, LimitDraft>) => Record<PlanLimitKey, LimitDraft>,
+  ) => void;
+}) {
+  return (
+    <div className="grid gap-2">
+      {PLAN_LIMIT_KEYS.map((key) => {
+        const draft = drafts[key];
+        return (
+          <div
+            key={key}
+            className="grid grid-cols-[1fr_140px_110px] items-center gap-2 rounded-md border px-3 py-2"
+          >
+            <span className="font-mono text-xs">{key}</span>
+            <Select
+              value={draft.mode}
+              onValueChange={(mode) => {
+                if (mode === "inherit" || mode === "unlimited" || mode === "custom") {
+                  onChange((prev) => ({ ...prev, [key]: { ...prev[key], mode } }));
+                }
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={`${key} limit`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="inherit">Inherit</SelectItem>
+                <SelectItem value="unlimited">Unlimited</SelectItem>
+                <SelectItem value="custom">Custom</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
+              type="number"
+              aria-label={`${key} value`}
+              min={0}
+              disabled={draft.mode !== "custom"}
+              value={draft.value}
+              placeholder="—"
+              onChange={(event) =>
+                onChange((prev) => ({
+                  ...prev,
+                  [key]: { ...prev[key], value: event.target.value },
+                }))
+              }
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 const featureModeFor = (custom: PartialPlanFeatures, key: PlanFeatureKey): FeatureMode => {
   if (!Object.hasOwn(custom, key)) {
@@ -130,19 +211,7 @@ function OverrideDialog({
 
   const save = useMutation({
     mutationFn: async () => {
-      const customLimits: Partial<Record<PlanLimitKey, number | null>> = {};
-      for (const key of PLAN_LIMIT_KEYS) {
-        const draft = limitDrafts[key];
-        if (draft.mode === "unlimited") {
-          customLimits[key] = null;
-        } else if (draft.mode === "custom") {
-          const parsed = Number.parseInt(draft.value, 10);
-          if (!Number.isSafeInteger(parsed) || parsed < 0) {
-            throw new Error(`Enter a valid non-negative integer for ${key}`);
-          }
-          customLimits[key] = parsed;
-        }
-      }
+      const customLimits = limitsFromDrafts(limitDrafts);
       const customFeatures: Partial<Record<PlanFeatureKey, boolean>> = {};
       for (const key of PLAN_FEATURE_KEYS) {
         const mode = featureDrafts[key];
@@ -232,52 +301,7 @@ function OverrideDialog({
 
           <div className="space-y-2">
             <div className="text-sm font-medium">Custom limits</div>
-            <div className="grid gap-2">
-              {PLAN_LIMIT_KEYS.map((key) => {
-                const draft = limitDrafts[key];
-                return (
-                  <div
-                    key={key}
-                    className="grid grid-cols-[1fr_140px_110px] items-center gap-2 rounded-md border px-3 py-2"
-                  >
-                    <span className="font-mono text-xs">{key}</span>
-                    <Select
-                      value={draft.mode}
-                      onValueChange={(mode) => {
-                        if (mode === "inherit" || mode === "unlimited" || mode === "custom") {
-                          setLimitDrafts((prev) => ({
-                            ...prev,
-                            [key]: { ...prev[key], mode },
-                          }));
-                        }
-                      }}
-                    >
-                      <SelectTrigger size="sm">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="inherit">Inherit</SelectItem>
-                        <SelectItem value="unlimited">Unlimited</SelectItem>
-                        <SelectItem value="custom">Custom</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <Input
-                      type="number"
-                      min={0}
-                      disabled={draft.mode !== "custom"}
-                      value={draft.value}
-                      placeholder="—"
-                      onChange={(event) =>
-                        setLimitDrafts((prev) => ({
-                          ...prev,
-                          [key]: { ...prev[key], value: event.target.value },
-                        }))
-                      }
-                    />
-                  </div>
-                );
-              })}
-            </div>
+            <LimitDraftFields drafts={limitDrafts} onChange={setLimitDrafts} />
           </div>
 
           <div className="space-y-2">
@@ -336,9 +360,168 @@ function OverrideDialog({
   );
 }
 
+function PolarSubscriptionLink({ row }: { readonly row: AdminInstallationBillingView }) {
+  if (row.polarSubscriptionUrl === null) {
+    return null;
+  }
+  return (
+    <a
+      href={row.polarSubscriptionUrl}
+      target="_blank"
+      rel="noreferrer"
+      className="inline-flex items-center gap-1 text-xs text-link underline-offset-4 hover:underline"
+    >
+      View in Polar
+      <ExternalLink className="size-3" aria-hidden />
+    </a>
+  );
+}
+
+function BusinessCheckoutDialog({
+  row,
+  onClose,
+}: {
+  readonly row: AdminInstallationBillingView;
+  readonly onClose: () => void;
+}) {
+  const { api } = Route.useRouteContext();
+  const [price, setPrice] = useState("");
+  const [interval, setBillingInterval] = useState<"month" | "year">("year");
+  const [trialDays, setTrialDays] = useState("");
+  const [limitDrafts, setLimitDrafts] = useState(emptyLimitDrafts);
+
+  const create = useMutation({
+    mutationFn: () => {
+      const priceCents = dollarsToCents(price);
+      if (priceCents === null || priceCents < 50) {
+        throw new Error("Enter a price of at least $0.50");
+      }
+      const trial = trialDays.trim() === "" ? null : Number.parseInt(trialDays, 10);
+      if (trial !== null && (!Number.isSafeInteger(trial) || trial < 1)) {
+        throw new Error("Trial days must be a whole number of at least 1");
+      }
+      return api.createBusinessCheckout(row.installationId, {
+        priceCents,
+        interval,
+        trialDays: trial,
+        limits: limitsFromDrafts(limitDrafts),
+      });
+    },
+    onSuccess: (result) => toast.success(`Created ${result.productName}`),
+    onError: (error) => toast.error(error.message),
+  });
+
+  const hasSubscription = row.polarSubscriptionId !== null && row.status !== "free";
+
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Business checkout link · {row.accountLogin}</DialogTitle>
+          <DialogDescription>
+            Creates a private Polar product for installation #{row.installationId} and a permanent
+            checkout link to send them. Once they pay, the installation moves to Business and
+            renews, retries failed payments and cancels through Polar like Plus and Pro.
+          </DialogDescription>
+        </DialogHeader>
+
+        {hasSubscription ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm">
+            <span>
+              Already subscribed: <PlanTierBadge tier={row.basePlan} /> ({row.status}
+              {row.billingInterval === null ? "" : `, ${row.billingInterval}ly`})
+            </span>
+            <PolarSubscriptionLink row={row} />
+          </div>
+        ) : null}
+
+        {create.data === undefined ? (
+          <div className="space-y-6 py-2">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="business-price">Price (USD)</Label>
+                <Input
+                  id="business-price"
+                  inputMode="decimal"
+                  value={price}
+                  onChange={(event) => setPrice(event.target.value)}
+                  placeholder="6000"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Billed every</Label>
+                <Select
+                  value={interval}
+                  onValueChange={(value) => {
+                    if (value === "month" || value === "year") {
+                      setBillingInterval(value);
+                    }
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="month">Month</SelectItem>
+                    <SelectItem value="year">Year</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="business-trial">Trial days (optional)</Label>
+                <Input
+                  id="business-trial"
+                  type="number"
+                  min={1}
+                  value={trialDays}
+                  onChange={(event) => setTrialDays(event.target.value)}
+                  placeholder="None"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-sm font-medium">Limits</div>
+              <p className="text-xs text-muted-foreground">
+                Business is unlimited by default. Limits set here are stored on the Polar product,
+                so they follow the subscription.
+              </p>
+              <LimitDraftFields drafts={limitDrafts} onChange={setLimitDrafts} />
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3 py-2">
+            <CopySnippet label="Checkout link" command={create.data.url} />
+            <p className="text-xs text-muted-foreground">
+              Send this link to {row.accountLogin}. It doesn't expire. The product{" "}
+              <span className="font-medium">{create.data.productName}</span> is private, so it only
+              shows up through this link.
+            </p>
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            {create.data === undefined ? "Cancel" : "Done"}
+          </Button>
+          {create.data === undefined ? (
+            <Button type="button" disabled={create.isPending} onClick={() => create.mutate()}>
+              <Link2 className="size-3.5" />
+              Create checkout link
+            </Button>
+          ) : null}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 const planColumn = createColumnHelper<DataTableFeatures, AdminInstallationBillingView>();
 
-const planColumns = (onEdit: (row: AdminInstallationBillingView) => void) =>
+const planColumns = (
+  onEdit: (row: AdminInstallationBillingView) => void,
+  onBusiness: (row: AdminInstallationBillingView) => void,
+) =>
   planColumn.columns([
     planColumn.display({
       id: "installation",
@@ -356,9 +539,10 @@ const planColumns = (onEdit: (row: AdminInstallationBillingView) => void) =>
       id: "basePlan",
       header: "Polar base",
       cell: ({ row: { original: row } }) => (
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <PlanTierBadge tier={row.basePlan} />
           <span className="text-xs text-muted-foreground">{row.status}</span>
+          <PolarSubscriptionLink row={row} />
         </div>
       ),
     }),
@@ -394,7 +578,11 @@ const planColumns = (onEdit: (row: AdminInstallationBillingView) => void) =>
       id: "actions",
       header: () => <div className="text-right">Actions</div>,
       cell: ({ row }) => (
-        <div className="text-right">
+        <div className="flex justify-end gap-2">
+          <Button size="sm" variant="outline" onClick={() => onBusiness(row.original)}>
+            <Link2 className="size-3.5" />
+            Business link
+          </Button>
           <Button size="sm" variant="outline" onClick={() => onEdit(row.original)}>
             <SlidersHorizontal className="size-3.5" />
             Edit overrides
@@ -408,6 +596,7 @@ function AdminPlansPage() {
   const { me, queries } = Route.useRouteContext();
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<AdminInstallationBillingView | null>(null);
+  const [selling, setSelling] = useState<AdminInstallationBillingView | null>(null);
 
   const query = useQuery({
     ...queries.adminInstallations(),
@@ -426,7 +615,7 @@ function AdminPlansPage() {
     );
   }, [query.data, search]);
 
-  const columns = useMemo(() => planColumns(setEditing), []);
+  const columns = useMemo(() => planColumns(setEditing, setSelling), []);
 
   if (me.isSuperAdmin !== true) {
     return (
@@ -490,6 +679,9 @@ function AdminPlansPage() {
         }
       />
       {editing === null ? null : <OverrideDialog row={editing} onClose={() => setEditing(null)} />}
+      {selling === null ? null : (
+        <BusinessCheckoutDialog row={selling} onClose={() => setSelling(null)} />
+      )}
     </Page>
   );
 }

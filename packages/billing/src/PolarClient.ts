@@ -17,6 +17,23 @@ export interface CreatePolarCheckoutInput {
   readonly returnUrl: string;
 }
 
+export interface CreatePolarProductInput {
+  readonly name: string;
+  readonly description: string;
+  readonly priceCents: number;
+  readonly interval: "month" | "year";
+  readonly trialDays: number | null;
+  readonly metadata: Readonly<Record<string, string | number>>;
+}
+
+export interface CreatePolarCheckoutLinkInput {
+  readonly productId: string;
+  readonly label: string;
+  readonly metadata: Readonly<Record<string, string | number>>;
+  readonly successUrl: string;
+  readonly returnUrl: string;
+}
+
 export interface CreatePolarPortalInput {
   readonly polarCustomerId: string | null;
   readonly externalCustomerId: string;
@@ -35,6 +52,16 @@ export class PolarClient extends Context.Service<
       input: CreatePolarCheckoutInput,
     ): Effect.Effect<{ readonly url: string }, BillingError>;
     getCheckout(checkoutId: string): Effect.Effect<PolarCheckout, BillingError>;
+    /** Creates a private recurring product: it can only be bought through a link. */
+    createPrivateProduct(
+      input: CreatePolarProductInput,
+    ): Effect.Effect<{ readonly id: string; readonly name: string }, BillingError>;
+    /** A permanent checkout URL (sessions behind it are created on each visit). */
+    createCheckoutLink(
+      input: CreatePolarCheckoutLinkInput,
+    ): Effect.Effect<{ readonly id: string; readonly url: string }, BillingError>;
+    /** Polar dashboard page for a subscription, or none when the organization can't be read. */
+    subscriptionDashboardUrl(subscriptionId: string): Effect.Effect<Option.Option<string>>;
     getSubscription(subscriptionId: string): Effect.Effect<PolarSubscription, BillingError>;
     createPortalSession(
       input: CreatePolarPortalInput,
@@ -99,6 +126,70 @@ export class PolarClient extends Context.Service<
           });
         });
 
+      const createPrivateProduct = (input: CreatePolarProductInput) =>
+        Effect.gen(function* () {
+          const polar = yield* getClient();
+          const product = yield* Effect.tryPromise({
+            try: () =>
+              polar.products.create({
+                name: input.name,
+                description: input.description,
+                visibility: "private",
+                recurring_interval: input.interval,
+                recurring_interval_count: 1,
+                prices: [
+                  { amount_type: "fixed", price_amount: input.priceCents, price_currency: "usd" },
+                ],
+                metadata: { ...input.metadata },
+                ...(input.trialDays === null
+                  ? {}
+                  : { trial_interval: "day" as const, trial_interval_count: input.trialDays }),
+              }),
+            catch: toBillingError("Failed to create Polar product"),
+          });
+          return { id: product.id, name: product.name };
+        });
+
+      const createCheckoutLink = (input: CreatePolarCheckoutLinkInput) =>
+        Effect.gen(function* () {
+          const polar = yield* getClient();
+          const link = yield* Effect.tryPromise({
+            try: () =>
+              polar.checkoutLinks.create({
+                payment_processor: "stripe",
+                products: [input.productId],
+                label: input.label,
+                metadata: { ...input.metadata },
+                success_url: input.successUrl,
+                return_url: input.returnUrl,
+              }),
+            catch: toBillingError("Failed to create Polar checkout link"),
+          });
+          return { id: link.id, url: link.url };
+        });
+
+      let cachedSlug: string | null = null;
+      const subscriptionDashboardUrl = (subscriptionId: string) =>
+        Effect.gen(function* () {
+          if (cachedSlug === null) {
+            const polar = yield* getClient();
+            const page = yield* Effect.tryPromise({
+              try: () => polar.organizations.list({ limit: 1 }),
+              catch: toBillingError("Failed to read the Polar organization"),
+            });
+            const slug = page.items[0]?.slug;
+            if (slug === undefined) {
+              return Option.none<string>();
+            }
+            cachedSlug = slug;
+          }
+          const host =
+            billing?.polarServer === "sandbox" ? "https://sandbox.polar.sh" : "https://polar.sh";
+          return Option.some(
+            `${host}/dashboard/${cachedSlug}/sales/subscriptions/${encodeURIComponent(subscriptionId)}`,
+          );
+        }).pipe(Effect.orElseSucceed(() => Option.none<string>()));
+
       const getSubscription = (subscriptionId: string) =>
         Effect.gen(function* () {
           const polar = yield* getClient();
@@ -147,6 +238,9 @@ export class PolarClient extends Context.Service<
       return PolarClient.of({
         createCheckout,
         getCheckout,
+        createPrivateProduct,
+        createCheckoutLink,
+        subscriptionDashboardUrl,
         getSubscription,
         createPortalSession,
         verifyWebhook,

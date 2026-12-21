@@ -392,6 +392,73 @@ export const parsePolarMetadata = (
   };
 };
 
+/** The parts of a Polar subscription the webhook reads metadata from. */
+export interface PolarSubscriptionMetadataSource {
+  readonly metadata: Readonly<Record<string, unknown>> | null | undefined;
+  readonly product_id: string;
+  readonly product: { readonly metadata: Readonly<Record<string, unknown>> | null | undefined };
+  readonly customer: {
+    readonly metadata: Readonly<Record<string, unknown>> | null | undefined;
+    readonly external_id?: string | null | undefined;
+  };
+}
+
+/**
+ * Pure: the installation a subscription belongs to, from metadata alone. Checked in order:
+ * subscription metadata, product metadata (private Business products carry it), customer
+ * metadata, then a customer `external_id` of the form `inst_<id>`.
+ */
+export const installationIdFromSubscription = (
+  subscription: PolarSubscriptionMetadataSource,
+): number | null =>
+  parsePolarMetadata(subscription.metadata).installationId ??
+  parsePolarMetadata(subscription.product.metadata).installationId ??
+  parsePolarMetadata(subscription.customer.metadata).installationId ??
+  parseExternalCustomerId(subscription.customer.external_id);
+
+export interface SubscriptionPlan {
+  readonly tier: PlanTier;
+  readonly features: PartialPlanFeatures;
+  readonly limits: PartialPlanLimits;
+}
+
+/** Pure: tier and metadata overrides for a subscription; subscription metadata wins over product. */
+export const planFromSubscription = (
+  subscription: PolarSubscriptionMetadataSource,
+  products: PolarProductIds | undefined,
+  existingPlan: PlanTier | undefined,
+): SubscriptionPlan => {
+  const productMeta = parsePolarMetadata(subscription.product.metadata);
+  const subMeta = parsePolarMetadata(subscription.metadata);
+  const matched = matchProductToPlan(products, subscription.product_id);
+  return {
+    tier: subMeta.plan ?? productMeta.plan ?? matched?.tier ?? existingPlan ?? "plus",
+    features: { ...productMeta.features, ...subMeta.features },
+    limits: { ...productMeta.limits, ...subMeta.limits },
+  };
+};
+
+/**
+ * Pure: metadata for a private Business product sold to one installation. Polar keys are at most
+ * 40 characters, and values are strings or numbers, so "unlimited" stands for `null`.
+ */
+export const businessProductMetadata = (
+  installationId: number,
+  limits: PartialPlanLimits,
+): Readonly<Record<string, string | number>> => {
+  const out: Record<string, string | number> = {
+    plan: "business",
+    installationId: String(installationId),
+  };
+  for (const key of PLAN_LIMIT_KEYS) {
+    const value = limits[key];
+    if (value !== undefined) {
+      out[`limit_${key}`] = value === null ? "unlimited" : value;
+    }
+  }
+  return out;
+};
+
 export interface ResolvedPlanState {
   readonly billingMode: BillingMode;
   readonly basePlan: PlanTier;

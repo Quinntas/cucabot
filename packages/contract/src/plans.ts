@@ -216,6 +216,8 @@ export const AdminInstallationBillingView = Schema.Struct({
   billingInterval: Nullable(BillingInterval),
   polarCustomerId: Nullable(Schema.String),
   polarSubscriptionId: Nullable(Schema.String),
+  /** The subscription in the Polar dashboard, when it can be linked. */
+  polarSubscriptionUrl: Nullable(Schema.String),
   currentPeriodEnd: Nullable(Timestamp),
   cancelAtPeriodEnd: Schema.Boolean,
   override: Nullable(PlanOverrideView),
@@ -224,6 +226,23 @@ export const AdminInstallationBillingView = Schema.Struct({
   usage: BillingUsageView,
 });
 export type AdminInstallationBillingView = typeof AdminInstallationBillingView.Type;
+
+/** A super-admin's custom Business deal for one installation, sold through Polar. */
+export const CreateBusinessCheckoutInput = Schema.Struct({
+  /** Whole US cents; Polar's minimum is 50. */
+  priceCents: Schema.Int.check(Schema.isGreaterThanOrEqualTo(50)),
+  interval: BillingInterval,
+  trialDays: Nullable(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  limits: PartialPlanLimits,
+});
+export type CreateBusinessCheckoutInput = typeof CreateBusinessCheckoutInput.Type;
+
+export const BusinessCheckoutView = Schema.Struct({
+  url: Schema.String,
+  productId: Schema.String,
+  productName: Schema.String,
+});
+export type BusinessCheckoutView = typeof BusinessCheckoutView.Type;
 
 export const PlanErrorCode = Schema.Literals([
   "PLAN_FEATURE_LOCKED",
