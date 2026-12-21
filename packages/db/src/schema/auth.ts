@@ -27,7 +27,11 @@ export const session = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (table) => [index("session_user_id_idx").on(table.userId)],
+  (table) => [
+    index("session_user_id_idx").on(table.userId),
+    // Active users: sessions touched within a window.
+    index("session_updated_at_idx").on(table.updatedAt),
+  ],
 );
 
 export const account = pgTable(

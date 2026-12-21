@@ -44,6 +44,7 @@ export const pullRequests = pgTable(
   (table) => [
     primaryKey({ columns: [table.repoId, table.number] }),
     index("pull_requests_installation_idx").on(table.installationId, table.openedAt),
+    index("pull_requests_first_review_idx").on(table.firstReviewAt),
   ],
 );
 
@@ -77,6 +78,7 @@ export const findings = pgTable(
     index("findings_pr_idx").on(table.repoId, table.prNumber),
     index("findings_fingerprint_idx").on(table.repoId, table.fingerprint),
     index("findings_comment_idx").on(table.commentId),
+    index("findings_created_idx").on(table.createdAt),
   ],
 );
 
@@ -153,5 +155,9 @@ export const agentRuns = pgTable(
     durationMillis: integer("duration_ms").notNull().default(0),
     createdAt: createdAt(),
   },
-  (table) => [index("agent_runs_installation_idx").on(table.installationId, table.createdAt)],
+  (table) => [
+    index("agent_runs_installation_idx").on(table.installationId, table.createdAt),
+    // Company-wide windows across every installation (admin metrics, operator metrics).
+    index("agent_runs_created_idx").on(table.createdAt),
+  ],
 );

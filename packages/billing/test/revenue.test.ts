@@ -89,6 +89,35 @@ describe("revenue summary", () => {
     expect(tier(summary, "business")).toMatchObject({ installations: 1, paying: 1, mrrUsd: 0 });
   });
 
+  test("a paying customer moved by an override counts on the plan they are on", () => {
+    const summary = revenueSummary(
+      [
+        makeRow({
+          plan: "pro",
+          status: "active",
+          billingInterval: "month",
+          planOverride: "business",
+          overrideNote: "Upgraded for a pilot",
+        }),
+      ],
+      1,
+      now,
+      true,
+    );
+    expect(tier(summary, "pro")).toEqual({ tier: "pro", installations: 0, paying: 0, mrrUsd: 0 });
+    expect(tier(summary, "business")).toEqual({
+      tier: "business",
+      installations: 1,
+      paying: 1,
+      mrrUsd: 199,
+    });
+    // Every tier's paying installations are part of its installations.
+    for (const entry of summary.byTier) {
+      expect(entry.paying).toBeLessThanOrEqual(entry.installations);
+    }
+    expect(summary.mrrUsd).toBe(199);
+  });
+
   test("an expired override falls back to the paid plan", () => {
     const summary = revenueSummary(
       [

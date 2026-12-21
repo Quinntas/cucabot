@@ -115,8 +115,8 @@ const planMixOrder = (item: { readonly dataKey?: unknown }): number =>
   Object.keys(planMixConfig).indexOf(String(item.dataKey));
 
 /**
- * Stacked horizontal bars: installations on each effective plan, split into those paying
- * Polar for it and the rest (trials, overrides, Free).
+ * Stacked horizontal bars: installations on each effective plan, split into those Polar is
+ * charging and the rest (trials, overrides, Free).
  */
 export function PlanMixChart({
   byTier,
@@ -125,8 +125,8 @@ export function PlanMixChart({
 }) {
   const data = byTier.map((entry) => ({
     tier: TIER_DISPLAY[entry.tier],
-    paying: Math.min(entry.paying, entry.installations),
-    notPaying: Math.max(0, entry.installations - entry.paying),
+    paying: entry.paying,
+    notPaying: entry.installations - entry.paying,
   }));
   return (
     <ChartContainer config={planMixConfig} className="h-52 w-full">
