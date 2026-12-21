@@ -1,10 +1,12 @@
 import { formatTimestamp, queryKeys } from "@cucabot/client";
-import type {
-  BillingInterval,
-  PaidSelfServeTier,
-  PlanCatalogItem,
-  PlanFeatureKey,
-  PlanLimits,
+import {
+  type BillingInterval,
+  BRAND,
+  contactMailto,
+  type PaidSelfServeTier,
+  type PlanCatalogItem,
+  type PlanFeatureKey,
+  type PlanLimits,
 } from "@cucabot/contract";
 import { Alert, AlertDescription, AlertTitle } from "@cucabot/ui/components/alert";
 import { Badge } from "@cucabot/ui/components/badge";
@@ -214,7 +216,7 @@ function PlanCard({
         {item.contactSales ? (
           <Button variant="outline" className="w-full" asChild>
             <a
-              href={salesUrl ?? "mailto:sales@cucabot.com?subject=Cucabot%20Business%20Plan"}
+              href={salesUrl ?? contactMailto(`${BRAND.displayName} Business plan`)}
               target="_blank"
               rel="noreferrer"
             >
