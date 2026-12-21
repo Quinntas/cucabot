@@ -3,5 +3,6 @@
   "version": "0.1.0",
   "description": "cucabot CLI skill — Self-hosted AI code review that knows your codebase.",
   "repository": "https://github.com/Quinntas/cucabot",
+  "license": "FSL-1.1-ALv2",
   "skills": "./skills/cucabot"
 }

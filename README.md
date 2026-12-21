@@ -419,3 +419,11 @@ bun run brand:sync     # sync brand.config.json to generated manifests & skill
 bun run db:generate    # generate Drizzle SQL migration after schema changes
 TEST_DATABASE_URL=postgres://… bun test   # include Postgres integration tests
 ```
+
+## License
+
+cucabot is released under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE.md) (FSL-1.1-ALv2).
+
+- **Free to use:** read, modify, and self-host it for your own team or company, for education or research, or while providing professional services to a licensee.
+- **Not allowed:** offering it, or something substantially similar built from it, as a commercial product or hosted service that competes with cucabot.
+- **Becomes Apache 2.0:** each version is also licensed under Apache 2.0 two years after it is released.
