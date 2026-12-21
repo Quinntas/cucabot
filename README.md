@@ -1,10 +1,30 @@
 # cucabot
 
-A self-hosted AI code reviewer for GitHub. Bring your own model key, sign in with your
-GitHub (GitHub Models) or Google (Vertex AI) account, or connect your ChatGPT Plus/Pro plan. It reviews pull requests with a
-tree-sitter code graph of the repository, learns durable conventions from resolved review threads
-and merged PRs, fixes failing CI, answers questions in PR threads, and ships with a thin Bun CLI
-and Agent Skill.
+**AI code review for GitHub that knows your codebase.** cucabot reviews every pull request with a
+code graph of your repository, learns your team's conventions from resolved review threads, and
+runs on your own model key, either in our cloud or on your own server.
+
+**[Install on GitHub, free](https://github.com/apps/cuca-bot/installations/new)** ·
+[Website & pricing](https://cucabot.com/#pricing) ·
+[Self-host with Docker](#self-hosting-with-docker) ·
+[See a real review](https://github.com/Quinntas/cucabot/pull/37#pullrequestreview-6433651768)
+
+<a href="https://github.com/Quinntas/cucabot/pull/37#pullrequestreview-6433651768"><img src="docs/brand/screenshots/review-example.png" alt="A cucabot review on a pull request: merge risk, the code that depends on the change, and a suggestion to split the PR" width="520"></a>
+
+## Why cucabot
+
+- **Your model, your bill.** Bring a key for Anthropic, OpenAI, Gemini and others, or sign in with
+  GitHub Models, Google Vertex AI, or your ChatGPT plan. No markup on tokens.
+- **A flat price per organization.** Plans are priced per GitHub organization, not per developer or
+  per review. The Free plan covers small projects.
+- **Self-host for free.** One Docker Compose file. The source is available under the
+  [Functional Source License](LICENSE.md), which becomes Apache 2.0 two years after each release.
+- **Reviews that know the code.** A tree-sitter code graph shows what depends on the change; review
+  memory learns from the threads your team resolves, so the same nit doesn't come back.
+- **Beyond comments.** Merge risk and auto-approval policy, a CI fixer, `@cucabot fix this`,
+  dependency and supply-chain checks, and a fix-all prompt for Claude Code, Codex, or Cursor.
+
+## How it's built
 
 - **Backend:** Bun workspaces, Effect 4, Drizzle (Postgres), Better Auth, TypeScript 7.
 - **Dashboard:** TanStack Start, Router, Query, Table, and Form, with shadcn/ui on Tailwind CSS v4.

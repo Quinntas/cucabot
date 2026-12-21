@@ -199,6 +199,19 @@ export function PublicFooter() {
                   Pricing
                 </Link>
               </li>
+              <li>
+                <Link
+                  to="/self-hosted-ai-code-review"
+                  className="transition-colors hover:text-foreground"
+                >
+                  Self-hosted AI code review
+                </Link>
+              </li>
+              <li>
+                <Link to="/compare/coderabbit" className="transition-colors hover:text-foreground">
+                  {BRAND.displayName} vs CodeRabbit
+                </Link>
+              </li>
             </ul>
           </div>
 
@@ -323,8 +336,9 @@ export function CookieConsentBanner() {
           <div className="space-y-1">
             <p className="text-sm font-semibold text-foreground">Cookies &amp; local storage</p>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {BRAND.displayName} uses strictly necessary cookies for authentication and optional
-              local storage for your theme preference. We run zero third-party ad trackers.{" "}
+              {BRAND.displayName} uses strictly necessary cookies for authentication, optional local
+              storage for your theme, and, if you allow it, Google Analytics to see how people find
+              us. No ad trackers.{" "}
               <Link to="/cookies" className="text-link underline underline-offset-4">
                 Read Cookie Policy
               </Link>

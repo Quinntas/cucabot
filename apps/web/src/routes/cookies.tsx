@@ -53,6 +53,13 @@ const STORAGE_INVENTORY = [
       "Stores your selected interface theme (Light, Dark, or System) to prevent paint flash.",
   },
   {
+    name: "_ga, _ga_<container>",
+    mechanism: "First-party cookies set by the Google tag",
+    category: "Analytics (optional)",
+    duration: "Up to 2 years",
+    purpose: `Counts visits and how people find ${BRAND.url}. Set only after you allow analytics; never on self-hosted installs.`,
+  },
+  {
     name: COOKIE_CONSENT_STORAGE_KEY,
     mechanism: "Browser localStorage",
     category: "Strictly necessary",
@@ -87,8 +94,10 @@ const notifyResult = (persisted: boolean, savedMessage: string, sessionMessage: 
 };
 
 function CookiePreferencesCard() {
-  const { consent, hydrated, acceptAll, acceptEssentialOnly, savePreferences } = useCookieConsent();
+  const { consent, hydrated, acceptAll, acceptEssentialOnly, savePreferences, saveAnalytics } =
+    useCookieConsent();
   const preferencesEnabled = consent?.preferences ?? true;
+  const analyticsEnabled = consent?.analytics ?? false;
 
   return (
     <Card>
@@ -98,7 +107,11 @@ function CookiePreferencesCard() {
           {hydrated && consent !== null ? (
             <Badge variant="outline" className="gap-1 font-mono text-[11px]">
               <Check className="size-3 text-success" aria-hidden />
-              {consent.preferences ? "All enabled" : "Essential only"}
+              {consent.preferences && consent.analytics
+                ? "All enabled"
+                : consent.preferences || consent.analytics
+                  ? "Custom"
+                  : "Essential only"}
             </Badge>
           ) : (
             <Badge variant="secondary" className="font-mono text-[11px]">
@@ -146,14 +159,36 @@ function CookiePreferencesCard() {
           />
         </div>
 
+        <div className="flex items-start justify-between gap-4 rounded-lg border p-3.5">
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">Analytics</p>
+            <p className="text-xs text-muted-foreground">
+              Google Analytics, through the Google tag, so we can see how people find{" "}
+              {BRAND.displayName}. Loaded only on {BRAND.url} and only if you allow it.
+            </p>
+          </div>
+          <Switch
+            checked={analyticsEnabled}
+            onCheckedChange={(checked) => {
+              const { persisted } = saveAnalytics(checked);
+              notifyResult(
+                persisted,
+                checked ? "Analytics enabled" : "Analytics turned off",
+                checked
+                  ? "Analytics applied for this session only (browser storage unavailable)"
+                  : "Analytics turned off for this session only (browser storage unavailable)",
+              );
+            }}
+            aria-label="Toggle analytics cookies"
+          />
+        </div>
+
         <div className="flex items-start justify-between gap-4 rounded-lg border bg-muted/40 p-3.5">
           <div className="space-y-1">
-            <p className="text-sm font-medium text-foreground">
-              Advertising &amp; cross-site analytics
-            </p>
+            <p className="text-sm font-medium text-foreground">Advertising</p>
             <p className="text-xs text-muted-foreground">
-              Not used. {BRAND.displayName} does not load ad networks, retargeting pixels, or
-              third-party analytics scripts.
+              Not used. {BRAND.displayName} does not load ad networks or retargeting pixels, and
+              keeps Google&apos;s ad storage off.
             </p>
           </div>
           <Badge variant="outline" className="shrink-0 font-mono text-[11px]">
@@ -200,7 +235,7 @@ function CookiePolicyPage() {
     <LegalPageLayout
       eyebrow="Compliance · Cookies"
       title="Cookie Policy"
-      summary={`We keep browser storage minimal and transparent. ${BRAND.displayName} sets only first-party cookies required for authentication and optional UI preferences—never third-party ad trackers.`}
+      summary={`We keep browser storage minimal and transparent. ${BRAND.displayName} sets cookies required for authentication, optional UI preferences, and—only if you allow it—Google Analytics. Never ad trackers.`}
       effectiveDate={LEGAL_EFFECTIVE_DATE}
       sections={SECTIONS}
     >
@@ -215,8 +250,9 @@ function CookiePolicyPage() {
           <ShieldCheck className="mt-0.5 size-4 shrink-0 text-link" aria-hidden />
           <p>
             <strong>Zero tracking bloat:</strong> {BRAND.displayName} self-hosts its Geist and Geist
-            Mono fonts directly from the app bundle and does not load third-party ad networks,
-            behavioral trackers, or cross-site marketing cookies.
+            Mono fonts directly from the app bundle and does not load ad networks or cross-site
+            marketing cookies. The only third-party script is the Google tag for analytics, and it
+            loads only after you allow analytics.
           </p>
         </div>
       </section>

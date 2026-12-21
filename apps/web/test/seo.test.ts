@@ -84,7 +84,14 @@ describe("SEO metadata and structured data", () => {
     expect(robots).not.toContain("Disallow: /app");
     expect(robots).toContain("Sitemap: https://cucabot.com/sitemap.xml");
 
-    for (const path of ["/", "/privacy", "/terms", "/cookies"]) {
+    for (const path of [
+      "/",
+      "/self-hosted-ai-code-review",
+      "/compare/coderabbit",
+      "/privacy",
+      "/terms",
+      "/cookies",
+    ]) {
       expect(sitemap).toContain(`<loc>https://cucabot.com${path}</loc>`);
     }
   });

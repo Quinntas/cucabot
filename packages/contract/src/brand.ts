@@ -15,6 +15,8 @@ export const BrandConfig = Schema.Struct({
   commentMarker: Schema.NonEmptyString,
   botAlias: Schema.NonEmptyString,
   url: Schema.NonEmptyString,
+  /** Google tag for the hosted site's analytics; only loads on `url`, after consent. */
+  googleTagId: Schema.optionalKey(Schema.String),
   /** Where "Contact sales" and "Support" links send people. */
   contactEmail: Schema.NonEmptyString,
   tagline: Schema.NonEmptyString,
