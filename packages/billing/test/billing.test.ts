@@ -193,6 +193,23 @@ describe("quota windows, clamping & polar metadata", () => {
     });
   });
 
+  test("paid plans carry their prices and a capped hosted model", () => {
+    expect([PLAN_DEFINITIONS.plus.monthlyPriceUsd, PLAN_DEFINITIONS.plus.yearlyPriceUsd]).toEqual([
+      49, 490,
+    ]);
+    expect([PLAN_DEFINITIONS.pro.monthlyPriceUsd, PLAN_DEFINITIONS.pro.yearlyPriceUsd]).toEqual([
+      199, 1990,
+    ]);
+    expect(PLAN_DEFINITIONS.free.limits.hostedModelRunsPerMonth).toBe(0);
+    expect(PLAN_DEFINITIONS.plus.limits.hostedModelRunsPerMonth).toBe(100);
+    expect(PLAN_DEFINITIONS.pro.limits.hostedModelRunsPerMonth).toBe(400);
+    expect(PLAN_DEFINITIONS.business.limits.hostedModelRunsPerMonth).toBeNull();
+    expect(resolveEffectivePlan(null, new Date(), false).limits.hostedModelRunsPerMonth).toBeNull();
+    expect(parsePolarMetadata({ limit_hostedModelRunsPerMonth: "250" }).limits).toEqual({
+      hostedModelRunsPerMonth: 250,
+    });
+  });
+
   test("externalCustomerId round-trips cleanly", () => {
     const ext = externalCustomerIdFor(987654);
     expect(ext).toBe("inst_987654");

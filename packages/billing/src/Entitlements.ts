@@ -1,5 +1,5 @@
 import { AppConfig, isBillingEnabled, type RepoConfig } from "@cucabot/config";
-import type { BillingUsageView, PlanFeatureKey, PlanTier } from "@cucabot/contract";
+import type { BillingUsageView, PlanFeatureKey, PlanLimitKey, PlanTier } from "@cucabot/contract";
 import {
   agentRuns,
   type AgentRunKind,
@@ -39,7 +39,24 @@ export const AGENT_RUN_QUOTA_KINDS: ReadonlyArray<AgentRunKind> = [
   "digest",
 ];
 
-export type QuotaBucket = "reviews" | "agentRuns";
+/**
+ * `hostedModel` counts every review and agent run in the window. It is only checked when the
+ * operator's fallback model is about to be used, i.e. for installations without their own key,
+ * where every run in the period went through the hosted model.
+ */
+export type QuotaBucket = "reviews" | "agentRuns" | "hostedModel";
+
+const QUOTA_LIMIT_KEYS = {
+  reviews: "reviewsPerMonth",
+  agentRuns: "agentRunsPerMonth",
+  hostedModel: "hostedModelRunsPerMonth",
+} as const satisfies Record<QuotaBucket, PlanLimitKey>;
+
+const QUOTA_KINDS: Readonly<Record<QuotaBucket, ReadonlyArray<AgentRunKind>>> = {
+  reviews: ["review"],
+  agentRuns: AGENT_RUN_QUOTA_KINDS,
+  hostedModel: ["review", ...AGENT_RUN_QUOTA_KINDS],
+};
 
 export interface InstallationEntitlements {
   readonly installationId: number;
@@ -336,15 +353,18 @@ export class Entitlements extends Context.Service<
           }
           const [row, now] = yield* Effect.all([loadRow(installationId), nowDate]);
           const state = resolveEffectivePlan(row, now, billingEnabled);
-          const limitKey = bucket === "reviews" ? "reviewsPerMonth" : "agentRunsPerMonth";
+          const limitKey = QUOTA_LIMIT_KEYS[bucket];
           const allowed = state.limits[limitKey];
           if (allowed === null) {
             return;
           }
           const window = currentQuotaWindow(row, now);
-          const kinds: ReadonlyArray<AgentRunKind> =
-            bucket === "reviews" ? ["review"] : AGENT_RUN_QUOTA_KINDS;
-          const used = yield* countQuotaRuns(installationId, kinds, window.start, window.end);
+          const used = yield* countQuotaRuns(
+            installationId,
+            QUOTA_KINDS[bucket],
+            window.start,
+            window.end,
+          );
           if (used >= allowed) {
             return yield* new PlanLimitError({
               installationId,

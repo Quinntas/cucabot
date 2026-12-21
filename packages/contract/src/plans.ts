@@ -55,6 +55,7 @@ export const PLAN_LIMIT_KEYS = [
   "insightsHistoryDays",
   "maxCustomGuidelines",
   "maxFilesPerReview",
+  "hostedModelRunsPerMonth",
 ] as const;
 
 export const PlanLimitKey = Schema.Literals(PLAN_LIMIT_KEYS);
@@ -104,6 +105,7 @@ export const PlanLimits = Schema.Struct({
   insightsHistoryDays: LimitValue,
   maxCustomGuidelines: LimitValue,
   maxFilesPerReview: LimitValue,
+  hostedModelRunsPerMonth: LimitValue,
 });
 export type PlanLimits = typeof PlanLimits.Type;
 
@@ -115,6 +117,7 @@ export const PartialPlanLimits = Schema.Struct({
   insightsHistoryDays: Schema.optionalKey(LimitValue),
   maxCustomGuidelines: Schema.optionalKey(LimitValue),
   maxFilesPerReview: Schema.optionalKey(LimitValue),
+  hostedModelRunsPerMonth: Schema.optionalKey(LimitValue),
 });
 export type PartialPlanLimits = typeof PartialPlanLimits.Type;
 
