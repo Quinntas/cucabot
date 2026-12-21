@@ -8,12 +8,14 @@ import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, HeadContent, Scripts } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { NotFound } from "#components/not-found";
-import { GoogleTag } from "#lib/google-tag";
+import { GoogleTag, googleTagScript } from "#lib/google-tag";
 import type { Services } from "#lib/services";
 
 export interface RouterContext extends Services {
   readonly queryClient: QueryClient;
 }
+
+const googleTag = googleTagScript(BRAND.googleTagId, BRAND.url);
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   head: () => ({
@@ -25,7 +27,10 @@ export const Route = createRootRouteWithContext<RouterContext>()({
       { name: "theme-color", content: "#0B0D0B" },
     ],
     links: [{ rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
-    scripts: [{ children: themeScript }],
+    scripts: [
+      { children: themeScript },
+      ...(googleTag === undefined ? [] : [{ children: googleTag }]),
+    ],
   }),
   notFoundComponent: NotFound,
   shellComponent: RootDocument,

@@ -234,8 +234,9 @@ function PrivacyPolicyPage() {
             connect a Google account.
           </li>
           <li>
-            <strong>Google Analytics (optional):</strong> Visit statistics on {BRAND.url}, only if
-            you allow analytics in the cookie notice. Ad features are turned off.
+            <strong>Google Analytics (optional):</strong> Visit statistics on {BRAND.url}. The
+            Google tag loads there with Consent Mode: no analytics cookies are set unless you allow
+            analytics in the cookie notice, and ad features are always off.
           </li>
           <li>
             <strong>Polar.sh:</strong> Subscription checkout, invoicing, tax handling, and billing
