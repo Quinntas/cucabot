@@ -292,6 +292,9 @@
         "drizzle-orm": "catalog:",
         "effect": "catalog:",
       },
+      "devDependencies": {
+        "@cucabot/config": "workspace:*",
+      },
     },
     "packages/integrations": {
       "name": "@cucabot/integrations",

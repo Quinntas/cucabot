@@ -7,7 +7,7 @@ import { Credentials } from "@cucabot/credentials";
 import { Db } from "@cucabot/db";
 import { Checkout, GitHubApp } from "@cucabot/github";
 import { Guidelines } from "@cucabot/guidelines";
-import { Insights, Operations } from "@cucabot/insights";
+import { CompanyMetrics, Insights, Operations } from "@cucabot/insights";
 import { Integrations } from "@cucabot/integrations";
 import { JobQueue } from "@cucabot/jobs";
 import { Models } from "@cucabot/llm";
@@ -42,6 +42,7 @@ const Core = Layer.mergeAll(
   Memories.layer,
   Insights.layer,
   Operations.layer,
+  CompanyMetrics.layer,
   Parser.layer,
   Checkout.layer,
   SupplyChain.layer,

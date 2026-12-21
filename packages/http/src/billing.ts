@@ -2,12 +2,21 @@ import { Auth } from "@cucabot/auth";
 import { Billing } from "@cucabot/billing";
 import { AppConfig, isSuperAdmin } from "@cucabot/config";
 import {
+  type AdminMetricsView,
+  type AdminRevenueMetrics,
   CreateBusinessCheckoutInput,
   CreateCheckoutInput,
   ReconcileCheckoutInput,
   SetPlanOverrideInput,
 } from "@cucabot/contract";
 import { ForbiddenError } from "@cucabot/core";
+import {
+  CompanyMetrics,
+  type CompanySnapshot,
+  type HealthReport,
+  type MetricsSnapshot,
+  Operations,
+} from "@cucabot/insights";
 import { Tenancy } from "@cucabot/tenancy";
 import { Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
@@ -17,7 +26,33 @@ import { respond } from "./respond.ts";
 const InstallationParams = Schema.Struct({ id: Schema.NumberFromString });
 const body = <A>(schema: Schema.Codec<A, unknown>) => HttpServerRequest.schemaBodyJson(schema);
 
-/** Billing routes for installations + super-admin custom plan overrides. */
+/** Pure: the super-admin metrics page's view from company, revenue and operations data. */
+export const adminMetricsView = (
+  company: CompanySnapshot,
+  revenue: AdminRevenueMetrics,
+  health: HealthReport,
+  ops: MetricsSnapshot,
+): AdminMetricsView => ({
+  ...company,
+  revenue,
+  // Self-hosted installations all run on Business.
+  topInstallations: company.topInstallations.map((row) =>
+    revenue.billingEnabled ? row : { ...row, plan: "business" },
+  ),
+  service: {
+    status: health.status,
+    databaseLatencyMs: health.checks.database.latencyMs,
+    queueReady: health.checks.queue.ready,
+    queueRunning: health.checks.queue.running,
+    oldestReadySeconds: health.checks.queue.oldestReadySeconds,
+    failedJobs24h: ops.jobs.reduce((sum, job) => sum + job.failed24h, 0),
+    runs24h: ops.runs24h.reduce((sum, run) => sum + run.succeeded + run.failed + run.skipped, 0),
+    failedRuns24h: ops.runs24h.reduce((sum, run) => sum + run.failed, 0),
+    llmErrors24h: ops.llmErrors24h,
+  },
+});
+
+/** Billing routes for installations, plus the super-admin console: plan overrides and metrics. */
 export const BillingRoutes = Layer.effectDiscard(
   Effect.gen(function* () {
     const router = yield* HttpRouter.HttpRouter;
@@ -25,6 +60,8 @@ export const BillingRoutes = Layer.effectDiscard(
     const auth = yield* Auth;
     const tenancy = yield* Tenancy;
     const billing = yield* Billing;
+    const company = yield* CompanyMetrics;
+    const operations = yield* Operations;
 
     const user = currentUser(auth);
 
@@ -87,6 +124,23 @@ export const BillingRoutes = Layer.effectDiscard(
           const { params } = yield* authorize("admin");
           const input = yield* body(ReconcileCheckoutInput);
           return yield* billing.reconcileCheckout(params.id, input.checkoutId);
+        }),
+      ),
+    );
+
+    // ── Super-Admin Company Metrics ───────────────────────────────────────
+
+    yield* router.add(
+      "GET",
+      "/api/admin/metrics",
+      respond(
+        Effect.gen(function* () {
+          yield* requireSuperAdmin;
+          const [snapshot, revenue, health, ops] = yield* Effect.all(
+            [company.snapshot(), billing.revenue(), operations.health(), operations.metrics()],
+            { concurrency: "unbounded" },
+          );
+          return adminMetricsView(snapshot, revenue, health, ops);
         }),
       ),
     );

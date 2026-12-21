@@ -2,6 +2,7 @@ import { AppConfig, isBillingEnabled } from "@cucabot/config";
 import {
   BRAND,
   type AdminInstallationBillingView,
+  type AdminRevenueMetrics,
   type BillingInterval,
   type BusinessCheckoutView,
   type CreateBusinessCheckoutInput,
@@ -20,8 +21,8 @@ import {
   installationBilling,
   installations,
 } from "@cucabot/db";
-import { asc, eq } from "drizzle-orm";
-import { Context, Effect, Layer, Option } from "effect";
+import { asc, count, eq } from "drizzle-orm";
+import { Clock, Context, Effect, Layer, Option } from "effect";
 import {
   buildCatalogItems,
   businessProductMetadata,
@@ -38,6 +39,7 @@ import {
 import { Entitlements } from "./Entitlements.ts";
 import { BillingError, type BillingWebhookError, billingUrlFor } from "./errors.ts";
 import { PolarClient, type PolarSubscription } from "./PolarClient.ts";
+import { revenueSummary } from "./revenue.ts";
 
 const normalizePolarStatus = (status: string, revoked: boolean): SubscriptionStatus => {
   if (revoked) {
@@ -95,6 +97,8 @@ export class Billing extends Context.Service<
       headers: Readonly<Record<string, string>>,
     ): Effect.Effect<WebhookResult, BillingWebhookError | BillingError | DbError>;
     listAdminInstallations(): Effect.Effect<ReadonlyArray<AdminInstallationBillingView>, DbError>;
+    /** Super-admin: company revenue (MRR, paying installations, plan mix) from billing rows. */
+    revenue(): Effect.Effect<AdminRevenueMetrics, DbError>;
     /**
      * Super-admin: creates a private Polar product for one installation's Business deal and a
      * permanent checkout link for it. The webhook then moves the installation to Business.
@@ -482,6 +486,19 @@ export class Billing extends Context.Service<
           return yield* Effect.forEach(rows, toAdminView, { concurrency: 4 });
         });
 
+      const revenue = () =>
+        Effect.gen(function* () {
+          const [rows, totals] = yield* Effect.all(
+            [
+              db.select().from(installationBilling),
+              db.select({ total: count() }).from(installations),
+            ],
+            { concurrency: 2 },
+          ).pipe(Effect.mapError(dbError));
+          const now = new Date(yield* Clock.currentTimeMillis);
+          return revenueSummary(rows, totals[0]?.total ?? 0, now, billingEnabled);
+        });
+
       const createBusinessCheckout = (
         installationId: number,
         input: CreateBusinessCheckoutInput,
@@ -622,6 +639,7 @@ export class Billing extends Context.Service<
         reconcileCheckout,
         handleWebhook,
         listAdminInstallations,
+        revenue,
         createBusinessCheckout,
         setOverride,
         clearOverride,

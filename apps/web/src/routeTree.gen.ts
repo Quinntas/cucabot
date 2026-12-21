@@ -39,6 +39,7 @@ import { Route as AppInstallationIdModelsRouteImport } from './routes/_app/$inst
 import { Route as AppInstallationIdOperationsRouteImport } from './routes/_app/$installationId/operations'
 import { Route as AppInstallationIdRepositoriesRouteImport } from './routes/_app/$installationId/repositories'
 import { Route as AppInstallationIdSettingsRouteImport } from './routes/_app/$installationId/settings'
+import { Route as AppAdminIndexRouteImport } from './routes/_app/admin/index'
 import { Route as AppAdminPlansRouteImport } from './routes/_app/admin/plans'
 import { Route as AppInstallationIdReviewsReviewIdRouteImport } from './routes/_app/$installationId/reviews/$reviewId'
 
@@ -200,6 +201,11 @@ const AppInstallationIdSettingsRoute =
     path: '/settings',
     getParentRoute: () => AppInstallationIdRoute,
   } as any)
+const AppAdminIndexRoute = AppAdminIndexRouteImport.update({
+  id: '/admin/',
+  path: '/admin/',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppAdminPlansRoute = AppAdminPlansRouteImport.update({
   id: '/admin/plans',
   path: '/admin/plans',
@@ -243,6 +249,7 @@ export interface FileRoutesByFullPath {
   '/$installationId/settings': typeof AppInstallationIdSettingsRoute
   '/admin/plans': typeof AppAdminPlansRoute
   '/$installationId/': typeof AppInstallationIdIndexRoute
+  '/admin/': typeof AppAdminIndexRoute
   '/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
 export interface FileRoutesByTo {
@@ -275,6 +282,7 @@ export interface FileRoutesByTo {
   '/$installationId/settings': typeof AppInstallationIdSettingsRoute
   '/admin/plans': typeof AppAdminPlansRoute
   '/$installationId': typeof AppInstallationIdIndexRoute
+  '/admin': typeof AppAdminIndexRoute
   '/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
 export interface FileRoutesById {
@@ -310,6 +318,7 @@ export interface FileRoutesById {
   '/_app/$installationId/settings': typeof AppInstallationIdSettingsRoute
   '/_app/admin/plans': typeof AppAdminPlansRoute
   '/_app/$installationId/': typeof AppInstallationIdIndexRoute
+  '/_app/admin/': typeof AppAdminIndexRoute
   '/_app/$installationId/reviews/$reviewId': typeof AppInstallationIdReviewsReviewIdRoute
 }
 export interface FileRouteTypes {
@@ -345,6 +354,7 @@ export interface FileRouteTypes {
     | '/$installationId/settings'
     | '/admin/plans'
     | '/$installationId/'
+    | '/admin/'
     | '/$installationId/reviews/$reviewId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -377,6 +387,7 @@ export interface FileRouteTypes {
     | '/$installationId/settings'
     | '/admin/plans'
     | '/$installationId'
+    | '/admin'
     | '/$installationId/reviews/$reviewId'
   id:
     | '__root__'
@@ -411,6 +422,7 @@ export interface FileRouteTypes {
     | '/_app/$installationId/settings'
     | '/_app/admin/plans'
     | '/_app/$installationId/'
+    | '/_app/admin/'
     | '/_app/$installationId/reviews/$reviewId'
   fileRoutesById: FileRoutesById
 }
@@ -642,6 +654,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInstallationIdSettingsRouteImport
       parentRoute: typeof AppInstallationIdRoute
     }
+    '/_app/admin/': {
+      id: '/_app/admin/'
+      path: '/admin'
+      fullPath: '/admin/'
+      preLoaderRoute: typeof AppAdminIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/admin/plans': {
       id: '/_app/admin/plans'
       path: '/admin/plans'
@@ -704,12 +723,14 @@ interface AppRouteChildren {
   AppInstallationIdRoute: typeof AppInstallationIdRouteWithChildren
   AppAppRoute: typeof AppAppRoute
   AppAdminPlansRoute: typeof AppAdminPlansRoute
+  AppAdminIndexRoute: typeof AppAdminIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppInstallationIdRoute: AppInstallationIdRouteWithChildren,
   AppAppRoute: AppAppRoute,
   AppAdminPlansRoute: AppAdminPlansRoute,
+  AppAdminIndexRoute: AppAdminIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

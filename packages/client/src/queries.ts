@@ -41,6 +41,7 @@ export const queryKeys = {
   webhookDeliveries: (id: number) => ["installations", id, "webhook-deliveries"] as const,
   spend: (id: number) => ["installations", id, "spend"] as const,
   adminInstallations: ["admin", "installations"] as const,
+  adminMetrics: ["admin", "metrics"] as const,
 };
 
 const MINUTE = 60_000;
@@ -123,6 +124,12 @@ export const createQueries = (api: Api) => ({
     queryOptions({
       queryKey: queryKeys.billing(id),
       queryFn: () => api.billing(id),
+      staleTime: MINUTE,
+    }),
+  adminMetrics: () =>
+    queryOptions({
+      queryKey: queryKeys.adminMetrics,
+      queryFn: api.adminMetrics,
       staleTime: MINUTE,
     }),
   adminInstallations: () =>

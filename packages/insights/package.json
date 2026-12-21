@@ -10,5 +10,8 @@
     "@cucabot/db": "workspace:*",
     "drizzle-orm": "catalog:",
     "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@cucabot/config": "workspace:*"
   }
 }

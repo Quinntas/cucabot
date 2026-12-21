@@ -251,9 +251,9 @@ function UserMenu({ me }: { readonly me: Me }) {
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
-              <Link to="/admin/plans">
+              <Link to="/admin">
                 <Shield />
-                Plan overrides (Admin)
+                Admin console
               </Link>
             </DropdownMenuItem>
           </>

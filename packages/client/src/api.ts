@@ -8,6 +8,7 @@ import {
   Disconnected,
   AddMemberInput,
   AdminInstallationBillingView,
+  AdminMetricsView,
   ApiError as ApiErrorBody,
   type AgentRunKind,
   ApiKeyCredentialInput,
@@ -450,6 +451,7 @@ export const createApi = (
         body: encode(ReconcileCheckoutInput, { checkoutId }),
       }),
 
+    adminMetrics: () => request(AdminMetricsView, "/api/admin/metrics"),
     adminInstallations: () =>
       request(Schema.Array(AdminInstallationBillingView), "/api/admin/installations"),
     setAdminPlanOverride: (id: number, input: SetPlanOverrideInput) =>
