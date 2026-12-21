@@ -398,6 +398,7 @@ const main = () => {
     version: CLI_VERSION,
     description: `${BRAND.displayName} CLI skill — ${BRAND.tagline}`,
     repository: `https://github.com/${BRAND.githubRepo}`,
+    license: "FSL-1.1-ALv2",
     skills: `./skills/${BRAND.name}`,
   };
   if (writeJson(resolve(rootDir, ".claude-plugin/plugin.json"), pluginJson)) {

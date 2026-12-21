@@ -1,6 +1,7 @@
 {
   "name": "cucabot",
   "private": true,
+  "license": "FSL-1.1-ALv2",
   "bin": {
     "cucabot": "./apps/cli/bin/cucabot.js"
   },
