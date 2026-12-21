@@ -115,6 +115,10 @@ type CredentialFailure = DbError | VaultError | AuthError | CredentialError;
 
 const FALLBACK_ID = "env";
 
+/** True when `resolve` fell back to the operator's `CUCABOT_MODEL` instead of a stored credential. */
+export const isHostedFallback = (credential: ResolvedCredential): boolean =>
+  credential.id === FALLBACK_ID;
+
 const decodeProvider = Schema.decodeUnknownOption(ProviderId);
 
 const decodeVariants = Schema.decodeUnknownOption(ModelVariants);

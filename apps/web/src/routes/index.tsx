@@ -196,6 +196,14 @@ function PricingCard({
               {formatLimit(plan.limits.maxFilesPerReview)}
             </span>
           </li>
+          {plan.limits.hostedModelRunsPerMonth === 0 ? null : (
+            <li className="flex justify-between gap-2">
+              <span>Hosted model runs</span>
+              <span className="font-mono text-foreground tabular-nums">
+                {formatLimit(plan.limits.hostedModelRunsPerMonth)}
+              </span>
+            </li>
+          )}
         </ul>
 
         <div className="border-t pt-3">

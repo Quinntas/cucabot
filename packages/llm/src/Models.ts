@@ -1,8 +1,9 @@
 import type { AuthError, VaultError } from "@cucabot/auth";
 import { Entitlements } from "@cucabot/billing";
 import {
-  type CredentialError,
+  CredentialError,
   Credentials,
+  isHostedFallback,
   parseModelSpec,
   type ResolvedCredential,
 } from "@cucabot/credentials";
@@ -64,6 +65,18 @@ export class Models extends Context.Service<
           repoId,
           { allowFallback },
         );
+        if (isHostedFallback(credential)) {
+          // The operator pays for the hosted model, so it has its own monthly allowance.
+          yield* entitlements.checkQuota(installationId, "hostedModel").pipe(
+            Effect.catchTag("PlanLimitError", (error) =>
+              Effect.fail(
+                new CredentialError({
+                  message: `${error.message} Add your own model key in Models to keep going.`,
+                }),
+              ),
+            ),
+          );
+        }
         const model = chooseModel(credential, tier, overrideSpec);
         const variant = resolveVariant(credential.provider, model, credential.variants[tier]);
         const languageModel = yield* makeLanguageModel(credential, model, variant).pipe(

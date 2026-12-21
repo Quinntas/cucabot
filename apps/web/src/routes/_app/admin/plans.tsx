@@ -73,6 +73,7 @@ const initLimitDrafts = (row: AdminInstallationBillingView): Record<PlanLimitKey
     insightsHistoryDays: limitDraftFor(custom, "insightsHistoryDays"),
     maxCustomGuidelines: limitDraftFor(custom, "maxCustomGuidelines"),
     maxFilesPerReview: limitDraftFor(custom, "maxFilesPerReview"),
+    hostedModelRunsPerMonth: limitDraftFor(custom, "hostedModelRunsPerMonth"),
   };
 };
 

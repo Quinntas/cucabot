@@ -108,6 +108,14 @@ function PlanLimitSummary({ limits }: { readonly limits: PlanLimits }) {
         <span>Max files / review</span>
         <span className="font-mono text-foreground">{formatLimit(limits.maxFilesPerReview)}</span>
       </li>
+      {limits.hostedModelRunsPerMonth === 0 ? null : (
+        <li className="flex justify-between gap-2">
+          <span>Hosted model runs / month</span>
+          <span className="font-mono text-foreground">
+            {formatLimit(limits.hostedModelRunsPerMonth)}
+          </span>
+        </li>
+      )}
     </ul>
   );
 }

@@ -75,6 +75,7 @@ const billing = {
     insightsHistoryDays: null,
     maxCustomGuidelines: null,
     maxFilesPerReview: null,
+    hostedModelRunsPerMonth: null,
   },
   usage: {
     periodStart: "2026-12-01T00:00:00.000Z",

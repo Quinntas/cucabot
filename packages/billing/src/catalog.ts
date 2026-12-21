@@ -56,6 +56,7 @@ export const UNLIMITED_LIMITS: PlanLimits = {
   insightsHistoryDays: null,
   maxCustomGuidelines: null,
   maxFilesPerReview: null,
+  hostedModelRunsPerMonth: null,
 };
 
 /**
@@ -94,14 +95,15 @@ export const PLAN_DEFINITIONS: Readonly<Record<PlanTier, PlanDefinition>> = {
       insightsHistoryDays: 7,
       maxCustomGuidelines: 5,
       maxFilesPerReview: 50,
+      hostedModelRunsPerMonth: 0,
     },
   },
   plus: {
     tier: "plus",
     name: "Plus",
     tagline: "Interactive PR agents, headless CI tokens, Slack digests, and higher limits.",
-    monthlyPriceUsd: 29,
-    yearlyPriceUsd: 290,
+    monthlyPriceUsd: 49,
+    yearlyPriceUsd: 490,
     contactSales: false,
     features: {
       reviewFixer: true,
@@ -127,6 +129,7 @@ export const PLAN_DEFINITIONS: Readonly<Record<PlanTier, PlanDefinition>> = {
       insightsHistoryDays: 30,
       maxCustomGuidelines: 25,
       maxFilesPerReview: 150,
+      hostedModelRunsPerMonth: 100,
     },
   },
   pro: {
@@ -134,8 +137,8 @@ export const PLAN_DEFINITIONS: Readonly<Record<PlanTier, PlanDefinition>> = {
     name: "Pro",
     tagline:
       "Full automation suite with CI fixer, compliance scans, shared rules, and integrations.",
-    monthlyPriceUsd: 99,
-    yearlyPriceUsd: 990,
+    monthlyPriceUsd: 199,
+    yearlyPriceUsd: 1990,
     contactSales: false,
     features: {
       reviewFixer: true,
@@ -161,6 +164,7 @@ export const PLAN_DEFINITIONS: Readonly<Record<PlanTier, PlanDefinition>> = {
       insightsHistoryDays: 90,
       maxCustomGuidelines: 100,
       maxFilesPerReview: 300,
+      hostedModelRunsPerMonth: 400,
     },
   },
   business: {
@@ -179,6 +183,7 @@ export const PLAN_DEFINITIONS: Readonly<Record<PlanTier, PlanDefinition>> = {
       insightsHistoryDays: 365,
       maxCustomGuidelines: null,
       maxFilesPerReview: null,
+      hostedModelRunsPerMonth: null,
     },
   },
 };
@@ -210,6 +215,7 @@ export const LIMIT_LABELS: Readonly<Record<PlanLimitKey, string>> = {
   insightsHistoryDays: "Insights history window",
   maxCustomGuidelines: "Custom guidelines",
   maxFilesPerReview: "Max files per review",
+  hostedModelRunsPerMonth: "Hosted model runs per billing period",
 };
 
 export const requiredPlanForFeature = (feature: PlanFeatureKey): PlanTier => {

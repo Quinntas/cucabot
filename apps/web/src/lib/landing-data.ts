@@ -38,6 +38,7 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
       insightsHistoryDays: 7,
       maxCustomGuidelines: 5,
       maxFilesPerReview: 50,
+      hostedModelRunsPerMonth: 0,
     },
     highlights: [
       "PR reviews with finding verification & sticky summaries",
@@ -50,8 +51,8 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
     tier: "plus",
     name: "Plus",
     tagline: "Interactive PR agents, headless CI tokens, Slack digests, and higher limits.",
-    monthlyPriceUsd: 29,
-    yearlyPriceUsd: 290,
+    monthlyPriceUsd: 49,
+    yearlyPriceUsd: 490,
     contactSales: false,
     limits: {
       maxEnabledRepos: 10,
@@ -61,12 +62,13 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
       insightsHistoryDays: 30,
       maxCustomGuidelines: 25,
       maxFilesPerReview: 150,
+      hostedModelRunsPerMonth: 100,
     },
     highlights: [
       "Everything in Free, plus higher quotas per billing period",
       "Review Fixer (`@cucabot fix this`) & Release Notes",
       "Automatic review thread follow-up replies",
-      "Headless CI tokens, Slack digest & fallback model",
+      "Headless CI tokens, Slack digest & hosted model (no API key needed)",
     ],
   },
   {
@@ -74,8 +76,8 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
     name: "Pro",
     tagline:
       "Full automation suite with CI fixer, compliance scans, shared rules, and integrations.",
-    monthlyPriceUsd: 99,
-    yearlyPriceUsd: 990,
+    monthlyPriceUsd: 199,
+    yearlyPriceUsd: 1990,
     contactSales: false,
     popular: true,
     limits: {
@@ -86,6 +88,7 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
       insightsHistoryDays: 90,
       maxCustomGuidelines: 100,
       maxFilesPerReview: 300,
+      hostedModelRunsPerMonth: 400,
     },
     highlights: [
       "CI Fixer & weekly Dependabot/Renovate bundler",
@@ -109,6 +112,7 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
       insightsHistoryDays: 365,
       maxCustomGuidelines: null,
       maxFilesPerReview: null,
+      hostedModelRunsPerMonth: null,
     },
     highlights: [
       "All Pro capabilities with custom volume limits",
