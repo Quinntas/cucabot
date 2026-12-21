@@ -251,8 +251,9 @@ function CookiePolicyPage() {
           <p>
             <strong>Zero tracking bloat:</strong> {BRAND.displayName} self-hosts its Geist and Geist
             Mono fonts directly from the app bundle and does not load ad networks or cross-site
-            marketing cookies. The only third-party script is the Google tag for analytics, and it
-            loads only after you allow analytics.
+            marketing cookies. The only third-party script is the Google tag on {BRAND.url}. Until
+            you allow analytics it runs with analytics storage denied, so it sets no Google
+            Analytics cookies.
           </p>
         </div>
       </section>
