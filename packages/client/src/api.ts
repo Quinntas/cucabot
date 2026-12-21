@@ -11,6 +11,7 @@ import {
   ApiError as ApiErrorBody,
   type AgentRunKind,
   ApiKeyCredentialInput,
+  BusinessCheckoutView,
   CheckoutUrlResponse,
   CliAskInput,
   CliAskResponse,
@@ -33,6 +34,7 @@ import {
   CopyBulkInput,
   CopyCountResult,
   CopyTargetInput,
+  CreateBusinessCheckoutInput,
   CreateCheckoutInput,
   Created,
   CreatedCliTokenView,
@@ -454,6 +456,11 @@ export const createApi = (
       request(AdminInstallationBillingView, `/api/admin/installations/${id}/plan`, {
         method: "PUT",
         body: encode(SetPlanOverrideInput, input),
+      }),
+    createBusinessCheckout: (id: number, input: CreateBusinessCheckoutInput) =>
+      request(BusinessCheckoutView, `/api/admin/installations/${id}/business-checkout`, {
+        method: "POST",
+        body: encode(CreateBusinessCheckoutInput, input),
       }),
     clearAdminPlanOverride: (id: number) =>
       request(AdminInstallationBillingView, `/api/admin/installations/${id}/plan`, {

@@ -2,6 +2,7 @@ import { Auth } from "@cucabot/auth";
 import { Billing } from "@cucabot/billing";
 import { AppConfig, isSuperAdmin } from "@cucabot/config";
 import {
+  CreateBusinessCheckoutInput,
   CreateCheckoutInput,
   ReconcileCheckoutInput,
   SetPlanOverrideInput,
@@ -107,6 +108,19 @@ export const BillingRoutes = Layer.effectDiscard(
           const params = yield* HttpRouter.schemaPathParams(InstallationParams);
           const input = yield* body(SetPlanOverrideInput);
           return yield* billing.setOverride(params.id, input, session.email);
+        }),
+      ),
+    );
+
+    yield* router.add(
+      "POST",
+      "/api/admin/installations/:id/business-checkout",
+      respond(
+        Effect.gen(function* () {
+          const session = yield* requireSuperAdmin;
+          const params = yield* HttpRouter.schemaPathParams(InstallationParams);
+          const input = yield* body(CreateBusinessCheckoutInput);
+          return yield* billing.createBusinessCheckout(params.id, input, session.email);
         }),
       ),
     );

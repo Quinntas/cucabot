@@ -1,15 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { Option } from "effect";
 import {
+  businessProductMetadata,
   clampInsightsDays,
   clampMaxFiles,
   currentQuotaWindow,
   externalCustomerIdFor,
+  installationIdFromSubscription,
   type InstallationBillingRow,
   matchProductToPlan,
   parseExternalCustomerId,
   parsePolarMetadata,
   PLAN_DEFINITIONS,
+  planFromSubscription,
+  type PolarSubscriptionMetadataSource,
   requiredPlanForFeature,
   resolveEffectivePlan,
 } from "../src/catalog.ts";
@@ -283,5 +287,87 @@ describe("quota windows, clamping & polar metadata", () => {
     );
     expect(overPayload.code).toBe("OVER_REPO_LIMIT");
     expect(overPayload.current).toBe(5);
+  });
+});
+
+// What Polar sends after someone pays through a Business checkout link: the private product
+// carries the plan and installation, and the customer is new to Polar.
+const businessSubscription = (
+  overrides: Partial<PolarSubscriptionMetadataSource> = {},
+): PolarSubscriptionMetadataSource => ({
+  metadata: {},
+  product_id: "prod_business_acme",
+  product: {
+    metadata: businessProductMetadata(77, { maxEnabledRepos: 200, reviewsPerMonth: null }),
+  },
+  customer: { metadata: {}, external_id: null },
+  ...overrides,
+});
+
+describe("custom Business deals through Polar", () => {
+  const now = new Date("2026-06-15T12:00:00Z");
+  const products = {
+    plusMonthly: Option.some("prod_plus_m"),
+    plusYearly: Option.some("prod_plus_y"),
+    proMonthly: Option.some("prod_pro_m"),
+    proYearly: Option.some("prod_pro_y"),
+    businessMonthly: Option.none(),
+    businessYearly: Option.none(),
+  };
+
+  test("product metadata names the plan, the installation and the limits", () => {
+    expect(businessProductMetadata(77, { maxEnabledRepos: 200, reviewsPerMonth: null })).toEqual({
+      plan: "business",
+      installationId: "77",
+      limit_maxEnabledRepos: 200,
+      limit_reviewsPerMonth: "unlimited",
+    });
+    for (const key of Object.keys(businessProductMetadata(1, PLAN_DEFINITIONS.pro.limits))) {
+      expect(key.length).toBeLessThanOrEqual(40);
+    }
+  });
+
+  test("a private Business product puts the right installation on Business", () => {
+    const subscription = businessSubscription();
+    expect(installationIdFromSubscription(subscription)).toBe(77);
+
+    const plan = planFromSubscription(subscription, products, undefined);
+    expect(plan.tier).toBe("business");
+    expect(plan.limits).toEqual({ maxEnabledRepos: 200, reviewsPerMonth: null });
+
+    const resolved = resolveEffectivePlan(
+      makeRow({
+        installationId: 77,
+        plan: plan.tier,
+        status: "active",
+        billingInterval: "year",
+        polarProductId: subscription.product_id,
+        polarMetadataLimits: plan.limits,
+        polarMetadataFeatures: plan.features,
+      }),
+      now,
+      true,
+    );
+    expect(resolved.effectivePlan).toBe("business");
+    expect(resolved.features.complianceScan).toBe(true);
+    expect(resolved.limits.maxEnabledRepos).toBe(200);
+    expect(resolved.limits.reviewsPerMonth).toBeNull();
+  });
+
+  test("subscription metadata still wins over the product", () => {
+    const subscription = businessSubscription({ metadata: { installationId: "12" } });
+    expect(installationIdFromSubscription(subscription)).toBe(12);
+  });
+
+  test("self-serve subscriptions resolve as before", () => {
+    const subscription: PolarSubscriptionMetadataSource = {
+      metadata: {},
+      product_id: "prod_pro_y",
+      product: { metadata: {} },
+      customer: { metadata: {}, external_id: "inst_31" },
+    };
+    expect(installationIdFromSubscription(subscription)).toBe(31);
+    expect(planFromSubscription(subscription, products, undefined).tier).toBe("pro");
+    expect(planFromSubscription(subscription, undefined, "plus").tier).toBe("plus");
   });
 });
