@@ -8,3 +8,4 @@ export * from "./providers.ts";
 export * from "./repoConfig.ts";
 export * from "./settings.ts";
 export * from "./instructions.ts";
+export * from "./adminMetrics.ts";

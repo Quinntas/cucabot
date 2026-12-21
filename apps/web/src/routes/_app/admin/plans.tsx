@@ -30,14 +30,15 @@ import {
 } from "@cucabot/ui/components/select";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowLeft, ExternalLink, Link2, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
+import { createFileRoute } from "@tanstack/react-router";
+import { ExternalLink, Link2, Shield, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { AdminHeader, SuperAdminRequired } from "#components/admin-nav";
 import { PlanTierBadge } from "#components/billing-banner";
 import { CopySnippet } from "#components/copy-snippet";
 import { DataTable, type DataTableFeatures } from "#components/data-table";
-import { Page, PageHeader } from "#components/page";
+import { Page } from "#components/page";
 import { EmptyState, PageSkeleton } from "#components/states";
 import { dollarsToCents } from "#lib/money";
 
@@ -618,23 +619,7 @@ function AdminPlansPage() {
   const columns = useMemo(() => planColumns(setEditing, setSelling), []);
 
   if (me.isSuperAdmin !== true) {
-    return (
-      <Page>
-        <EmptyState
-          icon={Shield}
-          title="Super-admin access required"
-          description="Your email is not listed in SUPER_ADMIN_EMAILS."
-          action={
-            <Button variant="outline" asChild>
-              <Link to="/app">
-                <ArrowLeft />
-                Back to dashboard
-              </Link>
-            </Button>
-          }
-        />
-      </Page>
-    );
+    return <SuperAdminRequired />;
   }
 
   if (query.isPending) {
@@ -643,17 +628,10 @@ function AdminPlansPage() {
 
   return (
     <Page>
-      <PageHeader
+      <AdminHeader
+        section="plans"
         title="Plan overrides"
         description="Assign Business tiers, custom limits, or feature overrides to any installation."
-        actions={
-          <Button variant="outline" size="sm" asChild>
-            <Link to="/app">
-              <ArrowLeft />
-              Back to dashboard
-            </Link>
-          </Button>
-        }
       />
       <div className="max-w-sm">
         <Input
