@@ -12,13 +12,17 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as CookiesRouteImport } from './routes/cookies'
+import { Route as DocsRouteImport } from './routes/docs'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as PricingRouteImport } from './routes/pricing'
 import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as SelfHostedAiCodeReviewRouteImport } from './routes/self-hosted-ai-code-review'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AppInstallationIdRouteImport } from './routes/_app/$installationId'
 import { Route as AppAppRouteImport } from './routes/_app/app'
 import { Route as ApiSplatRouteImport } from './routes/api/$'
 import { Route as CliAuthRouteImport } from './routes/cli/auth'
+import { Route as CompareCoderabbitRouteImport } from './routes/compare/coderabbit'
 import { Route as WebhooksSplatRouteImport } from './routes/webhooks/$'
 import { Route as AppInstallationIdIndexRouteImport } from './routes/_app/$installationId/index'
 import { Route as AppInstallationIdActivityRouteImport } from './routes/_app/$installationId/activity'
@@ -52,14 +56,29 @@ const CookiesRoute = CookiesRouteImport.update({
   path: '/cookies',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsRoute = DocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PricingRoute = PricingRouteImport.update({
+  id: '/pricing',
+  path: '/pricing',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PrivacyRoute = PrivacyRouteImport.update({
   id: '/privacy',
   path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SelfHostedAiCodeReviewRoute = SelfHostedAiCodeReviewRouteImport.update({
+  id: '/self-hosted-ai-code-review',
+  path: '/self-hosted-ai-code-review',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TermsRoute = TermsRouteImport.update({
@@ -85,6 +104,11 @@ const ApiSplatRoute = ApiSplatRouteImport.update({
 const CliAuthRoute = CliAuthRouteImport.update({
   id: '/cli/auth',
   path: '/cli/auth',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CompareCoderabbitRoute = CompareCoderabbitRouteImport.update({
+  id: '/compare/coderabbit',
+  path: '/compare/coderabbit',
   getParentRoute: () => rootRouteImport,
 } as any)
 const WebhooksSplatRoute = WebhooksSplatRouteImport.update({
@@ -191,13 +215,17 @@ const AppInstallationIdReviewsReviewIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/cookies': typeof CookiesRoute
+  '/docs': typeof DocsRoute
   '/login': typeof LoginRoute
+  '/pricing': typeof PricingRoute
   '/privacy': typeof PrivacyRoute
+  '/self-hosted-ai-code-review': typeof SelfHostedAiCodeReviewRoute
   '/terms': typeof TermsRoute
   '/$installationId': typeof AppInstallationIdRouteWithChildren
   '/app': typeof AppAppRoute
   '/api/$': typeof ApiSplatRoute
   '/cli/auth': typeof CliAuthRoute
+  '/compare/coderabbit': typeof CompareCoderabbitRoute
   '/webhooks/$': typeof WebhooksSplatRoute
   '/$installationId/activity': typeof AppInstallationIdActivityRoute
   '/$installationId/billing': typeof AppInstallationIdBillingRoute
@@ -220,12 +248,16 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/cookies': typeof CookiesRoute
+  '/docs': typeof DocsRoute
   '/login': typeof LoginRoute
+  '/pricing': typeof PricingRoute
   '/privacy': typeof PrivacyRoute
+  '/self-hosted-ai-code-review': typeof SelfHostedAiCodeReviewRoute
   '/terms': typeof TermsRoute
   '/app': typeof AppAppRoute
   '/api/$': typeof ApiSplatRoute
   '/cli/auth': typeof CliAuthRoute
+  '/compare/coderabbit': typeof CompareCoderabbitRoute
   '/webhooks/$': typeof WebhooksSplatRoute
   '/$installationId/activity': typeof AppInstallationIdActivityRoute
   '/$installationId/billing': typeof AppInstallationIdBillingRoute
@@ -250,13 +282,17 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_app': typeof AppRouteWithChildren
   '/cookies': typeof CookiesRoute
+  '/docs': typeof DocsRoute
   '/login': typeof LoginRoute
+  '/pricing': typeof PricingRoute
   '/privacy': typeof PrivacyRoute
+  '/self-hosted-ai-code-review': typeof SelfHostedAiCodeReviewRoute
   '/terms': typeof TermsRoute
   '/_app/$installationId': typeof AppInstallationIdRouteWithChildren
   '/_app/app': typeof AppAppRoute
   '/api/$': typeof ApiSplatRoute
   '/cli/auth': typeof CliAuthRoute
+  '/compare/coderabbit': typeof CompareCoderabbitRoute
   '/webhooks/$': typeof WebhooksSplatRoute
   '/_app/$installationId/activity': typeof AppInstallationIdActivityRoute
   '/_app/$installationId/billing': typeof AppInstallationIdBillingRoute
@@ -281,13 +317,17 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/cookies'
+    | '/docs'
     | '/login'
+    | '/pricing'
     | '/privacy'
+    | '/self-hosted-ai-code-review'
     | '/terms'
     | '/$installationId'
     | '/app'
     | '/api/$'
     | '/cli/auth'
+    | '/compare/coderabbit'
     | '/webhooks/$'
     | '/$installationId/activity'
     | '/$installationId/billing'
@@ -310,12 +350,16 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/cookies'
+    | '/docs'
     | '/login'
+    | '/pricing'
     | '/privacy'
+    | '/self-hosted-ai-code-review'
     | '/terms'
     | '/app'
     | '/api/$'
     | '/cli/auth'
+    | '/compare/coderabbit'
     | '/webhooks/$'
     | '/$installationId/activity'
     | '/$installationId/billing'
@@ -339,13 +383,17 @@ export interface FileRouteTypes {
     | '/'
     | '/_app'
     | '/cookies'
+    | '/docs'
     | '/login'
+    | '/pricing'
     | '/privacy'
+    | '/self-hosted-ai-code-review'
     | '/terms'
     | '/_app/$installationId'
     | '/_app/app'
     | '/api/$'
     | '/cli/auth'
+    | '/compare/coderabbit'
     | '/webhooks/$'
     | '/_app/$installationId/activity'
     | '/_app/$installationId/billing'
@@ -370,11 +418,15 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AppRoute: typeof AppRouteWithChildren
   CookiesRoute: typeof CookiesRoute
+  DocsRoute: typeof DocsRoute
   LoginRoute: typeof LoginRoute
+  PricingRoute: typeof PricingRoute
   PrivacyRoute: typeof PrivacyRoute
+  SelfHostedAiCodeReviewRoute: typeof SelfHostedAiCodeReviewRoute
   TermsRoute: typeof TermsRoute
   ApiSplatRoute: typeof ApiSplatRoute
   CliAuthRoute: typeof CliAuthRoute
+  CompareCoderabbitRoute: typeof CompareCoderabbitRoute
   WebhooksSplatRoute: typeof WebhooksSplatRoute
 }
 
@@ -401,6 +453,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CookiesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs': {
+      id: '/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof DocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
@@ -408,11 +467,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/pricing': {
+      id: '/pricing'
+      path: '/pricing'
+      fullPath: '/pricing'
+      preLoaderRoute: typeof PricingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/privacy': {
       id: '/privacy'
       path: '/privacy'
       fullPath: '/privacy'
       preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/self-hosted-ai-code-review': {
+      id: '/self-hosted-ai-code-review'
+      path: '/self-hosted-ai-code-review'
+      fullPath: '/self-hosted-ai-code-review'
+      preLoaderRoute: typeof SelfHostedAiCodeReviewRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/terms': {
@@ -448,6 +521,13 @@ declare module '@tanstack/react-router' {
       path: '/cli/auth'
       fullPath: '/cli/auth'
       preLoaderRoute: typeof CliAuthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/compare/coderabbit': {
+      id: '/compare/coderabbit'
+      path: '/compare/coderabbit'
+      fullPath: '/compare/coderabbit'
+      preLoaderRoute: typeof CompareCoderabbitRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/webhooks/$': {
@@ -638,11 +718,15 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AppRoute: AppRouteWithChildren,
   CookiesRoute: CookiesRoute,
+  DocsRoute: DocsRoute,
   LoginRoute: LoginRoute,
+  PricingRoute: PricingRoute,
   PrivacyRoute: PrivacyRoute,
+  SelfHostedAiCodeReviewRoute: SelfHostedAiCodeReviewRoute,
   TermsRoute: TermsRoute,
   ApiSplatRoute: ApiSplatRoute,
   CliAuthRoute: CliAuthRoute,
+  CompareCoderabbitRoute: CompareCoderabbitRoute,
   WebhooksSplatRoute: WebhooksSplatRoute,
 }
 export const routeTree = rootRouteImport

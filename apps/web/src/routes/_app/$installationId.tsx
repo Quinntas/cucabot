@@ -10,7 +10,10 @@ import { ScopeSearch } from "#lib/search";
 export const Route = createFileRoute("/_app/$installationId")({
   validateSearch: ScopeSearch,
   params: {
-    parse: (raw) => ({ installationId: Number(raw.installationId) }),
+    // Installation IDs are numeric. Anything else (`/pricing`, `/favicon.ico`) skips this
+    // route and falls through to the 404 page instead of the dashboard.
+    parse: (raw) =>
+      /^\d+$/.test(raw.installationId) ? { installationId: Number(raw.installationId) } : false,
     stringify: (params) => ({ installationId: String(params.installationId) }),
   },
   beforeLoad: async ({ context, params }) => {

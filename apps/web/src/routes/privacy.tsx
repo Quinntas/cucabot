@@ -234,6 +234,10 @@ function PrivacyPolicyPage() {
             connect a Google account.
           </li>
           <li>
+            <strong>Google Analytics (optional):</strong> Visit statistics on {BRAND.url}, only if
+            you allow analytics in the cookie notice. Ad features are turned off.
+          </li>
+          <li>
             <strong>Polar.sh:</strong> Subscription checkout, invoicing, tax handling, and billing
             portal for paid Cloud plans.
           </li>

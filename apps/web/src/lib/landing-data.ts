@@ -225,5 +225,5 @@ export const LANDING_FAQS: ReadonlyArray<{
   },
 ];
 
-export const LEGAL_EFFECTIVE_DATE = "December 3, 2026";
-export const LEGAL_EFFECTIVE_ISO = "2026-12-03";
+export const LEGAL_EFFECTIVE_DATE = "December 21, 2026";
+export const LEGAL_EFFECTIVE_ISO = "2026-12-21";

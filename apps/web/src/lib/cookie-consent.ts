@@ -4,6 +4,8 @@ import { useCallback, useSyncExternalStore } from "react";
 export interface CookieConsent {
   readonly essential: true;
   readonly preferences: boolean;
+  /** Google Analytics through the Google tag; only on the hosted site. */
+  readonly analytics: boolean;
   readonly updatedAt: string;
 }
 
@@ -33,12 +35,16 @@ const parseConsent = (raw: string | null): CookieConsent | null => {
       parsed.essential === true &&
       "preferences" in parsed &&
       typeof parsed.preferences === "boolean" &&
+      // Choices saved before analytics existed don't cover it, so the notice asks again.
+      "analytics" in parsed &&
+      typeof parsed.analytics === "boolean" &&
       "updatedAt" in parsed &&
       typeof parsed.updatedAt === "string"
     ) {
       return {
         essential: true,
         preferences: parsed.preferences,
+        analytics: parsed.analytics,
         updatedAt: parsed.updatedAt,
       };
     }
@@ -99,10 +105,14 @@ const subscribe = (onChange: () => void) => {
   };
 };
 
-const persistConsent = (preferences: boolean): PersistConsentResult => {
+const persistConsent = (choice: {
+  readonly preferences: boolean;
+  readonly analytics: boolean;
+}): PersistConsentResult => {
   const next: CookieConsent = {
     essential: true,
-    preferences,
+    preferences: choice.preferences,
+    analytics: choice.analytics,
     updatedAt: new Date().toISOString(),
   };
   const serialized = JSON.stringify(next);
@@ -118,7 +128,7 @@ const persistConsent = (preferences: boolean): PersistConsentResult => {
     hasUnsavedMemoryConsent = true;
     persisted = false;
   }
-  setThemePersistenceAllowed(persisted ? null : preferences);
+  setThemePersistenceAllowed(persisted ? null : choice.preferences);
   window.dispatchEvent(new Event(CONSENT_EVENT));
   return { consent: next, persisted };
 };
@@ -131,9 +141,21 @@ export function useCookieConsent() {
     () => false,
   );
 
-  const acceptAll = useCallback(() => persistConsent(true), []);
-  const acceptEssentialOnly = useCallback(() => persistConsent(false), []);
-  const savePreferences = useCallback((preferences: boolean) => persistConsent(preferences), []);
+  const acceptAll = useCallback(() => persistConsent({ preferences: true, analytics: true }), []);
+  const acceptEssentialOnly = useCallback(
+    () => persistConsent({ preferences: false, analytics: false }),
+    [],
+  );
+  const savePreferences = useCallback(
+    (preferences: boolean) =>
+      persistConsent({ preferences, analytics: readConsent()?.analytics ?? false }),
+    [],
+  );
+  const saveAnalytics = useCallback(
+    (analytics: boolean) =>
+      persistConsent({ preferences: readConsent()?.preferences ?? false, analytics }),
+    [],
+  );
 
   return {
     consent,
@@ -141,5 +163,6 @@ export function useCookieConsent() {
     acceptAll,
     acceptEssentialOnly,
     savePreferences,
+    saveAnalytics,
   };
 }
