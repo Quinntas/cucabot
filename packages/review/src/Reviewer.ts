@@ -56,7 +56,7 @@ import {
   runPasses,
   unindexedContextFor,
 } from "./reviewer/passes.ts";
-import { verifyCandidates, verifyResolvedFindings } from "./reviewer/verify.ts";
+import { earlierFindingsFor, verifyCandidates, verifyResolvedFindings } from "./reviewer/verify.ts";
 import {
   dependencyReport,
   iacFindings,
@@ -381,6 +381,23 @@ export class Reviewer extends Context.Service<
             removedFiles: deletedPaths,
           });
 
+          // Lets verification recognise a problem that was already raised, or answered, elsewhere.
+          const raised =
+            request.config.reviews.suppressRepeated && raw.length > 0
+              ? yield* store.findingsFor(key)
+              : [];
+          const discussion = raised.some((item) => item.commentId !== null)
+            ? yield* request.client
+                .listReviewComments(request.coordinates, request.number)
+                .pipe(
+                  Effect.catchTag("GitHubError", (error) =>
+                    Effect.logWarning(`Review replies unavailable: ${error.message}`).pipe(
+                      Effect.as([]),
+                    ),
+                  ),
+                )
+            : [];
+
           const verified = yield* verifyCandidates({
             llm: request.llm,
             title: pull.title,
@@ -389,6 +406,7 @@ export class Reviewer extends Context.Service<
             sensitivity: request.config.reviews.sensitivity,
             guidelines: bundle.applied,
             memories: memoriesText,
+            earlier: earlierFindingsFor(raised, discussion),
             readFile,
           });
 

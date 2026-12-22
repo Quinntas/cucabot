@@ -1,13 +1,19 @@
 /** Second-opinion checks: confirm new findings and findings a push may have fixed. */
 import { sliceLines } from "@cucabot/code-graph";
 import type { ReviewSettings } from "@cucabot/config";
-import { type ChangedFile, renderNumberedDiff } from "@cucabot/github";
+import { type ChangedFile, renderNumberedDiff, type ReviewComment } from "@cucabot/github";
 import { type AppliedGuideline, renderGuidelines } from "@cucabot/guidelines";
 import type { Llm } from "@cucabot/llm";
 import { Effect, Option } from "effect";
-import { FixedVerificationResult, type ReviewFinding, ReviewPassResult } from "../finding.ts";
+import {
+  type CandidateFinding,
+  FixedVerificationResult,
+  type ReviewFinding,
+  VerificationResult,
+} from "../finding.ts";
 import { dedupe, worthVerifying } from "../postprocess.ts";
 import {
+  type EarlierFinding,
   FIXED_VERIFICATION_SYSTEM,
   type FixedVerificationCandidate,
   fixedVerificationPrompt,
@@ -58,10 +64,45 @@ export const deletionsNear = (
       : [];
   });
 
+const MAX_EARLIER_FINDINGS = 40;
+const MAX_REPLIES = 3;
+const MAX_EARLIER_CHARS = 600;
+
+/**
+ * Pure: the findings already posted on a pull request, newest first, with the last human
+ * replies in each thread. Fixed ones are left out, so a problem that comes back is new again.
+ */
+export const earlierFindingsFor = (
+  previous: ReadonlyArray<FindingRow>,
+  comments: ReadonlyArray<ReviewComment>,
+): ReadonlyArray<EarlierFinding> => {
+  const replies = Map.groupBy(
+    comments.filter((comment) => comment.user !== null && comment.user.type !== "Bot"),
+    (comment) => comment.in_reply_to_id,
+  );
+  return previous
+    .filter((item) => item.status !== "fixed")
+    .toSorted((left, right) => right.createdAt.getTime() - left.createdAt.getTime())
+    .slice(0, MAX_EARLIER_FINDINGS)
+    .map((item) => ({
+      fingerprint: item.fingerprint,
+      path: item.path,
+      line: item.line,
+      status: item.status,
+      title: item.title,
+      body: item.body.slice(0, MAX_EARLIER_CHARS),
+      replies: (item.commentId === null ? [] : (replies.get(item.commentId) ?? []))
+        .toSorted((left, right) => left.id - right.id)
+        .slice(-MAX_REPLIES)
+        .map((reply) => reply.body.trim().slice(0, MAX_EARLIER_CHARS)),
+    }));
+};
+
 /**
  * Second-opinion pass: checks candidate findings against the source and deleted lines
  * around each cited line to remove false positives, tighten prose, and calibrate
- * severity, evidence and blocker flags. Falls back cleanly on failure.
+ * severity, evidence and blocker flags. Links candidates that repeat an `earlier` finding
+ * to it. Falls back cleanly on failure.
  */
 export const verifyCandidates = <E>(input: {
   readonly llm: Llm;
@@ -71,9 +112,11 @@ export const verifyCandidates = <E>(input: {
   readonly sensitivity: ReviewSettings["sensitivity"];
   readonly guidelines: ReadonlyArray<AppliedGuideline>;
   readonly memories: string;
+  readonly earlier?: ReadonlyArray<EarlierFinding>;
   readonly readFile: (path: string) => Effect.Effect<Option.Option<string>, E>;
-}) =>
+}): Effect.Effect<ReadonlyArray<CandidateFinding>> =>
   Effect.gen(function* () {
+    const earlier = input.earlier ?? [];
     const fileByPath = new Map(input.files.map((file) => [file.path, file]));
     const prelim = dedupe(
       input.candidates
@@ -117,7 +160,7 @@ export const verifyCandidates = <E>(input: {
         input.llm
           .generateObject({
             name: "review_verify",
-            schema: ReviewPassResult,
+            schema: VerificationResult,
             system: VERIFICATION_SYSTEM,
             prompt: verificationPrompt({
               title: input.title,
@@ -127,14 +170,20 @@ export const verifyCandidates = <E>(input: {
                 batch.map(({ finding }) => finding.path),
               ),
               memories: input.memories,
+              earlier,
             }),
           })
           .pipe(
-            Effect.map((result) => result.findings),
+            Effect.map((result) =>
+              result.findings.map(({ repeatOf, ...finding }): CandidateFinding => {
+                const match = repeatOf === null ? undefined : earlier[repeatOf - 1];
+                return match === undefined ? finding : { ...finding, repeatOf: match.fingerprint };
+              }),
+            ),
             Effect.catchTag("LlmError", (error) =>
               Effect.logWarning(
                 `Verification pass failed, keeping candidates: ${error.message}`,
-              ).pipe(Effect.as(batch.map((entry) => entry.finding))),
+              ).pipe(Effect.as(batch.map((entry): CandidateFinding => entry.finding))),
             ),
           ),
       { concurrency: PASS_CONCURRENCY },

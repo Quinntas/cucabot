@@ -32,6 +32,13 @@ describe("modelCapabilities", () => {
     expect(sonnet.effort?.defaultEffort).toBe("high");
     expect(sonnet.fastMode).toBe(false);
 
+    const opus56 = modelCapabilities("anthropic", "claude-opus-5-6");
+    expect(opus56.effort).toEqual(opus55.effort);
+    expect(opus56.fastMode).toBe(false);
+    const sonnet56 = modelCapabilities("anthropic", "claude-sonnet-5-6");
+    expect(sonnet56.effort?.defaultEffort).toBe("medium");
+    expect(sonnet56.fastMode).toBe(false);
+
     expect(effortIds("anthropic", "claude-sonnet-4-6")).toEqual(["low", "medium", "high", "max"]);
     expect(modelCapabilities("anthropic", "claude-haiku-5-5").effort?.defaultEffort).toBe("medium");
   });

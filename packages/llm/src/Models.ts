@@ -82,7 +82,9 @@ export class Models extends Context.Service<
         const languageModel = yield* makeLanguageModel(credential, model, variant).pipe(
           Effect.provideService(HttpClient.HttpClient, http),
         );
-        return fromLanguageModel(languageModel, credential.provider, model);
+        return fromLanguageModel(languageModel, credential.provider, model, {
+          fastMode: variant.fastMode === true,
+        });
       });
 
       return Models.of({ forInstallation });

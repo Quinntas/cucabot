@@ -2,6 +2,7 @@ import type { ReviewSettings, Sensitivity } from "@cucabot/config";
 import { similarity } from "@cucabot/core";
 import { type ChangedFile, commentableLines } from "@cucabot/github";
 import {
+  type CandidateFinding,
   evidenceRank,
   findingFingerprint,
   legacyFindingFingerprint,
@@ -67,10 +68,10 @@ const score = (finding: ReviewFinding) =>
   SEVERITY_RANK[finding.severity] * 2 + (finding.blocker ? 3 : 0) + clamp(finding.confidence);
 
 /** Pure: removes near-duplicates, keeping the highest-scoring instance. */
-export const dedupe = (findings: ReadonlyArray<ReviewFinding>): ReadonlyArray<ReviewFinding> =>
+export const dedupe = <F extends ReviewFinding>(findings: ReadonlyArray<F>): ReadonlyArray<F> =>
   findings
     .toSorted((left, right) => score(right) - score(left))
-    .reduce<ReadonlyArray<ReviewFinding>>(
+    .reduce<ReadonlyArray<F>>(
       (kept, finding) =>
         kept.some((other) => isDuplicate(other, finding)) ? kept : kept.concat(finding),
       [],
@@ -127,7 +128,7 @@ export const extractDiffSnippet = (file: ChangedFile, targetLine: number, radius
 };
 
 export interface PostProcessInput {
-  readonly findings: ReadonlyArray<ReviewFinding>;
+  readonly findings: ReadonlyArray<CandidateFinding>;
   readonly files: ReadonlyArray<ChangedFile>;
   readonly settings: ReviewSettings;
   /** Fingerprints the team dismissed (👎 or dashboard dismiss) — never raised again. */
@@ -144,10 +145,10 @@ const ANCHOR_RADIUS = 3;
  * Pure: a blocker needs evidence at least as strong as `blockingEvidence`. Weaker ones are
  * kept as regular findings (critical becomes high) so a guess never blocks a merge.
  */
-export const applyEvidenceGate = (
-  finding: ReviewFinding,
+export const applyEvidenceGate = <F extends ReviewFinding>(
+  finding: F,
   blockingEvidence: ReviewSettings["blockingEvidence"],
-): ReviewFinding =>
+): F =>
   evidenceRank(finding.evidence) <= evidenceRank(blockingEvidence) ||
   (!finding.blocker && finding.severity !== "critical")
     ? finding
@@ -179,7 +180,7 @@ export const postProcess = (input: PostProcessInput): ReadonlyArray<PreparedFind
           finding.severity === "critical" ||
           !input.settings.mutedCategories.includes(finding.category),
       ),
-  ).flatMap((finding): ReadonlyArray<PreparedFinding> => {
+  ).flatMap(({ repeatOf, ...finding }): ReadonlyArray<PreparedFinding> => {
     const id = findingFingerprint(finding);
     const legacyId = legacyFindingFingerprint(finding);
     if (input.dismissed.has(id) || input.dismissed.has(legacyId)) {
@@ -219,9 +220,15 @@ export const postProcess = (input: PostProcessInput): ReadonlyArray<PreparedFind
       suggestion: safeSuggestion,
     };
 
-    const matchedPrior = prior.find(
-      (item) => matchesPriorFinding(finding, item, id) || item.fingerprint === legacyId,
-    );
+    // A repeat only the model recognised never hides a blocker: showing it twice is safer.
+    const judgedRepeat =
+      finding.blocker || finding.severity === "critical"
+        ? undefined
+        : prior.find((item) => item.fingerprint === repeatOf);
+    const matchedPrior =
+      prior.find(
+        (item) => matchesPriorFinding(finding, item, id) || item.fingerprint === legacyId,
+      ) ?? judgedRepeat;
     const repeated =
       input.settings.suppressRepeated &&
       (input.previouslyRaised.has(id) ||
