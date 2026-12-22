@@ -107,8 +107,10 @@ function PlanLimitSummary({ limits }: { readonly limits: PlanLimits }) {
         <span className="font-mono text-foreground">{formatLimit(limits.maxCustomGuidelines)}</span>
       </li>
       <li className="flex justify-between gap-2">
-        <span>Max files / review</span>
-        <span className="font-mono text-foreground">{formatLimit(limits.maxFilesPerReview)}</span>
+        <span>Changed lines / review</span>
+        <span className="font-mono text-foreground">
+          {formatLimit(limits.maxChangedLinesPerReview)}
+        </span>
       </li>
       {limits.hostedModelRunsPerMonth === 0 ? null : (
         <li className="flex justify-between gap-2">
@@ -467,7 +469,7 @@ function BillingPage() {
               </span>
               <div className="flex flex-col gap-0.5 font-mono text-xs">
                 <span>History: {formatLimit(billing.limits.insightsHistoryDays, " days")}</span>
-                <span>Max files/review: {formatLimit(billing.limits.maxFilesPerReview)}</span>
+                <span>Lines/review: {formatLimit(billing.limits.maxChangedLinesPerReview)}</span>
               </div>
             </div>
           </div>

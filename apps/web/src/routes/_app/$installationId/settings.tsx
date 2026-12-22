@@ -67,8 +67,8 @@ const CONTEXT_BUDGETS = [
 
 const BLOCKING_EVIDENCE = [
   { value: "reproduced", label: "Reproduced — only findings shown to fail" },
-  { value: "traced", label: "Traced — the code path was followed (recommended)" },
-  { value: "likely", label: "Likely — strong signal, not fully traced" },
+  { value: "traced", label: "Traced — the code path was followed" },
+  { value: "likely", label: "Likely — strong signal, not fully traced (recommended)" },
 ];
 
 const APPROVAL_MODES = [
@@ -167,7 +167,6 @@ function SettingsForm({
         excludedLabels: [...config.reviews.excludedLabels] as ReadonlyArray<string>,
         excludedUsers: [...config.reviews.excludedUsers] as ReadonlyArray<string>,
         mutedCategories: [...config.reviews.mutedCategories] as ReadonlyArray<string>,
-        maxFiles: config.reviews.maxFiles,
         maxFileLines: config.reviews.maxFileLines,
         maxTotalLines: config.reviews.maxTotalLines,
         maxComments: config.reviews.maxComments,
@@ -442,17 +441,8 @@ function SettingsForm({
 
             <Section
               title="Review limits"
-              description="Guardrails for very large pull requests. Anything left out is listed in the review. Set a limit to 0 to turn it off."
+              description="Guardrails for very large pull requests. A review that leaves files out says Partly Reviewed, lists them, and never approves. Set a limit to 0 to turn it off."
             >
-              <form.AppField name="reviews.maxFiles">
-                {(field) => (
-                  <field.NumberField
-                    label="Max files per review"
-                    min={0}
-                    description="Files past this limit are not reviewed."
-                  />
-                )}
-              </form.AppField>
               <form.AppField name="reviews.maxFileLines">
                 {(field) => (
                   <field.NumberField
@@ -468,8 +458,8 @@ function SettingsForm({
                   <field.NumberField
                     label="Max changed lines per review"
                     min={0}
-                    step={500}
-                    description="Files that would go past this budget are not reviewed."
+                    step={1000}
+                    description="The size of the whole diff. Riskier files go first; files that don't fit are not reviewed."
                   />
                 )}
               </form.AppField>

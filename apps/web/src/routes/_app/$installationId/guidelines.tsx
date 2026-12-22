@@ -1,11 +1,13 @@
 import { formatTimestamp, queryKeys } from "@cucabot/client";
-import type {
-  GuidelineView,
-  InstallationSettings,
-  RepositoryView,
-  SharedRuleMode,
-  SharedRuleView,
-  TestGuidelineResponse,
+import {
+  type GuidelineView,
+  type InstallationSettings,
+  type RepositoryView,
+  reviewStatusLabel,
+  type SharedRuleMode,
+  type SharedRuleView,
+  type TestGuidelineResponse,
+  unreviewedFilesLabel,
 } from "@cucabot/contract";
 import { Badge } from "@cucabot/ui/components/badge";
 import { Button } from "@cucabot/ui/components/button";
@@ -547,11 +549,14 @@ function TestGuidelineDialog({
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <div className="flex items-center gap-2">
                 <Badge variant={result.verdict === "ready_to_merge" ? "outline" : "destructive"}>
-                  {result.verdict === "ready_to_merge" ? "Code Looks Good" : "Needs Changes"}
+                  {reviewStatusLabel(result.verdict, result.unreviewedFiles ?? 0)}
                 </Badge>
                 <span className="text-muted-foreground">
                   {result.findings.length} finding{result.findings.length === 1 ? "" : "s"} across{" "}
                   {result.reviewedFiles} file{result.reviewedFiles === 1 ? "" : "s"}
+                  {result.unreviewedFiles !== undefined && result.unreviewedFiles > 0
+                    ? ` · ${unreviewedFilesLabel(result.unreviewedFiles)}`
+                    : ""}
                 </span>
               </div>
               <span className="font-mono text-xs text-muted-foreground">{result.model}</span>

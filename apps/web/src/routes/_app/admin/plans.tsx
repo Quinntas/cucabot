@@ -73,7 +73,7 @@ const limitDraftsFrom = (custom: PartialPlanLimits): Record<PlanLimitKey, LimitD
   agentRunsPerMonth: limitDraftFor(custom, "agentRunsPerMonth"),
   insightsHistoryDays: limitDraftFor(custom, "insightsHistoryDays"),
   maxCustomGuidelines: limitDraftFor(custom, "maxCustomGuidelines"),
-  maxFilesPerReview: limitDraftFor(custom, "maxFilesPerReview"),
+  maxChangedLinesPerReview: limitDraftFor(custom, "maxChangedLinesPerReview"),
   hostedModelRunsPerMonth: limitDraftFor(custom, "hostedModelRunsPerMonth"),
 });
 

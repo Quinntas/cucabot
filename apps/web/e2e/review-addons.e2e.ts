@@ -74,7 +74,7 @@ const billing = {
     agentRunsPerMonth: null,
     insightsHistoryDays: null,
     maxCustomGuidelines: null,
-    maxFilesPerReview: null,
+    maxChangedLinesPerReview: null,
     hostedModelRunsPerMonth: null,
   },
   usage: {
@@ -327,6 +327,13 @@ const review = {
   fixAllPrompt,
 } satisfies ReviewDetailView;
 
+const partialReview = {
+  ...review,
+  id: "partial",
+  verdict: "ready_to_merge",
+  omittedFiles: [{ path: "src/huge.ts", changes: 3000, reason: "max-file-lines" }],
+} satisfies ReviewDetailView;
+
 /** Serves a signed-in admin's API from fixtures; records the writes. */
 const mockApi = async (page: Page) => {
   const writes: Array<{ method: string; path: string; body: unknown }> = [];
@@ -349,6 +356,7 @@ const mockApi = async (page: Page) => {
       [`${base}/impact`]: impact,
       [`${base}/memories`]: memories,
       [`${base}/reviews/r1`]: review,
+      [`${base}/reviews/partial`]: partialReview,
     };
     return path in routes
       ? json(routes[path])
@@ -392,6 +400,17 @@ test("a review shows merge risk, the approval decision, dependency alerts, and t
   // Windows clipboards hand text back with CRLF line endings.
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   expect(copied.replaceAll("\r\n", "\n")).toBe(fixAllPrompt);
+});
+
+test("a review that left files out says so instead of looking good", async ({ page }) => {
+  await mockApi(page);
+  await page.goto(`/${INSTALLATION}/reviews/partial`);
+  await expect(page.getByText("Partly Reviewed")).toBeVisible();
+  await expect(page.getByText("Code Looks Good")).toHaveCount(0);
+  await page.getByRole("tab", { name: /Files/ }).click();
+  await expect(page.getByText("Not reviewed (1)")).toBeVisible();
+  await expect(page.getByText("These files are over the review limits.")).toBeVisible();
+  await shot(page, "review-partial");
 });
 
 test("pending memories wait for approval and show usage", async ({ page }) => {

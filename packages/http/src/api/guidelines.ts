@@ -201,6 +201,7 @@ export const GuidelineRoutes = Layer.effectDiscard(
           return {
             verdict: outcome.verdict,
             reviewedFiles: outcome.reviewedFiles,
+            unreviewedFiles: outcome.omittedFiles.length,
             model: outcome.model,
             durationMillis: outcome.durationMillis,
             findings: outcome.findings.map((finding) => ({

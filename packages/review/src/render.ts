@@ -1,4 +1,10 @@
 import type { Evidence } from "@cucabot/config";
+import {
+  isPartlyReviewed,
+  onlyMissingDiffs,
+  reviewStatusLabel,
+  unreviewedFilesLabel,
+} from "@cucabot/contract";
 import { type CheckRunAnnotation, type DraftReviewComment, withMarker } from "@cucabot/github";
 import type { DependencyFinding, SecretFinding } from "@cucabot/security";
 import type { PreparedFinding, Severity } from "./finding.ts";
@@ -302,6 +308,7 @@ const OMIT_LABEL: Readonly<Record<OmitReason, string>> = {
   "max-files": "file limit",
   "max-file-lines": "too large",
   "max-total-lines": "line budget",
+  "no-diff": "no diff from GitHub",
 };
 
 const formatDuration = (millis: number | undefined): string => {
@@ -393,6 +400,8 @@ export const buildCheckRunOutput = (input: {
   readonly detailsUrl?: string;
   readonly risk?: MergeRisk;
   readonly dependencyFindings?: ReadonlyArray<DependencyFinding>;
+  /** How many files the review limits left out. */
+  readonly unreviewedFiles?: number;
 }): {
   readonly title: string;
   readonly summary: string;
@@ -403,9 +412,12 @@ export const buildCheckRunOutput = (input: {
   const blockers = visible.filter(isBlocking);
   const dependencies = input.dependencyFindings ?? [];
   const dependencyBlockers = dependencies.filter((finding) => finding.blocking);
+  const unreviewed = input.unreviewedFiles ?? 0;
   const title =
     input.verdict === "ready_to_merge"
-      ? "Ready to merge"
+      ? unreviewed > 0
+        ? `Partly reviewed (${unreviewedFilesLabel(unreviewed)})`
+        : "Ready to merge"
       : blockers.length > 0
         ? `Needs changes (${blockers.length} blocker${blockers.length === 1 ? "" : "s"})`
         : input.secrets.length > 0
@@ -413,6 +425,7 @@ export const buildCheckRunOutput = (input: {
           : `Needs changes (${dependencyBlockers.length} dependency issue${dependencyBlockers.length === 1 ? "" : "s"})`;
   const summaryParts = [
     `Reviewed ${input.reviewedFiles} file${input.reviewedFiles === 1 ? "" : "s"}`,
+    ...(unreviewed > 0 ? [unreviewedFilesLabel(unreviewed)] : []),
     `${visible.length} finding${visible.length === 1 ? "" : "s"}`,
     ...(input.risk === undefined ? [] : [`merge risk ${input.risk.level}`]),
     ...(input.secrets.length > 0 ? [`${input.secrets.length} potential secret(s)`] : []),
@@ -494,19 +507,28 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
   const omitted = input.omittedFiles ?? [];
   const resolved = input.resolvedTitles ?? [];
 
-  const statusLine =
-    input.verdict === "ready_to_merge"
-      ? "**Status:** Code Looks Good 👍"
-      : "**Status:** Needs Changes ⚠️";
+  const partial = isPartlyReviewed(input.verdict, omitted.length);
+  const statusLine = `**Status:** ${reviewStatusLabel(input.verdict, omitted.length)} ${
+    input.verdict === "ready_to_merge" && !partial ? "👍" : "⚠️"
+  }`;
+  const unreviewedLine =
+    omitted.length === 0
+      ? ""
+      : onlyMissingDiffs(omitted)
+        ? `**${unreviewedFilesLabel(omitted.length)}** because GitHub didn't send a diff. Check ${omitted.length === 1 ? "it" : "them"} by hand.`
+        : `**${unreviewedFilesLabel(omitted.length)}** because this pull request is over the review limits. Split it into smaller ones, or raise the limits in **Settings** and re-review.`;
   const dependencies = input.dependencyFindings ?? [];
   const dependencyBlockers = dependencies.filter((finding) => finding.blocking);
   const contextSources = input.contextSources ?? [];
 
+  const noBlockers = partial
+    ? `No blocking issues found in the ${input.reviewedFiles === 1 ? "one file" : `${input.reviewedFiles} files`} this review covered.`
+    : "No blocking issues found.";
   const summaryLine =
     input.verdict === "ready_to_merge"
       ? visible.length === 0
-        ? "No blocking issues found."
-        : `No blocking issues found. (${countBy(visible)})`
+        ? noBlockers
+        : `${noBlockers} (${countBy(visible)})`
       : [
           blockers.length > 0
             ? `Found ${blockers.length} blocking issue${blockers.length === 1 ? "" : "s"}.`
@@ -558,6 +580,7 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
   const sections = [
     statusLine,
     summaryLine,
+    unreviewedLine,
     ...renderPolicyLines(input.risk, input.approval),
     blockersTableSection,
     dependencySection,
@@ -590,7 +613,7 @@ export const renderReviewBody = (input: ReviewBodyInput): string => {
       ),
     ),
     collapsible(
-      `⚠️ Not reviewed: ${omitted.length} file${omitted.length === 1 ? "" : "s"} over the review limits`,
+      `⚠️ Not reviewed: ${omitted.length} file${omitted.length === 1 ? "" : "s"}`,
       omitted.map(
         (file) =>
           `- \`${file.path}\` (${file.changes} line${file.changes === 1 ? "" : "s"}, ${OMIT_LABEL[file.reason]})`,

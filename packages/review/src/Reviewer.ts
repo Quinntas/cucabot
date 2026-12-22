@@ -29,7 +29,14 @@ import { scanSecrets } from "@cucabot/security";
 import { Clock, Context, Effect, Exit, Layer, Option, Result } from "effect";
 import { randomUUID } from "node:crypto";
 import { findingFingerprint, matchesPriorFinding, type PriorFindingSummary } from "./finding.ts";
-import { addedText, applyReviewLimits, removedFiles, reviewableFiles } from "./plan.ts";
+import {
+  addedText,
+  applyReviewLimits,
+  filesWithoutDiff,
+  removedFiles,
+  reviewableFiles,
+  unreviewedFiles,
+} from "./plan.ts";
 import { postProcess } from "./postprocess.ts";
 import { assessMergeRisk, decideApproval, reviewSize } from "./policy.ts";
 import { renderRoutingComment, splitSuggestion, splitThreshold } from "./routing.ts";
@@ -185,10 +192,23 @@ export class Reviewer extends Context.Service<
         if (Result.isFailure(scope)) {
           return { _tag: "Skipped", reason: scope.failure } satisfies ReviewOutcome;
         }
-        const { files, omitted } = applyReviewLimits(
+        const { files, omitted: overLimits } = applyReviewLimits(
           reviewableFiles(scope.success.files, request.config.reviews),
           request.config.reviews,
         );
+        const omitted = [
+          ...overLimits,
+          ...filesWithoutDiff(scope.success.allFiles, request.config.reviews),
+        ];
+        const unreviewed = unreviewedFiles({
+          files: reviewableFiles(scope.success.allFiles, request.config.reviews),
+          reviewed: files,
+          omitted,
+          earlier: scope.success.incremental
+            ? yield* store.lastOmittedFiles(request.installationId, key)
+            : [],
+          settings: request.config.reviews,
+        });
         const deletedPaths = removedFiles(scope.success.allFiles, request.config.reviews);
         const fileCache = new Map<string, Option.Option<string>>();
         const readFile = (path: string): Effect.Effect<Option.Option<string>, GitHubError> => {
@@ -490,6 +510,7 @@ export class Reviewer extends Context.Service<
                 (item.commentId === null || !thumbedDownSet.has(item.commentId)),
             ),
             files: scope.success.allFiles,
+            unreviewedFiles: unreviewed.length,
             author: pull.user.login,
           });
           const reviewId = randomUUID();
@@ -515,7 +536,7 @@ export class Reviewer extends Context.Service<
             repoUrl,
             durationMillis: completedAt - startedAt,
             resolvedTitles: fixed.map((item) => item.title),
-            omittedFiles: omitted,
+            omittedFiles: unreviewed,
             ...(detailsUrl === undefined ? {} : { detailsUrl }),
             risk,
             approval,
@@ -539,7 +560,7 @@ export class Reviewer extends Context.Service<
           return yield* Effect.uninterruptible(
             Effect.gen(function* () {
               const published = yield* Effect.result(
-                postReview(request, pull, body, prepared, verdict, approval),
+                postReview(request, pull, body, prepared, verdict, approval, unreviewed.length),
               );
               if (Result.isFailure(published)) {
                 const outcome = published.failure;
@@ -582,7 +603,7 @@ export class Reviewer extends Context.Service<
                         files.length,
                         checkRunId,
                         detailsUrl,
-                        { risk, dependencyFindings },
+                        { risk, dependencyFindings, unreviewedFiles: unreviewed.length },
                       ),
                     ),
                   ),
@@ -644,7 +665,7 @@ export class Reviewer extends Context.Service<
                   sensitivity: request.config.reviews.sensitivity,
                   reviewedFiles: files.length,
                   filePaths: files.map((file) => file.path),
-                  omittedFiles: omitted,
+                  omittedFiles: unreviewed,
                   additions: files.reduce((sum, file) => sum + file.additions, 0),
                   deletions: files.reduce((sum, file) => sum + file.deletions, 0),
                   fixed: updated.length,
@@ -726,10 +747,11 @@ export class Reviewer extends Context.Service<
       ) {
         const startedAt = yield* Clock.currentTimeMillis;
         const usageBefore = readLlmUsage(request.llm);
-        const { files, omitted } = applyReviewLimits(
+        const { files, omitted: overLimits } = applyReviewLimits(
           reviewableFiles(request.files, request.config.reviews),
           request.config.reviews,
         );
+        const omitted = [...overLimits, ...filesWithoutDiff(request.files, request.config.reviews)];
         if (files.length === 0) {
           const finishedAt = yield* Clock.currentTimeMillis;
           return {

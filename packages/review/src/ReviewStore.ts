@@ -10,9 +10,11 @@ import {
   pullRequests,
 } from "@cucabot/db";
 import type { PullRequest } from "@cucabot/github";
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { Context, Effect, Layer, Option } from "effect";
+import { ReviewOmittedFile } from "@cucabot/contract";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { Context, Effect, Layer, Option, Schema } from "effect";
 import type { PreparedFinding } from "./finding.ts";
+import type { OmittedFile } from "./plan.ts";
 
 export type PullRequestRow = typeof pullRequests.$inferSelect;
 export type FindingRow = typeof findings.$inferSelect;
@@ -40,6 +42,8 @@ export interface AgentRunInput {
   readonly details?: Readonly<Record<string, unknown>>;
   readonly durationMillis: number;
 }
+
+const decodeOmittedFiles = Schema.decodeUnknownOption(Schema.Array(ReviewOmittedFile));
 
 const toDate = (value: string | null) => (value === null ? null : new Date(value));
 
@@ -97,6 +101,11 @@ export class ReviewStore extends Context.Service<
       installationId: number,
       runId: string,
     ): Effect.Effect<Option.Option<AgentRunRow>, DbError>;
+    /** Files the latest posted review of a pull request left out because of the review limits. */
+    lastOmittedFiles(
+      installationId: number,
+      key: PullKey,
+    ): Effect.Effect<ReadonlyArray<OmittedFile>, DbError>;
     countRuns(
       installationId: number,
       repoId: number,
@@ -356,6 +365,33 @@ export class ReviewStore extends Context.Service<
             Effect.mapError(dbError),
           );
 
+      const lastOmittedFiles = (installationId: number, key: PullKey) =>
+        db
+          .select({ omitted: sql<unknown>`${agentRuns.details}->'omittedFiles'` })
+          .from(agentRuns)
+          .where(
+            and(
+              eq(agentRuns.installationId, installationId),
+              eq(agentRuns.repoId, key.repoId),
+              eq(agentRuns.prNumber, key.number),
+              eq(agentRuns.kind, "review"),
+              eq(agentRuns.status, "succeeded"),
+              // Dry runs are recorded too, but nothing they left out was ever posted.
+              sql`${agentRuns.details}->>'source' = 'pr'`,
+            ),
+          )
+          .orderBy(desc(agentRuns.createdAt))
+          .limit(1)
+          .pipe(
+            Effect.map((rows) =>
+              Option.getOrElse(
+                decodeOmittedFiles(rows[0]?.omitted),
+                (): ReadonlyArray<OmittedFile> => [],
+              ),
+            ),
+            Effect.mapError(dbError),
+          );
+
       const countRuns = (
         installationId: number,
         repoId: number,
@@ -399,6 +435,7 @@ export class ReviewStore extends Context.Service<
         dismissedFingerprints,
         recordRun,
         getRun,
+        lastOmittedFiles,
         countRuns,
       });
     }),

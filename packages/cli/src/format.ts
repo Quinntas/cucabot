@@ -1,4 +1,10 @@
-import type { CliReviewResponse, CliSecretView } from "@cucabot/contract";
+import {
+  type CliReviewResponse,
+  type CliSecretView,
+  isPartlyReviewed,
+  reviewStatusLabel,
+  unreviewedFilesLabel,
+} from "@cucabot/contract";
 
 const SEVERITY_ICON: Readonly<Record<string, string>> = {
   critical: "[CRITICAL]",
@@ -10,8 +16,8 @@ const SEVERITY_ICON: Readonly<Record<string, string>> = {
 
 /** Pure: human-readable terminal summary of a CLI review result. */
 export const formatReviewOutput = (result: CliReviewResponse): string => {
-  const status =
-    result.verdict === "ready_to_merge" ? "Status: Code Looks Good" : "Status: Needs Changes";
+  const omitted = result.omittedFiles ?? [];
+  const status = `Status: ${reviewStatusLabel(result.verdict, omitted.length)}`;
   const seconds = Math.max(1, Math.round(result.durationMillis / 1000));
   const lines: Array<string> = [
     status,
@@ -26,7 +32,12 @@ export const formatReviewOutput = (result: CliReviewResponse): string => {
   }
 
   if (result.findings.length === 0 && result.secrets.length === 0) {
-    lines.push("", "No blocking issues found.");
+    lines.push(
+      "",
+      isPartlyReviewed(result.verdict, omitted.length)
+        ? "No blocking issues found in the files this review covered."
+        : "No blocking issues found.",
+    );
   } else {
     for (const finding of result.findings) {
       const badge = SEVERITY_ICON[finding.severity] ?? `[${finding.severity.toUpperCase()}]`;
@@ -48,9 +59,11 @@ export const formatReviewOutput = (result: CliReviewResponse): string => {
     }
   }
 
-  const omitted = result.omittedFiles ?? [];
   if (omitted.length > 0) {
-    lines.push("", `Not reviewed (over the review limits): ${omitted.length} file(s)`);
+    lines.push(
+      "",
+      `${unreviewedFilesLabel(omitted.length)} because the changes are over the review limits. Split them, or raise the limits in Settings:`,
+    );
     for (const file of omitted) {
       lines.push(`  - ${file.path} (${file.changes} lines, ${file.reason})`);
     }

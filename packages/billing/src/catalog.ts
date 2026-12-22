@@ -55,7 +55,7 @@ export const UNLIMITED_LIMITS: PlanLimits = {
   agentRunsPerMonth: null,
   insightsHistoryDays: null,
   maxCustomGuidelines: null,
-  maxFilesPerReview: null,
+  maxChangedLinesPerReview: null,
   hostedModelRunsPerMonth: null,
 };
 
@@ -94,7 +94,7 @@ export const PLAN_DEFINITIONS: Readonly<Record<PlanTier, PlanDefinition>> = {
       agentRunsPerMonth: 20,
       insightsHistoryDays: 7,
       maxCustomGuidelines: 5,
-      maxFilesPerReview: 50,
+      maxChangedLinesPerReview: 20_000,
       hostedModelRunsPerMonth: 0,
     },
   },
@@ -128,7 +128,7 @@ export const PLAN_DEFINITIONS: Readonly<Record<PlanTier, PlanDefinition>> = {
       agentRunsPerMonth: 150,
       insightsHistoryDays: 30,
       maxCustomGuidelines: 25,
-      maxFilesPerReview: 150,
+      maxChangedLinesPerReview: 50_000,
       hostedModelRunsPerMonth: 100,
     },
   },
@@ -163,7 +163,7 @@ export const PLAN_DEFINITIONS: Readonly<Record<PlanTier, PlanDefinition>> = {
       agentRunsPerMonth: 1000,
       insightsHistoryDays: 90,
       maxCustomGuidelines: 100,
-      maxFilesPerReview: 300,
+      maxChangedLinesPerReview: 100_000,
       hostedModelRunsPerMonth: 400,
     },
   },
@@ -182,7 +182,7 @@ export const PLAN_DEFINITIONS: Readonly<Record<PlanTier, PlanDefinition>> = {
       agentRunsPerMonth: null,
       insightsHistoryDays: 365,
       maxCustomGuidelines: null,
-      maxFilesPerReview: null,
+      maxChangedLinesPerReview: null,
       hostedModelRunsPerMonth: null,
     },
   },
@@ -214,7 +214,7 @@ export const LIMIT_LABELS: Readonly<Record<PlanLimitKey, string>> = {
   agentRunsPerMonth: "Agent runs per billing period",
   insightsHistoryDays: "Insights history window",
   maxCustomGuidelines: "Custom guidelines",
-  maxFilesPerReview: "Max files per review",
+  maxChangedLinesPerReview: "Max changed lines per review",
   hostedModelRunsPerMonth: "Hosted model runs per billing period",
 };
 
@@ -598,15 +598,15 @@ export const currentQuotaWindow = (row: InstallationBillingRow | null, now: Date
   return { start, end };
 };
 
-/** Clamps `config.reviews.maxFiles` to the plan ceiling; `0` means unlimited in RepoConfig. */
-export const clampMaxFiles = (requestedMaxFiles: number, planCap: number | null): number => {
+/** Clamps `config.reviews.maxTotalLines` to the plan ceiling; `0` means unlimited in RepoConfig. */
+export const clampMaxChangedLines = (requested: number, planCap: number | null): number => {
   if (planCap === null) {
-    return requestedMaxFiles;
+    return requested;
   }
-  if (requestedMaxFiles === 0) {
+  if (requested === 0) {
     return planCap;
   }
-  return Math.min(requestedMaxFiles, planCap);
+  return Math.min(requested, planCap);
 };
 
 export const clampInsightsDays = (requestedDays: number, planCap: number | null): number =>

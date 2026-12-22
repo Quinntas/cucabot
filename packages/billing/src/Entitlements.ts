@@ -16,7 +16,7 @@ import { and, count, eq, gte, inArray, lt } from "drizzle-orm";
 import { Clock, Context, Effect, Layer } from "effect";
 import {
   clampInsightsDays as clampInsightsDaysPure,
-  clampMaxFiles,
+  clampMaxChangedLines,
   currentQuotaWindow,
   FEATURE_LABELS,
   type InstallationBillingRow,
@@ -383,13 +383,16 @@ export class Entitlements extends Context.Service<
             return config;
           }
           const state = yield* getState(installationId);
-          const maxFiles = clampMaxFiles(config.reviews.maxFiles, state.limits.maxFilesPerReview);
-          if (maxFiles === config.reviews.maxFiles) {
+          const maxTotalLines = clampMaxChangedLines(
+            config.reviews.maxTotalLines,
+            state.limits.maxChangedLinesPerReview,
+          );
+          if (maxTotalLines === config.reviews.maxTotalLines) {
             return config;
           }
           return {
             ...config,
-            reviews: { ...config.reviews, maxFiles },
+            reviews: { ...config.reviews, maxTotalLines },
           };
         });
 

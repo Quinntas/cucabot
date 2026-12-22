@@ -40,6 +40,24 @@ export const passesThreshold = (finding: ReviewFinding, sensitivity: Sensitivity
   );
 };
 
+const CANDIDATE_MIN_CONFIDENCE = 0.2;
+
+/**
+ * Pure: whether a raw finding is worth a second look. Looser than `passesThreshold`, because
+ * verification can raise the confidence, evidence, or severity of a real bug the first pass
+ * was unsure about. `postProcess` still applies the full threshold before anything is posted.
+ */
+export const worthVerifying = (finding: ReviewFinding, sensitivity: Sensitivity): boolean => {
+  const threshold = THRESHOLDS[sensitivity];
+  return (
+    clamp(finding.confidence) >= CANDIDATE_MIN_CONFIDENCE &&
+    (finding.blocker ||
+      finding.category === "security" ||
+      SEVERITY_RANK[finding.severity] >= SEVERITY_RANK[threshold.minSeverity] - 1) &&
+    (threshold.allowStyle || finding.category !== "style")
+  );
+};
+
 const isDuplicate = (left: ReviewFinding, right: ReviewFinding) =>
   left.path === right.path &&
   Math.abs(left.line - right.line) <= 3 &&

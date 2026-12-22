@@ -76,7 +76,8 @@ export const removedFiles = (
     .filter((file) => !isGeneratedFile(file.path) && !matchesAnyGlob(settings.skipFiles, file.path))
     .map((file) => file.path);
 
-export type OmitReason = "max-files" | "max-file-lines" | "max-total-lines";
+/** `max-files` is no longer set, but reviews recorded before the file limit was removed still have it. */
+export type OmitReason = "max-files" | "max-file-lines" | "max-total-lines" | "no-diff";
 
 export interface OmittedFile {
   readonly path: string;
@@ -89,6 +90,19 @@ export interface LimitedFiles {
   readonly omitted: ReadonlyArray<OmittedFile>;
 }
 
+/**
+ * Pure: files GitHub reports as changed but sends no diff for, usually because the pull
+ * request is very large. They can't be reviewed at any limit. Binary files and pure renames have no changed lines.
+ */
+export const filesWithoutDiff = (
+  files: ReadonlyArray<ChangedFile>,
+  settings: ReviewSettings,
+): ReadonlyArray<OmittedFile> =>
+  files
+    .filter((file) => file.status !== "removed" && file.patch === undefined && changesOf(file) > 0)
+    .filter((file) => !isGeneratedFile(file.path) && !matchesAnyGlob(settings.skipFiles, file.path))
+    .map((file) => ({ path: file.path, changes: changesOf(file), reason: "no-diff" }));
+
 const changesOf = (file: ChangedFile) => file.additions + file.deletions;
 const within = (limit: number, value: number) => limit === 0 || value <= limit;
 
@@ -96,7 +110,7 @@ const within = (limit: number, value: number) => limit === 0 || value <= limit;
  * Pure: applies the size limits for very large pull requests. Higher-risk source
  * files are prioritized ahead of tests and docs when limits would otherwise drop
  * them. Files with more changed lines than `maxFileLines` are skipped, then files
- * are taken until `maxFiles` or `maxTotalLines` is reached. A limit of `0` is off.
+ * are taken while they fit in `maxTotalLines`. A limit of `0` is off.
  */
 export const applyReviewLimits = (
   files: ReadonlyArray<ChangedFile>,
@@ -114,11 +128,9 @@ export const applyReviewLimits = (
     const changes = changesOf(file);
     const reason: OmitReason | undefined = !within(settings.maxFileLines, changes)
       ? "max-file-lines"
-      : !within(settings.maxFiles, kept.length + 1)
-        ? "max-files"
-        : !within(settings.maxTotalLines, lines + changes)
-          ? "max-total-lines"
-          : undefined;
+      : !within(settings.maxTotalLines, lines + changes)
+        ? "max-total-lines"
+        : undefined;
     if (reason === undefined) {
       kept.push(file);
       lines += changes;
@@ -127,6 +139,38 @@ export const applyReviewLimits = (
     }
   }
   return { files: kept, omitted };
+};
+
+/**
+ * Pure: every file of the pull request nobody has reviewed yet. A review of new pushes only
+ * looks at the files they touched, so files left out earlier are carried forward until a
+ * later review covers them or they leave the pull request.
+ */
+export const unreviewedFiles = (input: {
+  /** All reviewable files of the pull request, not only the ones in this review's scope. */
+  readonly files: ReadonlyArray<ChangedFile>;
+  readonly reviewed: ReadonlyArray<ChangedFile>;
+  readonly omitted: ReadonlyArray<OmittedFile>;
+  /** What the previous review of this pull request left out. */
+  readonly earlier: ReadonlyArray<OmittedFile>;
+  readonly settings: ReviewSettings;
+}): ReadonlyArray<OmittedFile> => {
+  const settled = new Set([...input.reviewed, ...input.omitted].map((file) => file.path));
+  const earlier = new Map(input.earlier.map((file) => [file.path, file.reason]));
+  return [
+    ...input.omitted,
+    ...input.files.flatMap((file): ReadonlyArray<OmittedFile> => {
+      if (settled.has(file.path)) {
+        return [];
+      }
+      const changes = changesOf(file);
+      // A file this large was never reviewed, even when no earlier review was recorded.
+      const reason = within(input.settings.maxFileLines, changes)
+        ? earlier.get(file.path)
+        : "max-file-lines";
+      return reason === undefined ? [] : [{ path: file.path, changes, reason }];
+    }),
+  ];
 };
 
 const clusterKey = (path: string): string => {

@@ -1,13 +1,16 @@
 import type { Sensitivity } from "@cucabot/config";
 import type { ReviewFinding } from "./finding.ts";
 
-export const SYSTEM_BASE = `You are cucabot, a senior engineer performing a high-signal code review.
+const SEVERITY_SCALE = `Severity: critical = data loss, security breach or outage; high = wrong behavior users or operators will hit in foreseeable use; medium = wrong behavior in a narrower case, or a clear performance or reliability problem; low = minor.`;
+
+export const SYSTEM_BASE = `You are cucabot, a senior engineer performing a thorough code review.
 Review the added lines and any regression caused by deleted lines or removed files. Verify every claim against the surrounding code, imports and code graph first: do not report a check or guard that existing code already handles.
-Report only real, concrete, actionable problems with direct evidence in the code, each one once. Prefer fewer high-confidence findings over many weak ones. Never praise, restate the diff, or speculate about code you cannot see.
+Report every concrete problem this change introduces or makes worse, each one once. A separate check removes false positives afterwards, so include a plausible bug even when you cannot trace it fully, and grade its confidence and evidence honestly. Do not leave a bug out because it needs particular timing, input, state or a failure to happen: name that condition in the explanation. Never praise or restate the diff.
 Diff format: "@@N" opens a hunk at new-side line N. "N+code" is added line N. "+N-M" is followed by added lines N through M, one per row. A leading space marks an unchanged line and "-" a deleted line, which has no new-side number. "…" marks unchanged text omitted from a minified line.
 Cite new-side line numbers. A suggestion must be an exact drop-in replacement for lines line..endLine, preserving indentation; set it to null when unsure, and always for a line shown with "…".
 Keep explanation to 1-3 sentences and put the concrete production consequence in impact (1 sentence).
-Mark a finding as blocker only when merging it would very likely cause a bug, outage, data loss or security vulnerability.
+${SEVERITY_SCALE}
+Mark a finding as blocker when merging it would cause a critical or high problem.
 Grade evidence honestly: "reproduced" only when a test or concrete input in the code shows the failure, "traced" when you followed the failing path through code you can see, "likely" or "possible" when it depends on code or inputs you cannot see, and "speculative" for hunches.`;
 
 export const systemPrompt = (sensitivity: Sensitivity): string => `${SYSTEM_BASE}
@@ -56,19 +59,21 @@ export const reviewPrompt = (input: PromptInput): string =>
     .filter((section) => section !== "")
     .join("\n\n");
 
-export const VERIFICATION_SYSTEM = `You are a skeptical senior staff engineer verifying candidate code review findings before they are posted to a pull request.
-For each candidate finding, check it carefully against the actual source file excerpt and team rules:
-1. DROP any false positive where surrounding code, types, guards, or callers already prevent the issue, or where the claim is speculative/stylistic noise.
+export const VERIFICATION_SYSTEM = `You are a senior staff engineer verifying candidate code review findings before they are posted to a pull request. Missing a real bug costs the team as much as posting a false one.
+For each candidate finding, check it carefully against the source excerpt, the diff (deleted lines are marked "-") and team rules:
+1. DROP a finding only when the code shows it is wrong (surrounding code, types or guards already prevent it), when it is stylistic noise, or when it names no concrete failure. KEEP a plausible bug you cannot settle from the excerpt.
 2. MERGE duplicate or overlapping findings into a single sharper finding.
 3. VERIFY line..endLine accuracy and ensure any code suggestion is an exact drop-in replacement for those lines (if not exact, fix the suggestion or set it to null).
-4. CALIBRATE severity, confidence (0..1), and blocker (true ONLY if merging very likely causes a bug, outage, data loss, or vulnerability).
-5. GRADE evidence: "reproduced" (a test or concrete input in the code shows the failure), "traced" (you followed the failing path through the excerpt), "likely", "possible", or "speculative". Downgrade any claim the excerpt does not show.
+4. CALIBRATE confidence (0..1), severity and blocker, raising them as readily as lowering them. ${SEVERITY_SCALE} Set blocker to true when merging would cause a critical or high problem.
+5. GRADE evidence: "reproduced" (a test or concrete input in the code shows the failure), "traced" (you followed the failing path through the excerpt), "likely" (the code points to the failure but part of the path is not visible), "possible", or "speculative". The reviewer also saw callers and other files: when a claim rests on code outside the excerpt and nothing here contradicts it, keep it at "likely" or the reviewer's grade if lower.
 6. TIGHTEN title, explanation (max 2-3 sentences), and impact (1 crisp sentence) so the developer can digest it in 10 seconds.
-Return only the verified findings that clearly deserve a developer's attention.`;
+Return every finding you did not drop or merge.`;
 
 export interface VerificationCandidate {
   readonly finding: ReviewFinding;
   readonly excerpt: string;
+  /** Hunks near the finding that delete lines, which the excerpt cannot show. */
+  readonly diffs?: ReadonlyArray<string>;
 }
 
 /** Share evidence only within this request. Numbered lines keep repeated code at
@@ -77,12 +82,14 @@ const verificationSources = (
   candidates: ReadonlyArray<{
     readonly path: string;
     readonly excerpt: string;
-    readonly diff?: string;
+    readonly diffs?: ReadonlyArray<string>;
   }>,
 ): string => {
   const sections: Array<string> = [];
   for (const [path, items] of Map.groupBy(candidates, (item) => item.path)) {
-    const diffs = new Set(items.flatMap((item) => (item.diff ? [item.diff] : [])));
+    const diffs = new Set(
+      items.flatMap((item) => (item.diffs ?? []).filter((diff) => diff !== "")),
+    );
     const rows = new Set(items.flatMap((item) => (item.excerpt ? item.excerpt.split("\n") : [])));
     if (diffs.size === 0 && rows.size === 0) continue;
     sections.push(`### Evidence for ${path}`);
@@ -131,7 +138,11 @@ export const verificationPrompt = (input: {
       )
       .join("\n\n")}`,
     verificationSources(
-      input.candidates.map(({ finding, excerpt }) => ({ path: finding.path, excerpt })),
+      input.candidates.map(({ finding, excerpt, diffs = [] }) => ({
+        path: finding.path,
+        excerpt,
+        diffs,
+      })),
     ),
   ]
     .filter((section) => section !== "")
@@ -176,5 +187,7 @@ export const fixedVerificationPrompt = (input: {
           .join("\n"),
       )
       .join("\n\n")}`,
-    verificationSources(input.candidates),
+    verificationSources(
+      input.candidates.map(({ path, excerpt, diff }) => ({ path, excerpt, diffs: [diff] })),
+    ),
   ].join("\n\n");

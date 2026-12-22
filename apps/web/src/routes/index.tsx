@@ -191,9 +191,9 @@ function PricingCard({
             </span>
           </li>
           <li className="flex justify-between gap-2">
-            <span>Max files / review</span>
+            <span>Changed lines / review</span>
             <span className="font-mono text-foreground tabular-nums">
-              {formatLimit(plan.limits.maxFilesPerReview)}
+              {formatLimit(plan.limits.maxChangedLinesPerReview)}
             </span>
           </li>
           {plan.limits.hostedModelRunsPerMonth === 0 ? null : (

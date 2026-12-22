@@ -37,7 +37,7 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
       agentRunsPerMonth: 20,
       insightsHistoryDays: 7,
       maxCustomGuidelines: 5,
-      maxFilesPerReview: 50,
+      maxChangedLinesPerReview: 20_000,
       hostedModelRunsPerMonth: 0,
     },
     highlights: [
@@ -61,7 +61,7 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
       agentRunsPerMonth: 150,
       insightsHistoryDays: 30,
       maxCustomGuidelines: 25,
-      maxFilesPerReview: 150,
+      maxChangedLinesPerReview: 50_000,
       hostedModelRunsPerMonth: 100,
     },
     highlights: [
@@ -87,7 +87,7 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
       agentRunsPerMonth: 1000,
       insightsHistoryDays: 90,
       maxCustomGuidelines: 100,
-      maxFilesPerReview: 300,
+      maxChangedLinesPerReview: 100_000,
       hostedModelRunsPerMonth: 400,
     },
     highlights: [
@@ -111,7 +111,7 @@ export const LANDING_PLANS: ReadonlyArray<LandingPlan> = [
       agentRunsPerMonth: null,
       insightsHistoryDays: 365,
       maxCustomGuidelines: null,
-      maxFilesPerReview: null,
+      maxChangedLinesPerReview: null,
       hostedModelRunsPerMonth: null,
     },
     highlights: [

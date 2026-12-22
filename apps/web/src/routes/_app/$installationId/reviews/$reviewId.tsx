@@ -1,9 +1,12 @@
 import { formatDuration, formatNumber, formatTimestamp, queryKeys } from "@cucabot/client";
 import {
   BRAND,
+  isPartlyReviewed,
+  onlyMissingDiffs,
   type ReviewDetailView,
   type ReviewFindingDetail,
   type ReviewOmittedFile,
+  reviewStatusLabel,
 } from "@cucabot/contract";
 import { Alert, AlertDescription, AlertTitle } from "@cucabot/ui/components/alert";
 import { Badge } from "@cucabot/ui/components/badge";
@@ -218,6 +221,7 @@ const OMIT_LABEL: Readonly<Record<ReviewOmittedFile["reason"], string>> = {
   "max-files": "file limit",
   "max-file-lines": "too large",
   "max-total-lines": "line budget",
+  "no-diff": "no diff from GitHub",
 };
 
 const TeachMemorySchema = Schema.toStandardSchemaV1(
@@ -379,7 +383,7 @@ function FindingCard({
               <Badge
                 variant="outline"
                 className="text-xs"
-                title="How the reviewer backed this finding. Only traced or reproduced findings block by default."
+                title="How the reviewer backed this finding. Likely, traced and reproduced findings can block by default."
               >
                 {finding.evidence}
               </Badge>
@@ -534,6 +538,7 @@ function ReviewDetailPage() {
   }, [review.findings, severityFilter, statusFilter, search]);
 
   const { metrics } = review;
+  const partlyReviewed = isPartlyReviewed(review.verdict, review.omittedFiles.length);
   const maxCategoryCount = Math.max(1, ...metrics.byCategory.map((item) => item.count));
 
   return (
@@ -583,17 +588,19 @@ function ReviewDetailPage() {
             <Badge
               variant="outline"
               className={
-                review.verdict === "ready_to_merge"
-                  ? "border-transparent bg-success/15 text-success"
-                  : "border-transparent bg-destructive/15 text-destructive"
+                review.verdict !== "ready_to_merge"
+                  ? "border-transparent bg-destructive/15 text-destructive"
+                  : partlyReviewed
+                    ? "border-transparent bg-warning/15 text-warning"
+                    : "border-transparent bg-success/15 text-success"
               }
             >
-              {review.verdict === "ready_to_merge" ? (
+              {review.verdict === "ready_to_merge" && !partlyReviewed ? (
                 <CheckCircle2 className="mr-1 size-3.5" />
               ) : (
                 <AlertTriangle className="mr-1 size-3.5" />
               )}
-              {review.verdict === "ready_to_merge" ? "Code Looks Good" : "Needs Changes"}
+              {reviewStatusLabel(review.verdict, review.omittedFiles.length)}
             </Badge>
             <Badge variant="secondary" className="gap-1">
               {review.source === "pr" ? (
@@ -881,7 +888,9 @@ function ReviewDetailPage() {
                     Not reviewed ({review.omittedFiles.length})
                   </CardTitle>
                   <CardDescription>
-                    Files left out by the review limits in settings.
+                    {onlyMissingDiffs(review.omittedFiles)
+                      ? "GitHub didn't send a diff for these files. Check them by hand."
+                      : "These files are over the review limits. Split the pull request, or raise the limits in Settings and rerun the review."}
                   </CardDescription>
                 </CardHeader>
                 <CardContent>

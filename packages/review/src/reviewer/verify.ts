@@ -6,7 +6,7 @@ import { type AppliedGuideline, renderGuidelines } from "@cucabot/guidelines";
 import type { Llm } from "@cucabot/llm";
 import { Effect, Option } from "effect";
 import { FixedVerificationResult, type ReviewFinding, ReviewPassResult } from "../finding.ts";
-import { dedupe, passesThreshold } from "../postprocess.ts";
+import { dedupe, worthVerifying } from "../postprocess.ts";
 import {
   FIXED_VERIFICATION_SYSTEM,
   type FixedVerificationCandidate,
@@ -17,7 +17,8 @@ import {
 import type { FindingRow } from "../ReviewStore.ts";
 import { PASS_CONCURRENCY } from "./passes.ts";
 
-const VERIFY_EXCERPT_RADIUS = 25;
+const VERIFY_EXCERPT_RADIUS = 40;
+const MAX_VERIFY_DIFF_CHARS = 4_000;
 
 export const VERIFY_BATCH_SIZE = 12;
 export const MAX_VERIFY_SPAN = 60;
@@ -31,9 +32,36 @@ export const chunkItems = <T>(
   );
 
 /**
- * Skeptical verification pass: checks candidate findings against actual source
- * file excerpts around each cited line to eliminate false positives, tighten
- * prose, and calibrate severity/blocker flags. Falls back cleanly on failure.
+ * Pure: the parts of a file's diff that delete lines between `start` and `end` (new-side
+ * numbers). The excerpt shows the new code only, so a removed guard is invisible without them.
+ */
+export const deletionsNear = (
+  file: ChangedFile,
+  start: number,
+  end: number,
+): ReadonlyArray<string> =>
+  file.hunks.flatMap((hunk) => {
+    let position = hunk.newStart;
+    const lines = hunk.lines.filter((line) => {
+      // Deleted lines have no new-side number: they sit just before the next new line.
+      const at = line.newLine ?? position;
+      if (line.newLine !== undefined) position = line.newLine + 1;
+      return at >= start && at <= end;
+    });
+    return lines.some((line) => line.kind === "delete")
+      ? [
+          renderNumberedDiff({ ...file, hunks: [{ ...hunk, lines }] }).slice(
+            0,
+            MAX_VERIFY_DIFF_CHARS,
+          ),
+        ]
+      : [];
+  });
+
+/**
+ * Second-opinion pass: checks candidate findings against the source and deleted lines
+ * around each cited line to remove false positives, tighten prose, and calibrate
+ * severity, evidence and blocker flags. Falls back cleanly on failure.
  */
 export const verifyCandidates = <E>(input: {
   readonly llm: Llm;
@@ -46,11 +74,11 @@ export const verifyCandidates = <E>(input: {
   readonly readFile: (path: string) => Effect.Effect<Option.Option<string>, E>;
 }) =>
   Effect.gen(function* () {
-    const filePaths = new Set(input.files.map((file) => file.path));
+    const fileByPath = new Map(input.files.map((file) => [file.path, file]));
     const prelim = dedupe(
       input.candidates
-        .filter((finding) => filePaths.has(finding.path))
-        .filter((finding) => passesThreshold(finding, input.sensitivity)),
+        .filter((finding) => fileByPath.has(finding.path))
+        .filter((finding) => worthVerifying(finding, input.sensitivity)),
     );
     if (prelim.length === 0) {
       return prelim;
@@ -72,15 +100,14 @@ export const verifyCandidates = <E>(input: {
         finding.line + MAX_VERIFY_SPAN,
         Math.max(finding.line, finding.endLine ?? finding.line),
       );
-      const excerpt =
-        source === undefined
-          ? ""
-          : sliceLines(
-              source,
-              Math.max(1, finding.line - VERIFY_EXCERPT_RADIUS),
-              boundedEnd + VERIFY_EXCERPT_RADIUS,
-            );
-      return { finding, excerpt };
+      const start = Math.max(1, finding.line - VERIFY_EXCERPT_RADIUS);
+      const end = boundedEnd + VERIFY_EXCERPT_RADIUS;
+      const file = fileByPath.get(finding.path);
+      return {
+        finding,
+        excerpt: source === undefined ? "" : sliceLines(source, start, end),
+        diffs: file === undefined ? [] : deletionsNear(file, start, end),
+      };
     });
 
     const batches = chunkItems(enriched, VERIFY_BATCH_SIZE);

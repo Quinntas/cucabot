@@ -60,19 +60,17 @@ export const ReviewSettings = Schema.Struct({
   excludedUsers: Strings.pipe(withDefault<typeof Strings>([])),
   /** Finding categories never posted (blockers still are), e.g. after calibration shows they're noise. */
   mutedCategories: Strings.pipe(withDefault<typeof Strings>([])),
-  /** Most files reviewed per pass; the rest are listed as not reviewed. `0` = no limit. */
-  maxFiles: Limit.pipe(withDefault(150)),
   /** Files with more changed lines than this are skipped (usually generated). `0` = no limit. */
-  maxFileLines: Limit.pipe(withDefault(2_000)),
-  /** Total changed lines reviewed per pass; files past the budget are skipped. `0` = no limit. */
-  maxTotalLines: Limit.pipe(withDefault(15_000)),
+  maxFileLines: Limit.pipe(withDefault(5_000)),
+  /** Changed lines reviewed in one review; files past this are skipped. `0` = no limit. */
+  maxTotalLines: Limit.pipe(withDefault(50_000)),
   /** Most inline comments posted; the rest are listed in the review body. `0` = no limit. */
   maxComments: Limit.pipe(withDefault(10)),
   /**
    * Weakest evidence a finding needs to block a merge. Weaker blockers are posted as
    * regular findings. `reproduced` > `traced` > `likely`.
    */
-  blockingEvidence: BlockingEvidence.pipe(withDefault<typeof BlockingEvidence>("traced")),
+  blockingEvidence: BlockingEvidence.pipe(withDefault<typeof BlockingEvidence>("likely")),
 });
 export type ReviewSettings = typeof ReviewSettings.Type;
 
