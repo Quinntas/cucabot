@@ -3,7 +3,7 @@ import { Option } from "effect";
 import {
   businessProductMetadata,
   clampInsightsDays,
-  clampMaxFiles,
+  clampMaxChangedLines,
   currentQuotaWindow,
   externalCustomerIdFor,
   installationIdFromSubscription,
@@ -162,12 +162,12 @@ describe("quota windows, clamping & polar metadata", () => {
     expect(paidWindow.end.toISOString()).toBe(paidEnd.toISOString());
   });
 
-  test("clampMaxFiles treats 0 as unbounded and caps to plan ceiling", () => {
-    expect(clampMaxFiles(0, 50)).toBe(50);
-    expect(clampMaxFiles(150, 50)).toBe(50);
-    expect(clampMaxFiles(25, 50)).toBe(25);
-    expect(clampMaxFiles(0, null)).toBe(0);
-    expect(clampMaxFiles(500, null)).toBe(500);
+  test("clampMaxChangedLines treats 0 as unbounded and caps to plan ceiling", () => {
+    expect(clampMaxChangedLines(0, 50)).toBe(50);
+    expect(clampMaxChangedLines(150, 50)).toBe(50);
+    expect(clampMaxChangedLines(25, 50)).toBe(25);
+    expect(clampMaxChangedLines(0, null)).toBe(0);
+    expect(clampMaxChangedLines(500, null)).toBe(500);
   });
 
   test("clampInsightsDays caps requested days to plan window", () => {

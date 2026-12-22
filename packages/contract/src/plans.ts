@@ -54,7 +54,7 @@ export const PLAN_LIMIT_KEYS = [
   "agentRunsPerMonth",
   "insightsHistoryDays",
   "maxCustomGuidelines",
-  "maxFilesPerReview",
+  "maxChangedLinesPerReview",
   "hostedModelRunsPerMonth",
 ] as const;
 
@@ -104,7 +104,7 @@ export const PlanLimits = Schema.Struct({
   agentRunsPerMonth: LimitValue,
   insightsHistoryDays: LimitValue,
   maxCustomGuidelines: LimitValue,
-  maxFilesPerReview: LimitValue,
+  maxChangedLinesPerReview: LimitValue,
   hostedModelRunsPerMonth: LimitValue,
 });
 export type PlanLimits = typeof PlanLimits.Type;
@@ -116,7 +116,7 @@ export const PartialPlanLimits = Schema.Struct({
   agentRunsPerMonth: Schema.optionalKey(LimitValue),
   insightsHistoryDays: Schema.optionalKey(LimitValue),
   maxCustomGuidelines: Schema.optionalKey(LimitValue),
-  maxFilesPerReview: Schema.optionalKey(LimitValue),
+  maxChangedLinesPerReview: Schema.optionalKey(LimitValue),
   hostedModelRunsPerMonth: Schema.optionalKey(LimitValue),
 });
 export type PartialPlanLimits = typeof PartialPlanLimits.Type;

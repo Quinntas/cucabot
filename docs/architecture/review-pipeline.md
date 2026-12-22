@@ -20,7 +20,7 @@ The `ReviewPullRequest` handler (`handlers/review.ts`):
 - **Incremental**: when the PR was reviewed before and the new head descends from the reviewed commit, only the commits since then are reviewed.
 - **Full**: the whole PR diff, used for first reviews, force pushes, and `@cucabot full review`.
 
-`plan.ts` drops ignored and generated files (`reviewableFiles`), ranks the rest by risk, and applies the file limits (`applyReviewLimits`). It records omitted files so the review can list them.
+`plan.ts` drops ignored and generated files (`reviewableFiles`), ranks the rest by risk, and applies the size limits (`applyReviewLimits`): changed lines per file (`maxFileLines`, default 5,000) and per review (`maxTotalLines`, default 50,000). The number of files is not limited. It records omitted files so the review can list them, including files GitHub sends no diff for (`filesWithoutDiff`).
 
 Before spending tokens, the reviewer claims the head commit in `pull_requests` (`markReviewed`). A newer push or a closed PR stops the review here as `Superseded` or `Cancelled`.
 
@@ -41,12 +41,14 @@ Files are batched by the size of the compact diff (about 24k tokens per batch). 
 
 ## 5. Verification (`reviewer/verify.ts`)
 
-- **New findings**: a separate model call checks candidates against numbered source excerpts. Candidates in the same request share overlapping lines from the same file. Each finding carries an evidence grade of `reproduced`, `traced`, `likely`, `possible`, or `speculative`.
+- **New findings**: the first pass is told to report every plausible bug, and a separate model call then removes false positives. Only candidates that could not matter are dropped beforehand (`worthVerifying`: very low confidence, style, or severity well below the sensitivity threshold). The check sees numbered source excerpts plus nearby hunks that delete lines, and can raise as well as lower severity and evidence. Candidates in the same request share overlapping lines from the same file. Each finding carries an evidence grade of `reproduced`, `traced`, `likely`, `possible`, or `speculative`.
 - **Fixed findings**: open findings from earlier reviews whose code changed are checked against the new diff. A confirmed fix marks the finding `fixed`, resolves its thread, and [reinforces](memory-lifecycle.md#positive-signals) matching memories.
 
 ## 6. Post-processing (`postprocess.ts`)
 
-`postProcess` deduplicates findings, applies the sensitivity threshold, drops muted categories (except blockers), and suppresses findings the team dismissed before (by fingerprint) or reacted to with 👎. The deterministic secret scanner runs over the diff. `applyEvidenceGate` demotes blockers whose evidence is weaker than `reviews.blockingEvidence` (default `traced`) to regular findings. The verdict is `needs_changes` when there are blockers, secrets, or blocking dependency alerts, and `ready_to_merge` otherwise.
+`postProcess` deduplicates findings, applies the sensitivity threshold, drops muted categories (except blockers), and suppresses findings the team dismissed before (by fingerprint) or reacted to with 👎. The deterministic secret scanner runs over the diff. `applyEvidenceGate` demotes blockers whose evidence is weaker than `reviews.blockingEvidence` (default `likely`) to regular findings. The verdict is `needs_changes` when there are blockers, secrets, or blocking dependency alerts, and `ready_to_merge` otherwise.
+
+When the review limits left files out, a `ready_to_merge` review is shown as **Partly Reviewed** instead of **Code Looks Good**, its check run ends neutral, and it never approves. Files left out earlier are carried forward by `unreviewedFiles`, so a later push that touches one small file does not clear them.
 
 `assessMergeRisk` scores the PR low / medium / high from its size, sensitive paths, open findings, and dependency alerts. `decideApproval` applies the `approval` policy (mode, maximum risk, blocking severity, never-approve paths and authors, size limit; the bot never approves on behalf of the PR author). In `shadow` mode the decision is only recorded. When findings are open, `buildFixAllPrompt` writes a prompt for a coding agent; it goes into the review body and the dashboard, and `cucabot pr prompt <n>` prints it.
 

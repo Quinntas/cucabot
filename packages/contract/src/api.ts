@@ -646,6 +646,8 @@ export type ReviewFindingDetail = typeof ReviewFindingDetail.Type;
 export const TestGuidelineResponse = Schema.Struct({
   verdict: Schema.Literals(["ready_to_merge", "needs_changes"]),
   reviewedFiles: Schema.Number,
+  /** Files left out by the review limits (absent from older servers). */
+  unreviewedFiles: Schema.optionalKey(Schema.Number),
   model: Schema.String,
   durationMillis: Schema.Number,
   findings: Schema.Array(ReviewFindingDetail),
@@ -663,7 +665,7 @@ export type ReviewSecretDetail = typeof ReviewSecretDetail.Type;
 export const ReviewOmittedFile = Schema.Struct({
   path: Schema.String,
   changes: Schema.Number,
-  reason: Schema.Literals(["max-files", "max-file-lines", "max-total-lines"]),
+  reason: Schema.Literals(["max-files", "max-file-lines", "max-total-lines", "no-diff"]),
 });
 export type ReviewOmittedFile = typeof ReviewOmittedFile.Type;
 

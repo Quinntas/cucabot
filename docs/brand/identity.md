@@ -48,6 +48,7 @@ Three ideas carry the brand:
 | --- | --- | --- |
 | Empty repositories | "No repositories yet. Install the GitHub App on a repo and press **Sync from GitHub**." | "Oops! Nothing here 😢" |
 | Review verdict | "Needs Changes — 2 blockers" | "Your PR has problems" |
+| Partial review | "423 files weren't reviewed because this pull request is over the review limits. Split it into smaller ones, or raise the limits in **Settings** and re-review." | "Some files may have been skipped" |
 | Memory | "Learned from 4 PRs · 87% confidence" | "AI magic learned something" |
 | Destructive action | "Remove credential *OpenAI prod*? Reviews using it will fall back to the default." | "Are you sure?" |
 | Loading | "Indexing code graph…" | "Please wait…" |

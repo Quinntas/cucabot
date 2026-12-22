@@ -108,7 +108,7 @@ export type CliSecretView = typeof CliSecretView.Type;
 export const CliOmittedFile = Schema.Struct({
   path: Schema.String,
   changes: Schema.Number,
-  reason: Schema.Literals(["max-files", "max-file-lines", "max-total-lines"]),
+  reason: Schema.Literals(["max-files", "max-file-lines", "max-total-lines", "no-diff"]),
 });
 export type CliOmittedFile = typeof CliOmittedFile.Type;
 

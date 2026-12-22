@@ -1,5 +1,6 @@
 /** Merge risk and policy-driven approval. Pure, so the dashboard and tests can explain them. */
 import type { ApprovalSettings, RiskLevel } from "@cucabot/config";
+import { unreviewedFilesLabel } from "@cucabot/contract";
 import { matchesGlob } from "@cucabot/core";
 import type { ChangedFile } from "@cucabot/github";
 import { isLockfile } from "@cucabot/security";
@@ -154,6 +155,8 @@ export interface ApprovalInput {
   /** Findings from earlier reviews that are still open after this one's fixed check. */
   readonly priorOpen: ReadonlyArray<{ readonly severity: string; readonly blocker: boolean }>;
   readonly files: ReadonlyArray<ChangedFile>;
+  /** Files the review limits left out. Any at all prevents approval. */
+  readonly unreviewedFiles: number;
   readonly author: string;
 }
 
@@ -167,6 +170,9 @@ export const decideApproval = (input: ApprovalInput): ApprovalDecision => {
   const reasons: Array<string> = [];
   if (input.verdict !== "ready_to_merge") {
     reasons.push("the review found changes to make");
+  }
+  if (input.unreviewedFiles > 0) {
+    reasons.push(unreviewedFilesLabel(input.unreviewedFiles));
   }
   if (RISK_RANK[input.risk.level] > RISK_RANK[settings.maxRisk]) {
     reasons.push(`merge risk is ${input.risk.level} (policy allows ${settings.maxRisk})`);

@@ -343,11 +343,10 @@ Read from the repository's base branch. Overrides org defaults and per-repo dash
     "excludedLabels": [],
     "excludedUsers": [],
     // Review limits for very large PRs. Anything left out is listed in the review; 0 turns a limit off.
-    "maxFiles": 150, // files reviewed per pass
-    "maxFileLines": 2000, // files with more changed lines are skipped (usually generated)
-    "maxTotalLines": 15000, // changed-line budget per pass
+    "maxFileLines": 5000, // files with more changed lines are skipped (usually generated)
+    "maxTotalLines": 50000, // changed lines per review; hosted plans can cap this lower
     "maxComments": 30, // inline comments; blockers and the most severe findings go first
-    "blockingEvidence": "traced" // weakest evidence a blocker needs: "reproduced" | "traced" | "likely"
+    "blockingEvidence": "likely" // weakest evidence a blocker needs: "reproduced" | "traced" | "likely"
   },
   "summary": { "auto": true, "level": "basic" },
   "guidelines": {

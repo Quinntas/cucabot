@@ -38,17 +38,22 @@ describe("RepoConfig", () => {
   });
 
   test("review limits default sensibly, can be overridden and reject negatives", async () => {
-    expect(defaultRepoConfig.reviews.maxFiles).toBe(150);
+    expect(defaultRepoConfig.reviews.maxTotalLines).toBe(50_000);
     expect(defaultRepoConfig.reviews.maxComments).toBe(10);
     expect(defaultRepoConfig.reviews.suppressRepeated).toBe(true);
     const config = await Effect.runPromise(
-      resolveRepoConfig([{ reviews: { maxFiles: 300 } }, { reviews: { maxComments: 0 } }]),
+      resolveRepoConfig([
+        // `maxFiles` is a removed setting that saved settings can still hold.
+        { reviews: { maxFiles: 300, maxTotalLines: 9_000 } },
+        { reviews: { maxComments: 0 } },
+      ]),
     );
-    expect(config.reviews.maxFiles).toBe(300);
+    expect(config.reviews).not.toHaveProperty("maxFiles");
+    expect(config.reviews.maxTotalLines).toBe(9_000);
     expect(config.reviews.maxComments).toBe(0);
-    expect(config.reviews.maxTotalLines).toBe(15_000);
+    expect(config.reviews.maxFileLines).toBe(5_000);
     const negative = await Effect.runPromise(
-      Effect.result(resolveRepoConfig([{ reviews: { maxFiles: -1 } }])),
+      Effect.result(resolveRepoConfig([{ reviews: { maxTotalLines: -1 } }])),
     );
     expect(negative._tag).toBe("Failure");
   });

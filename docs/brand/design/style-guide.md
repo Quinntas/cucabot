@@ -255,7 +255,8 @@ A select opens below its trigger, aligned to its left edge:
 
 Follow the [voice & tone](../identity.md#voice--tone) rules. Sentence case everywhere
 ("Add credential", not "Add Credential"). The exceptions are the review verdicts, which are product
-labels shared with GitHub comments and the CLI: **Code Looks Good** and **Needs Changes**. Dates
+labels shared with GitHub comments and the CLI: **Code Looks Good**, **Partly Reviewed** (nothing
+blocks the merge, but the review limits left files out) and **Needs Changes**. Dates
 are relative within 7 days ("3h ago"), absolute after ("Dec 1, 2026"). Durations: `42s`, `3m`,
 `2.4h`, `1.5d`. Browser titles: `Page · cucabot`.
 

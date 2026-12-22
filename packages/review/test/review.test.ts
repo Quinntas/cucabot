@@ -9,7 +9,7 @@ import {
   type PullRequest,
   toChangedFile,
 } from "@cucabot/github";
-import { verifyCandidates } from "../src/reviewer/verify.ts";
+import { deletionsNear, verifyCandidates } from "../src/reviewer/verify.ts";
 import { emptyBundle, Guidelines, selectPatternRules } from "@cucabot/guidelines";
 import { scriptedLlm } from "@cucabot/llm";
 import { Memories } from "@cucabot/memory";
@@ -24,6 +24,7 @@ import {
   draftComments,
   exclusionReason,
   type FindingRow,
+  type OmittedFile,
   findingFingerprint,
   legacyFindingFingerprint,
   nearestLine,
@@ -34,6 +35,7 @@ import {
   ReviewStore,
   renderReviewBody,
   renderSummary,
+  filesWithoutDiff,
   reviewableFiles,
   reviewEvent,
   sanitizedFailureSummary,
@@ -232,15 +234,14 @@ describe("postProcess", () => {
     });
     expect(body).toContain("More findings (1)");
     expect(body).toContain("Low one");
-    expect(body).toContain("Not reviewed: 1 file over the review limits");
+    expect(body).toContain("Not reviewed: 1 file");
     expect(body).toContain("`gen/huge.ts` (9000 lines, too large)");
   });
 
   test("defaults restore the review limits", () => {
     expect(settings()).toMatchObject({
-      maxFiles: 150,
-      maxFileLines: 2_000,
-      maxTotalLines: 15_000,
+      maxFileLines: 5_000,
+      maxTotalLines: 50_000,
       maxComments: 10,
       suppressRepeated: true,
     });
@@ -308,6 +309,13 @@ describe("verdict and rendering", () => {
     expect(
       reviewEvent("needs_changes", settings({ allowApprove: true, requestChanges: true })),
     ).toBe("REQUEST_CHANGES");
+    // Files left out by the limits mean nobody can vouch for the whole pull request.
+    expect(reviewEvent("ready_to_merge", settings({ allowApprove: true }), undefined, 1)).toBe(
+      "COMMENT",
+    );
+    expect(reviewEvent("ready_to_merge", settings(), { mode: "on", approve: true }, 1)).toBe(
+      "COMMENT",
+    );
   });
 
   test("comments include priority header, impact, suggestions, AI prompt, and markers", () => {
@@ -453,16 +461,35 @@ describe("planning", () => {
     ).toEqual(["src/user.ts"]);
   });
 
-  test("default limits cap large pull requests at 150 files", () => {
-    const many = Array.from({ length: 200 }, (_, index) => sized(`src/file-${index}.ts`, 1));
-    const limited = applyReviewLimits(reviewableFiles(many, settings()), settings());
-    expect(limited.files).toHaveLength(150);
-    expect(limited.omitted).toHaveLength(50);
-    expect(limited.omitted[0]).toEqual({
-      path: "src/file-150.ts",
-      changes: 1,
-      reason: "max-files",
+  test("default limits go by diff size, not by how many files changed", () => {
+    const small = Array.from({ length: 600 }, (_, index) => sized(`src/file-${index}.ts`, 10));
+    expect(applyReviewLimits(small, settings()).omitted).toHaveLength(0);
+    const large = Array.from({ length: 11 }, (_, index) => sized(`src/file-${index}.ts`, 5_000));
+    const limited = applyReviewLimits(large, settings());
+    expect(limited.files).toHaveLength(10);
+    expect(limited.omitted).toEqual([
+      { path: "src/file-10.ts", changes: 5_000, reason: "max-total-lines" },
+    ]);
+  });
+
+  test("lists files GitHub sends no diff for, but not binaries, renames or generated files", () => {
+    const withoutPatch = (path: string, lines: number) => ({
+      ...sized(path, lines),
+      patch: undefined,
+      hunks: [],
     });
+    expect(
+      filesWithoutDiff(
+        [
+          sized("src/a.ts", 5),
+          withoutPatch("src/huge.ts", 40_000),
+          withoutPatch("logo.png", 0),
+          withoutPatch("bun.lock", 9_000),
+          { ...withoutPatch("src/old.ts", 9_000), status: "removed" },
+        ],
+        settings(),
+      ),
+    ).toEqual([{ path: "src/huge.ts", changes: 40_000, reason: "no-diff" }]);
   });
 
   test("skips oversized files and stops at the total line budget", () => {
@@ -479,10 +506,7 @@ describe("planning", () => {
 
   test("a limit of 0 turns it off", () => {
     const many = Array.from({ length: 200 }, (_, index) => sized(`src/file-${index}.ts`, 5_000));
-    const limited = applyReviewLimits(
-      many,
-      settings({ maxFiles: 0, maxFileLines: 0, maxTotalLines: 0 }),
-    );
+    const limited = applyReviewLimits(many, settings({ maxFileLines: 0, maxTotalLines: 0 }));
     expect(limited.files).toHaveLength(200);
     expect(limited.omitted).toHaveLength(0);
   });
@@ -505,10 +529,10 @@ describe("planning", () => {
     ]);
   });
 
-  test("prioritizes high-risk source files ahead of docs when maxFiles caps", () => {
+  test("prioritizes high-risk source files ahead of docs when the line limit is reached", () => {
     const limited = applyReviewLimits(
       [sized("docs/guide.md", 10), sized("src/auth/token.ts", 10), sized("src/foo.test.ts", 10)],
-      settings({ maxFiles: 1 }),
+      settings({ maxTotalLines: 10 }),
     );
     expect(limited.files.map((item) => item.path)).toEqual(["src/auth/token.ts"]);
     expect(limited.omitted.map((item) => item.path)).toEqual(["src/foo.test.ts", "docs/guide.md"]);
@@ -602,6 +626,8 @@ const makeHarness = (
     rejectMultiLineReview = false,
     rejectStartCheck = false,
     onDraft = false,
+    reviews = {},
+    earlierOmitted = [],
     concurrentReviewedSha,
     previousFindings = [],
     llmResponder,
@@ -629,6 +655,8 @@ const makeHarness = (
     readonly rejectMultiLineReview?: boolean;
     readonly rejectStartCheck?: boolean;
     readonly onDraft?: boolean;
+    readonly reviews?: Partial<ReviewSettings>;
+    readonly earlierOmitted?: ReadonlyArray<OmittedFile>;
     readonly concurrentReviewedSha?: string;
     readonly previousFindings?: ReadonlyArray<FindingRow>;
     readonly llmResponder?: (name: string, prompt: string) => unknown;
@@ -816,6 +844,7 @@ const makeHarness = (
       Effect.sync(() => {
         saveFindingsCalls += 1;
       }),
+    lastOmittedFiles: () => Effect.succeed(earlierOmitted),
     findingsFor: () => Effect.succeed(previousFindings),
     setStatusByComments: () => Effect.void,
     markFixed: (ids) =>
@@ -866,7 +895,10 @@ const makeHarness = (
         mode: manual ? "full" : "auto",
         manual,
         client,
-        config: { ...defaultRepoConfig, reviews: { ...defaultRepoConfig.reviews, onDraft } },
+        config: {
+          ...defaultRepoConfig,
+          reviews: { ...defaultRepoConfig.reviews, ...reviews, onDraft },
+        },
         llm,
         ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
       });
@@ -994,6 +1026,143 @@ describe("Review token usage", () => {
     });
     expect(await review.run().catch((error: unknown) => error)).toMatchObject({ _tag: "LlmError" });
     expect(review.counts()).toMatchObject({ createReviewCalls: 0, markReviewedCalls: 0 });
+  });
+});
+
+const changedFile = (filename: string) => ({
+  filename,
+  status: "modified" as const,
+  additions: 1,
+  deletions: 0,
+  changes: 1,
+  patch: "@@ -10,0 +11 @@\n+const b = user.name;",
+});
+
+const clean = () => ({ findings: [] });
+
+const pushAfterPartialReview = async (touched: ReadonlyArray<string>) => {
+  const pull = makePull("abc123");
+  const review = makeHarness([pull, pull, pull, pull], {
+    pullFiles: ["src/a.ts", "src/b.ts"].map(changedFile),
+    initialReviewedSha: "old",
+    comparisonFiles: touched.map(changedFile),
+    earlierOmitted: [
+      { path: "src/b.ts", changes: 9, reason: "max-files" },
+      { path: "src/gone.ts", changes: 9, reason: "max-files" },
+    ],
+    llmResponder: clean,
+  });
+  await review.run();
+  return review.reviewPayloads[0]?.body ?? "";
+};
+
+describe("Partly reviewed pull requests", () => {
+  const pull = makePull("abc123");
+
+  test("says so instead of looking good, stays neutral and never approves", async () => {
+    const review = makeHarness([pull, pull, pull, pull], {
+      pullFiles: ["src/a.ts", "src/b.ts", "src/c.ts"].map(changedFile),
+      reviews: { maxTotalLines: 1, allowApprove: true },
+      llmResponder: clean,
+    });
+    expect(await review.run()).toMatchObject({ _tag: "Reviewed", files: 1 });
+    const [payload] = review.reviewPayloads;
+    expect(payload?.event).toBe("COMMENT");
+    expect(payload?.body).toContain("**Status:** Partly Reviewed ⚠️");
+    expect(payload?.body).toContain(
+      "No blocking issues found in the one file this review covered.",
+    );
+    expect(payload?.body).toContain("**2 files weren't reviewed** because this pull request");
+    expect(payload?.body).not.toContain("Code Looks Good");
+    expect(review.updatedChecks[0]?.input).toMatchObject({
+      conclusion: "neutral",
+      title: "Partly reviewed (2 files weren't reviewed)",
+    });
+  });
+
+  test("a file GitHub sends no diff for is listed without advice to raise the limits", async () => {
+    const { patch: _patch, ...withoutPatch } = changedFile("package.json");
+    const review = makeHarness([pull, pull, pull, pull], {
+      pullFiles: [changedFile("src/a.ts"), { ...withoutPatch, additions: 2_175 }],
+      llmResponder: clean,
+    });
+    await review.run();
+    const body = review.reviewPayloads[0]?.body;
+    expect(body).toContain("Partly Reviewed");
+    expect(body).toContain("**1 file wasn't reviewed** because GitHub didn't send a diff.");
+    expect(body).toContain("`package.json` (2175 lines, no diff from GitHub)");
+    expect(body).not.toContain("raise the limits");
+  });
+
+  test("a later push keeps listing files left out earlier until a review covers them", async () => {
+    const partial = await pushAfterPartialReview(["src/a.ts"]);
+    expect(partial).toContain("Partly Reviewed");
+    expect(partial).toContain("**1 file wasn't reviewed**");
+    expect(partial).toContain("`src/b.ts` (1 line, file limit)");
+    expect(partial).not.toContain("src/gone.ts");
+    expect(await pushAfterPartialReview(["src/a.ts", "src/b.ts"])).toContain("Code Looks Good 👍");
+  });
+});
+
+const blockerVerdict = (evidence: ReviewFinding["evidence"]) =>
+  decideVerdict(
+    postProcess({
+      findings: [finding({ blocker: true, evidence })],
+      files: [file],
+      settings: settings(),
+      dismissed: new Set(),
+      previouslyRaised: new Set(),
+    }),
+  );
+
+describe("Finding filters", () => {
+  const pull = makePull("abc123");
+  const reviewWith = async (first: Partial<ReviewFinding>, verified: Partial<ReviewFinding>) => {
+    const review = makeHarness([pull, pull, pull, pull], {
+      llmResponder: (name) => ({
+        findings: [finding(name === "review_verify" ? { ...first, ...verified } : first)],
+      }),
+    });
+    const outcome = await review.run();
+    return { outcome, calls: review.counts().llmCalls };
+  };
+
+  test("an unsure finding reaches verification, which can turn it into a blocker", async () => {
+    const { outcome } = await reviewWith(
+      { confidence: 0.3, evidence: "speculative", severity: "low" },
+      { confidence: 0.85, evidence: "traced", severity: "high", blocker: true },
+    );
+    expect(outcome).toMatchObject({ verdict: "needs_changes", findings: 1 });
+  });
+
+  test("a finding verification leaves unsure is still not posted", async () => {
+    const { outcome } = await reviewWith({ confidence: 0.3, evidence: "speculative" }, {});
+    expect(outcome).toMatchObject({ verdict: "ready_to_merge", findings: 0 });
+  });
+
+  test("style and near-zero confidence never cost a verification call", async () => {
+    expect((await reviewWith({ category: "style" }, {})).calls).toBe(1);
+    expect((await reviewWith({ confidence: 0.1 }, {})).calls).toBe(1);
+  });
+
+  test("likely evidence blocks by default, possible does not", () => {
+    expect(blockerVerdict("likely")).toBe("needs_changes");
+    expect(blockerVerdict("possible")).toBe("ready_to_merge");
+  });
+
+  test("verification sees a deleted guard near the finding, not distant deletions", () => {
+    const edited = toChangedFile({
+      filename: "src/user.ts",
+      status: "modified",
+      additions: 1,
+      deletions: 2,
+      patch:
+        "@@ -10,3 +10,3 @@\n const a = 1;\n-if (!user) return;\n+const b = user.name;\n export {};\n@@ -400,2 +400,1 @@\n-farAway();\n last();",
+    });
+    const near = deletionsNear(edited, 1, 51).join("\n");
+    expect(near).toContain("-if (!user) return;");
+    expect(near).not.toContain("farAway");
+    expect(deletionsNear(edited, 200, 250)).toEqual([]);
   });
 });
 

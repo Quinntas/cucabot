@@ -1,5 +1,5 @@
 /** Posting reviews, resolving fixed threads, and the GitHub check run. */
-import { BRAND } from "@cucabot/contract";
+import { BRAND, isPartlyReviewed } from "@cucabot/contract";
 import type { PullRequest } from "@cucabot/github";
 import { Cause, Effect, Option, Predicate } from "effect";
 import type { DependencyFinding } from "@cucabot/security";
@@ -60,6 +60,7 @@ export const postReview = (
   prepared: ReadonlyArray<PreparedFinding>,
   verdict: Verdict,
   approval?: ApprovalDecision,
+  unreviewedFiles = 0,
 ) =>
   Effect.gen(function* () {
     const renderOptions = {
@@ -77,7 +78,7 @@ export const postReview = (
       ),
       renderOptions,
     );
-    const event = reviewEvent(verdict, request.config.reviews, approval);
+    const event = reviewEvent(verdict, request.config.reviews, approval, unreviewedFiles);
     const create = (mode: "full" | "single-line" | "body-only") =>
       withPublishLock(
         request,
@@ -206,6 +207,7 @@ export const publishCheck = (
   extras: {
     readonly risk?: MergeRisk;
     readonly dependencyFindings?: ReadonlyArray<DependencyFinding>;
+    readonly unreviewedFiles?: number;
   } = {},
 ) => {
   const output = buildCheckRunOutput({
@@ -220,7 +222,10 @@ export const publishCheck = (
     name: BRAND.displayName,
     headSha: pull.head.sha,
     status: "completed" as const,
-    conclusion: verdict === "ready_to_merge" ? ("success" as const) : ("neutral" as const),
+    conclusion:
+      verdict === "ready_to_merge" && !isPartlyReviewed(verdict, extras.unreviewedFiles ?? 0)
+        ? ("success" as const)
+        : ("neutral" as const),
     ...(detailsUrl === undefined ? {} : { detailsUrl }),
     title: output.title,
     summary: output.summary,

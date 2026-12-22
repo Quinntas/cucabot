@@ -108,6 +108,7 @@ const decideWithPrior = (priorOpen: ReadonlyArray<{ severity: string; blocker: b
     findings: [],
     priorOpen,
     files: [changed("src/app.ts", 10)],
+    unreviewedFiles: 0,
     author: "dev",
   });
 
@@ -123,9 +124,25 @@ describe("decideApproval", () => {
       findings: [],
       priorOpen: [],
       files: [changed("src/app.ts", 10)],
+      unreviewedFiles: 0,
       author: "dev",
     });
     expect(decision).toEqual({ mode: "on", eligible: true, approve: true, reasons: [] });
+  });
+
+  test("never approves a pull request it only partly reviewed", () => {
+    const decision = decideApproval({
+      settings: approval,
+      verdict: "ready_to_merge",
+      risk: low,
+      findings: [],
+      priorOpen: [],
+      files: [changed("src/app.ts", 10)],
+      unreviewedFiles: 3,
+      author: "dev",
+    });
+    expect(decision.approve).toBe(false);
+    expect(decision.reasons).toEqual(["3 files weren't reviewed"]);
   });
 
   test("shadow mode reports eligibility without approving", () => {
@@ -136,6 +153,7 @@ describe("decideApproval", () => {
       findings: [],
       priorOpen: [],
       files: [changed("src/app.ts", 10)],
+      unreviewedFiles: 0,
       author: "dev",
     });
     expect(decision.eligible).toBe(true);
@@ -150,6 +168,7 @@ describe("decideApproval", () => {
       findings: [prepared({ severity: "high" })],
       priorOpen: [],
       files: [changed(".github/workflows/ci.yml", 500)],
+      unreviewedFiles: 0,
       author: "renovate[bot]",
     });
     expect(decision.approve).toBe(false);

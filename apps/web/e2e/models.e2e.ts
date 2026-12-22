@@ -73,7 +73,7 @@ const billing = {
     agentRunsPerMonth: null,
     insightsHistoryDays: null,
     maxCustomGuidelines: null,
-    maxFilesPerReview: null,
+    maxChangedLinesPerReview: null,
     hostedModelRunsPerMonth: null,
   },
   usage: {

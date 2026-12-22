@@ -46,7 +46,7 @@ const limits = {
   agentRunsPerMonth: 20,
   insightsHistoryDays: 7,
   maxCustomGuidelines: 5,
-  maxFilesPerReview: 50,
+  maxChangedLinesPerReview: 20_000,
   hostedModelRunsPerMonth: 0,
 };
 

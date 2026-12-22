@@ -104,6 +104,22 @@ describe("Review terminal formatting", () => {
     expect(output).toContain("Suggested fix:");
     expect(output).toContain("Details: http://localhost:3091/1/reviews/rev-123");
   });
+
+  it("does not say the code looks good when files were left out", () => {
+    const output = formatReviewOutput({
+      verdict: "ready_to_merge",
+      reviewedFiles: 150,
+      omittedFiles: [{ path: "src/big.ts", changes: 3000, reason: "max-file-lines" }],
+      findings: [],
+      secrets: [],
+      guidelinesApplied: [],
+      model: "m",
+      durationMillis: 1000,
+    });
+    expect(output).toContain("Status: Partly Reviewed");
+    expect(output).toContain("1 file wasn't reviewed because");
+    expect(output).not.toContain("Looks Good");
+  });
 });
 
 describe("Repository matching", () => {
