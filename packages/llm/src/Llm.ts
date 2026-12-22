@@ -55,12 +55,43 @@ interface ModelRates {
   readonly cacheReadFactor: number;
   /** Multiplier for cache write tokens (1.25x on Anthropic, 1x otherwise). */
   readonly cacheWriteFactor: number;
+  /** Multiplier for a whole request whose prompt is longer than `over` input tokens. */
+  readonly longPrompt?: { readonly over: number; readonly factor: number };
 }
 
+const claudeRates = (
+  input: number,
+  output: number,
+  cacheReadFactor = 0.1,
+  longPrompt?: ModelRates["longPrompt"],
+): ModelRates => ({
+  input,
+  output,
+  cacheReadFactor,
+  cacheWriteFactor: 1.25,
+  ...(longPrompt === undefined ? {} : { longPrompt }),
+});
+
+/** Claude list prices, checked December 2026. The first matching pattern wins. */
+const CLAUDE_RATES: ReadonlyArray<readonly [RegExp, ModelRates]> = [
+  [/claude-(fable|mythos)-5[-.]2/i, claudeRates(8, 40, 0.025)],
+  [/claude-(fable|mythos)-5[-.]1/i, claudeRates(10, 50, 0.025)],
+  [/claude-(fable|mythos)/i, claudeRates(10, 50)],
+  [/claude-opus-5[-.][56]/i, claudeRates(4, 20, 0.05)],
+  [/claude-opus-(5|4[-.][5-8])/i, claudeRates(5, 25)],
+  [/claude.*opus/i, claudeRates(15, 75)],
+  [/claude-sonnet-5[-.][56]/i, claudeRates(2, 10, 0.05)],
+  [/claude-sonnet-5/i, claudeRates(2, 10)],
+  [/claude-haiku-5/i, claudeRates(0.1, 0.5, 0.1, { over: 100_000, factor: 5 })],
+  [/claude.*haiku/i, claudeRates(1, 5)],
+  [/claude/i, claudeRates(3, 15)],
+];
+
+/** Claude bills `speed: "fast"` at twice the standard price. */
+const CLAUDE_FAST_FACTOR = 2;
+
 const MODEL_RATES: ReadonlyArray<readonly [RegExp, ModelRates]> = [
-  [/claude.*opus/i, { input: 15, output: 75, cacheReadFactor: 0.1, cacheWriteFactor: 1.25 }],
-  [/claude.*haiku/i, { input: 0.8, output: 4, cacheReadFactor: 0.1, cacheWriteFactor: 1.25 }],
-  [/claude/i, { input: 3, output: 15, cacheReadFactor: 0.1, cacheWriteFactor: 1.25 }],
+  ...CLAUDE_RATES,
   [
     /gpt-4o-mini|gpt-4\.1-mini|gpt-5-mini|o4-mini|o3-mini/i,
     { input: 0.4, output: 1.6, cacheReadFactor: 0.25, cacheWriteFactor: 1 },
@@ -80,7 +111,7 @@ const DEFAULT_RATES: ModelRates = {
   cacheWriteFactor: 1,
 };
 
-/** Pure: rough USD cost estimate for token usage on a model. */
+/** Pure: rough USD cost estimate for the token usage of one request on a model. */
 export const estimateUsageCostUsd = (
   model: string,
   tokens: {
@@ -89,17 +120,23 @@ export const estimateUsageCostUsd = (
     readonly cachedInputTokens: number;
     readonly cacheWriteTokens: number;
   },
+  fastMode = false,
 ): number => {
   const rates = MODEL_RATES.find(([pattern]) => pattern.test(model))?.[1] ?? DEFAULT_RATES;
   const uncachedInput = Math.max(
     0,
     tokens.inputTokens - tokens.cachedInputTokens - tokens.cacheWriteTokens,
   );
+  const factor =
+    (rates.longPrompt !== undefined && tokens.inputTokens > rates.longPrompt.over
+      ? rates.longPrompt.factor
+      : 1) * (fastMode && /claude/i.test(model) ? CLAUDE_FAST_FACTOR : 1);
   const usd =
-    (uncachedInput * rates.input +
-      tokens.cachedInputTokens * rates.input * rates.cacheReadFactor +
-      tokens.cacheWriteTokens * rates.input * rates.cacheWriteFactor +
-      tokens.outputTokens * rates.output) /
+    (factor *
+      (uncachedInput * rates.input +
+        tokens.cachedInputTokens * rates.input * rates.cacheReadFactor +
+        tokens.cacheWriteTokens * rates.input * rates.cacheWriteFactor +
+        tokens.outputTokens * rates.output)) /
     1_000_000;
   return Math.round(usd * 100_000) / 100_000;
 };
@@ -217,6 +254,8 @@ export const DEFAULT_LLM_CALL_TIMEOUT = Duration.minutes(3);
 
 export interface LlmOptions {
   readonly callTimeout?: Duration.Input;
+  /** Requests run in fast mode, which costs more. */
+  readonly fastMode?: boolean;
 }
 
 class LlmCallTimeout extends Schema.TaggedError<LlmCallTimeout>()("LlmCallTimeout", {
@@ -236,6 +275,7 @@ const usageFromResponse = (
       readonly total?: number | undefined;
     };
   },
+  fastMode: boolean,
 ): LlmUsage => {
   const cacheRead = usage.inputTokens?.cacheRead ?? 0;
   const cacheWrite = usage.inputTokens?.cacheWrite ?? 0;
@@ -248,12 +288,16 @@ const usageFromResponse = (
     cachedInputTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
     calls: 1,
-    estimatedCostUsd: estimateUsageCostUsd(model, {
-      inputTokens,
-      outputTokens,
-      cachedInputTokens: cacheRead,
-      cacheWriteTokens: cacheWrite,
-    }),
+    estimatedCostUsd: estimateUsageCostUsd(
+      model,
+      {
+        inputTokens,
+        outputTokens,
+        cachedInputTokens: cacheRead,
+        cacheWriteTokens: cacheWrite,
+      },
+      fastMode,
+    ),
   };
 };
 
@@ -279,7 +323,9 @@ export const fromLanguageModel = (
   ) =>
     request.pipe(
       Effect.tap((response) =>
-        Effect.sync(() => record(usageFromResponse(model, usageOf(response)))),
+        Effect.sync(() =>
+          record(usageFromResponse(model, usageOf(response), options.fastMode === true)),
+        ),
       ),
       Effect.timeoutOrElse({
         duration: callTimeout,

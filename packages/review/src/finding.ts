@@ -46,6 +46,24 @@ export const evidenceRank = (evidence: Evidence): number => EVIDENCE_LEVELS.inde
 
 export const ReviewPassResult = Schema.Struct({ findings: Schema.Array(ReviewFinding) });
 
+/** What the verification pass returns: the findings to keep, with repeats marked. */
+export const VerificationResult = Schema.Struct({
+  findings: Schema.Array(
+    Schema.Struct({
+      ...ReviewFinding.fields,
+      repeatOf: Schema.NullOr(Schema.Int)
+        .pipe(withDefault<Schema.NullOr<typeof Schema.Int>>(null))
+        .annotate({ description: "Number of the earlier finding this repeats, or null" }),
+    }),
+  ),
+});
+
+/** A verified finding, linked to the earlier finding on the pull request it repeats. */
+export interface CandidateFinding extends ReviewFinding {
+  /** Fingerprint of that earlier finding. */
+  readonly repeatOf?: string;
+}
+
 export const FixedVerificationResult = Schema.Struct({
   results: Schema.Array(
     Schema.Struct({

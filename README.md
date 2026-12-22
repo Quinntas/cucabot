@@ -355,7 +355,7 @@ Read from the repository's base branch. Overrides org defaults and per-repo dash
     "agentInstructions": true, // also read AGENTS.md, CLAUDE.md, GEMINI.md, .cursorrules, Copilot instructions
     "patterns": [{ "pattern": "**/migrations/*.sql", "instructions": "No destructive migrations." }]
   },
-  "models": { "review": "anthropic:claude-sonnet-4-6", "fast": "claude-haiku-4-5" },
+  "models": { "review": "anthropic:claude-opus-5-6", "fast": "claude-haiku-5-5" },
   "agents": {
     "ciFixer": false,
     "reviewFixer": true,

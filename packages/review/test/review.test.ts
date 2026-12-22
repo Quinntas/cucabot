@@ -7,6 +7,7 @@ import {
   GitHubError,
   makeGitHubClient,
   type PullRequest,
+  type ReviewComment,
   toChangedFile,
 } from "@cucabot/github";
 import { deletionsNear, verifyCandidates } from "../src/reviewer/verify.ts";
@@ -188,6 +189,37 @@ describe("postProcess", () => {
     });
     expect(prepared?.placement).toBe("suppressed");
     expect(prepared?.fingerprint).toBe(priorFingerprint);
+  });
+
+  test("a repeat verification found in another file is collapsed, but never a blocker", () => {
+    const prior = {
+      fingerprint: "1111222233334444",
+      path: "src/other.ts",
+      line: 40,
+      category: "security",
+      title: "Caller address comes from the request body",
+    };
+    const place = (
+      overrides: Partial<ReviewFinding>,
+      repeatOf: string,
+      reviews: Partial<ReviewSettings> = {},
+    ) =>
+      postProcess({
+        findings: [{ ...finding(overrides), repeatOf }],
+        files: [file],
+        settings: settings(reviews),
+        dismissed: new Set(),
+        previouslyRaised: new Set([prior.fingerprint]),
+        priorFindings: [prior],
+      })[0];
+    const repeat = place({}, prior.fingerprint);
+    expect(repeat?.placement).toBe("suppressed");
+    expect(repeat?.fingerprint).toBe(prior.fingerprint);
+    expect(repeat).not.toHaveProperty("repeatOf");
+    expect(place({ blocker: true }, prior.fingerprint)?.placement).toBe("inline");
+    expect(place({ severity: "critical" }, prior.fingerprint)?.placement).toBe("inline");
+    expect(place({}, "unknown")?.placement).toBe("inline");
+    expect(place({}, prior.fingerprint, { suppressRepeated: false })?.placement).toBe("inline");
   });
 
   test("dismissal checks still honor persisted legacy fingerprints", () => {
@@ -630,6 +662,7 @@ const makeHarness = (
     earlierOmitted = [],
     concurrentReviewedSha,
     previousFindings = [],
+    reviewComments = [],
     llmResponder,
   }: {
     readonly hasFiles?: boolean;
@@ -659,6 +692,8 @@ const makeHarness = (
     readonly earlierOmitted?: ReadonlyArray<OmittedFile>;
     readonly concurrentReviewedSha?: string;
     readonly previousFindings?: ReadonlyArray<FindingRow>;
+    /** Review comments on the pull request; `"fail"` makes GitHub unavailable. */
+    readonly reviewComments?: ReadonlyArray<ReviewComment> | "fail";
     readonly llmResponder?: (name: string, prompt: string) => unknown;
   } = {},
 ) => {
@@ -790,6 +825,17 @@ const makeHarness = (
         return [...commentIds];
       }),
     listReviewCommentsForReview: () => Effect.succeed([]),
+    listReviewComments: () =>
+      reviewComments === "fail"
+        ? Effect.fail(
+            new GitHubError({
+              method: "GET",
+              path: "/repos/acme/app/pulls/42/comments",
+              status: 503,
+              message: "Service unavailable",
+            }),
+          )
+        : Effect.succeed(reviewComments),
     listReactions: () => Effect.succeed([]),
   };
 
@@ -1393,6 +1439,88 @@ describe("Reviewer superseded commits", () => {
     expect(harness.resolvedCommentIds).toEqual([502]);
     // Only the confirmed fix is a positive signal for memory.
     expect(harness.reinforced).toEqual([priorFixed.title]);
+  });
+
+  describe("problems raised earlier in another file", () => {
+    const timestamp = new Date("2026-12-01T00:00:00Z");
+    const raised: FindingRow = {
+      id: "f-301",
+      repoId: 10,
+      prNumber: 42,
+      fingerprint: "dddd4444dddd4444",
+      path: "src/dto.ts",
+      line: 5,
+      severity: "medium",
+      category: "security",
+      blocker: false,
+      confidence: 0.9,
+      title: "Caller address comes from the request body",
+      body: "A client can send any address.",
+      status: "open",
+      commentId: 601,
+      reviewSha: oldSha,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const comment = (id: number, body: string, type: string): ReviewComment => ({
+      id,
+      body,
+      path: raised.path,
+      line: 5,
+      original_line: 5,
+      diff_hunk: "",
+      commit_id: oldSha,
+      user: { id, login: "someone", type },
+      in_reply_to_id: 601,
+      created_at: "2026-12-01T00:00:00Z",
+      html_url: "https://github.com/acme/app/pull/42",
+    });
+    const run = async (
+      reviewComments: ReadonlyArray<ReviewComment> | "fail",
+      reviews: Partial<ReviewSettings> = {},
+    ) => {
+      const prompts: Array<string> = [];
+      const pull = makePull(newSha);
+      const harness = makeHarness([pull, pull, pull, pull, pull], {
+        previousFindings: [raised, { ...raised, id: "f-302", title: "Old bug", status: "fixed" }],
+        reviewComments,
+        reviews,
+        llmResponder: (name, prompt) => {
+          if (name !== "review_verify") return { findings: [finding({ category: "security" })] };
+          prompts.push(prompt);
+          const listed = prompt.includes("### Earlier finding #1");
+          return {
+            findings: [{ ...finding({ category: "security" }), repeatOf: listed ? 1 : null }],
+          };
+        },
+      });
+      expect((await harness.run())._tag).toBe("Reviewed");
+      return { prompt: prompts.join("\n"), comments: harness.reviewPayloads[0]?.comments ?? [] };
+    };
+
+    test("verification sees the finding and its human replies, and the repeat is not posted", async () => {
+      const { prompt, comments } = await run([
+        comment(602, "The server sets it, not the client.", "User"),
+        comment(603, "Automated follow-up", "Bot"),
+      ]);
+      expect(prompt).toContain("Title: Caller address comes from the request body");
+      expect(prompt).toContain('Reply: "The server sets it, not the client."');
+      expect(prompt).not.toContain("Automated follow-up");
+      expect(prompt).not.toContain("Old bug");
+      expect(comments).toEqual([]);
+    });
+
+    test("still recognises the repeat when GitHub cannot list the replies", async () => {
+      const { prompt, comments } = await run("fail");
+      expect(prompt).toContain("### Earlier finding #1");
+      expect(comments).toEqual([]);
+    });
+
+    test("posts it again when repeats are not collapsed", async () => {
+      const { prompt, comments } = await run([], { suppressRepeated: false });
+      expect(prompt).not.toContain("Earlier finding");
+      expect(comments).toHaveLength(1);
+    });
   });
 
   test("single-line 422 retry drops multi-line suggestions while keeping single-line suggestions", async () => {

@@ -4,6 +4,7 @@ import type { ResolvedCredential } from "@cucabot/credentials";
 import { Effect, Option, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import {
+  fromLanguageModel,
   makeLanguageModel,
   resolveVariant,
   THINKING_BUDGET_TOKENS,
@@ -97,6 +98,70 @@ const captureBody = async (
   }
   return body;
 };
+
+/** A Messages API response body. */
+const reply = (text: string, stopReason: string) => ({
+  id: "msg_1",
+  type: "message",
+  role: "assistant",
+  model: "claude-opus-5-6",
+  content: [{ type: "text", text, citations: null }],
+  stop_reason: stopReason,
+  stop_sequence: null,
+  stop_details: null,
+  container: null,
+  usage: {
+    input_tokens: 10,
+    output_tokens: 5,
+    cache_creation: null,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+    inference_geo: null,
+    server_tool_use: null,
+    service_tier: "standard",
+    output_tokens_details: null,
+  },
+});
+
+describe("Claude 5.6 structured output", () => {
+  test("asks for native JSON and retries a response that broke the schema", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        const raw =
+          request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}";
+        bodies.push(decodeBody(JSON.parse(raw)));
+        const body =
+          bodies.length === 1
+            ? reply('{"answer":1}', "schema_enforcement_failed")
+            : reply('{"answer":2}', "end_turn");
+        return HttpClientResponse.fromWeb(request, Response.json(body));
+      }),
+    );
+    const languageModel = await Effect.runPromise(
+      makeLanguageModel(credential("anthropic"), "claude-opus-5-6", { effort: "high" }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+      ),
+    );
+    const llm = fromLanguageModel(languageModel, "anthropic", "claude-opus-5-6");
+    const value = await Effect.runPromise(
+      llm.generateObject({
+        name: "answer",
+        system: "s",
+        prompt: "p",
+        schema: Schema.Struct({ answer: Schema.Number }),
+      }),
+    );
+    expect(value).toEqual({ answer: 2 });
+    expect(bodies).toHaveLength(2);
+    // The 5.6 models reject a forced tool call and a disabled or budgeted thinking setting.
+    expect(bodies[0]).not.toHaveProperty("tool_choice");
+    expect(bodies[0]).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "high", format: { type: "json_schema" } },
+    });
+  }, 10_000);
+});
 
 describe("makeLanguageModel sends variant fields", () => {
   test("Anthropic Messages request", async () => {

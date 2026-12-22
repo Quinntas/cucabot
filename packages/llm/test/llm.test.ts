@@ -84,6 +84,33 @@ describe("usage tracking & cost estimation", () => {
     });
     expect(cached).toBeLessThan(uncached);
 
+    // The current models cost far less than earlier ones, and spend caps use this number.
+    const million = {
+      inputTokens: 1_000_000,
+      outputTokens: 1_000_000,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    expect(estimateUsageCostUsd("claude-opus-5-6", million)).toBe(24);
+    expect(estimateUsageCostUsd("anthropic/claude-opus-5.6", million)).toBe(24);
+    expect(estimateUsageCostUsd("claude-sonnet-5-6", million)).toBe(12);
+    expect(estimateUsageCostUsd("claude-opus-4-8", million)).toBe(30);
+    expect(estimateUsageCostUsd("claude-sonnet-4-6", million)).toBe(18);
+    expect(estimateUsageCostUsd("claude-fable-5-2", million)).toBe(48);
+    expect(
+      estimateUsageCostUsd("claude-opus-5-6", {
+        ...million,
+        outputTokens: 0,
+        cachedInputTokens: 1_000_000,
+      }),
+    ).toBe(0.2);
+    // Fast mode doubles the price; long Haiku 5.5 prompts cost five times as much.
+    expect(estimateUsageCostUsd("claude-opus-5-5", million, true)).toBe(48);
+    expect(estimateUsageCostUsd("claude-haiku-5-5", { ...million, inputTokens: 100_000 })).toBe(
+      0.51,
+    );
+    expect(estimateUsageCostUsd("claude-haiku-5-5", million)).toBe(3);
+
     const a = addUsage(EMPTY_USAGE, {
       inputTokens: 1000,
       outputTokens: 200,

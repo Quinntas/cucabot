@@ -120,7 +120,8 @@ const claudeVersion = (
  * Claude on the Messages API: effort (`output_config.effort` with adaptive
  * thinking) on 4.6 and later, with `xhigh` from 4.7. Haiku 4.5 only takes an
  * extended-thinking budget. Fast output (`speed: "fast"`, no beta header) is
- * available on Opus 5.5, Fable 5.2 and Mythos 5.2.
+ * available on Opus 5.5, Fable 5.2 and Mythos 5.2. The Claude API rejects it on
+ * Opus 5.6, so a newer model gets the control only once it is listed here.
  */
 const claudeCapabilities = (model: string): ModelCapabilities => {
   const parsed = claudeVersion(model);
@@ -139,10 +140,14 @@ const claudeCapabilities = (model: string): ModelCapabilities => {
       ? ["low", "medium", "high", "xhigh", "max"]
       : ["low", "medium", "high", "max"];
   const defaultEffort: ReasoningEffort =
-    (family === "opus" && version >= 5.5) || family === "haiku" ? "medium" : "high";
-  const fastMode =
     (family === "opus" && version >= 5.5) ||
-    ((family === "fable" || family === "mythos") && version >= 5.2);
+    (family === "sonnet" && version >= 5.6) ||
+    family === "haiku"
+      ? "medium"
+      : "high";
+  const fastMode =
+    (family === "opus" && version === 5.5) ||
+    ((family === "fable" || family === "mythos") && version === 5.2);
   return { effort: efforts(levels, defaultEffort), fastMode, thinking: false };
 };
 
