@@ -85,10 +85,10 @@ export const impactPaths = (
   settings: ReviewSettings,
 ): ReadonlyArray<string> =>
   files
-    .filter((file) => !isGeneratedFile(file.path) && !matchesAnyGlob(settings.skipFiles, file.path))
     .flatMap((file) =>
       file.previousPath === undefined ? [file.path] : [file.path, file.previousPath],
-    );
+    )
+    .filter((path) => !isGeneratedFile(path) && !matchesAnyGlob(settings.skipFiles, path));
 
 /** `max-files` is no longer set, but reviews recorded before the file limit was removed still have it. */
 export type OmitReason = "max-files" | "max-file-lines" | "max-total-lines" | "no-diff";

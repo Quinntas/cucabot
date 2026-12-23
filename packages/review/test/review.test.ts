@@ -1191,7 +1191,7 @@ describe("Merge risk", () => {
         { ...changedFile("src/deleted.ts"), status: "removed" },
         withoutDiff,
         {
-          filename: "src/moved.ts",
+          filename: "dist/moved.js",
           previous_filename: "src/old.ts",
           status: "renamed",
           additions: 0,
