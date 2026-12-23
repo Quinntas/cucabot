@@ -51,7 +51,7 @@ Files are batched by the size of the compact diff (about 24k tokens per batch). 
 
 When the review limits left files out, a `ready_to_merge` review is shown as **Partly Reviewed** instead of **Code Looks Good**, its check run ends neutral, and it never approves. Files left out earlier are carried forward by `unreviewedFiles`, so a later push that touches one small file does not clear them.
 
-`assessMergeRisk` scores the PR low / medium / high from its size, sensitive paths, open findings, and dependency alerts. `decideApproval` applies the `approval` policy (mode, maximum risk, blocking severity, never-approve paths and authors, size limit; the bot never approves on behalf of the PR author). In `shadow` mode the decision is only recorded. When findings are open, `buildFixAllPrompt` writes a prompt for a coding agent; it goes into the review body and the dashboard, and `cucabot pr prompt <n>` prints it.
+`assessMergeRisk` scores the PR low / medium / high from its size, sensitive paths, dependent code, new findings, and dependency alerts. Size, paths, and dependents always cover the whole PR, also in an incremental review. `decideApproval` applies the `approval` policy (mode, maximum risk, blocking severity, never-approve paths and authors, size limit; the bot never approves on behalf of the PR author). In `shadow` mode the decision is only recorded. When findings are open, `buildFixAllPrompt` writes a prompt for a coding agent; it goes into the review body and the dashboard, and `cucabot pr prompt <n>` prints it.
 
 ## 7. Publishing (`reviewer/publish.ts`)
 

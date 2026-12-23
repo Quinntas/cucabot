@@ -663,6 +663,7 @@ const makeHarness = (
     concurrentReviewedSha,
     previousFindings = [],
     reviewComments = [],
+    dependentsOf,
     llmResponder,
   }: {
     readonly hasFiles?: boolean;
@@ -694,6 +695,8 @@ const makeHarness = (
     readonly previousFindings?: ReadonlyArray<FindingRow>;
     /** Review comments on the pull request; `"fail"` makes GitHub unavailable. */
     readonly reviewComments?: ReadonlyArray<ReviewComment> | "fail";
+    /** Files importing each path, once the repository is indexed. */
+    readonly dependentsOf?: Readonly<Record<string, number>>;
     readonly llmResponder?: (name: string, prompt: string) => unknown;
   } = {},
 ) => {
@@ -913,7 +916,22 @@ const makeHarness = (
       Layer.mergeAll(
         storeLayer,
         Layer.mock(CodeGraph, {
-          isIndexed: () => Effect.succeed(false),
+          isIndexed: () => Effect.succeed(dependentsOf !== undefined),
+          parseSource: () => Effect.succeed(Option.none()),
+          symbolsInRanges: () => Effect.succeed([]),
+          callsWithin: () => Effect.succeed([]),
+          callers: () => Effect.succeed([]),
+          definitionsFor: () => Effect.succeed([]),
+          relatedTests: () => Effect.succeed([]),
+          dependents: (_repoId, paths) =>
+            Effect.succeed(
+              paths.flatMap((path) =>
+                Array.from({ length: dependentsOf?.[path] ?? 0 }, (_, index) => ({
+                  path: `${path}-user${index}.ts`,
+                  depth: 1,
+                })),
+              ),
+            ),
         }),
         Layer.mock(Guidelines, {
           load: () => Effect.succeed(emptyBundle),
@@ -1160,6 +1178,21 @@ const blockerVerdict = (evidence: ReviewFinding["evidence"]) =>
       previouslyRaised: new Set(),
     }),
   );
+
+describe("Merge risk", () => {
+  test("a small follow-up push still counts what depends on the whole pull request", async () => {
+    const pull = makePull("abc123");
+    const review = makeHarness([pull, pull, pull, pull], {
+      pullFiles: ["src/core.ts", "src/label.ts"].map(changedFile),
+      initialReviewedSha: "old",
+      comparisonFiles: [changedFile("src/label.ts")],
+      dependentsOf: { "src/core.ts": 30, "src/label.ts": 1 },
+      llmResponder: clean,
+    });
+    expect(await review.run()).toMatchObject({ _tag: "Reviewed", files: 1 });
+    expect(review.reviewPayloads[0]?.body).toContain("31 places depend on the changed code");
+  });
+});
 
 describe("Finding filters", () => {
   const pull = makePull("abc123");

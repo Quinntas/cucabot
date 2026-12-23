@@ -141,6 +141,18 @@ export class Reviewer extends Context.Service<
           }).pipe(Effect.provideService(CodeGraph, graph));
         });
 
+      /** How many files import the changed ones (zero when the repo is not indexed). */
+      const countDependents = (
+        repoId: number,
+        files: ReadonlyArray<ChangedFile>,
+        settings: RepoConfig["codeGraph"],
+      ) =>
+        Effect.gen(function* () {
+          if (!settings.enabled || !(yield* graph.isIndexed(repoId))) return 0;
+          const paths = files.filter((file) => file.hunks.length > 0).map((file) => file.path);
+          return (yield* graph.dependents(repoId, paths, settings.depth)).length;
+        });
+
       const contextFor = (
         repoId: number,
         files: ReadonlyArray<ChangedFile>,
@@ -200,8 +212,9 @@ export class Reviewer extends Context.Service<
           ...overLimits,
           ...filesWithoutDiff(scope.success.allFiles, request.config.reviews),
         ];
+        const allReviewable = reviewableFiles(scope.success.allFiles, request.config.reviews);
         const unreviewed = unreviewedFiles({
-          files: reviewableFiles(scope.success.allFiles, request.config.reviews),
+          files: allReviewable,
           reviewed: files,
           omitted,
           earlier: scope.success.incremental
@@ -437,12 +450,18 @@ export class Reviewer extends Context.Service<
             secrets.length > 0 || dependencyFindings.some((finding) => finding.blocking)
               ? "needs_changes"
               : decideVerdict(prepared);
+          // The whole pull request merges, so a small follow-up push must not lower its risk.
+          const dependents = yield* countDependents(
+            request.repoId,
+            allReviewable,
+            request.config.codeGraph,
+          );
           const risk = assessMergeRisk({
             files: scope.success.allFiles,
             findings: prepared,
             secrets: secrets.length,
             dependencyFindings,
-            dependents: reviewContext.dependents.length,
+            dependents,
             dependenciesChanged: dependencies.dependenciesChanged,
           });
           const openFindings = prepared.filter((item) => item.placement !== "suppressed");
