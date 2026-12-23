@@ -33,6 +33,7 @@ import {
   addedText,
   applyReviewLimits,
   filesWithoutDiff,
+  impactPaths,
   removedFiles,
   reviewableFiles,
   unreviewedFiles,
@@ -139,6 +140,17 @@ export class Reviewer extends Context.Service<
             depth: config.codeGraph.depth,
             budgetTokens: config.codeGraph.contextTokens,
           }).pipe(Effect.provideService(CodeGraph, graph));
+        });
+
+      /** How many files import the given ones (zero when the repo is not indexed). */
+      const countDependents = (
+        repoId: number,
+        paths: ReadonlyArray<string>,
+        settings: RepoConfig["codeGraph"],
+      ) =>
+        Effect.gen(function* () {
+          if (!settings.enabled || !(yield* graph.isIndexed(repoId))) return 0;
+          return (yield* graph.dependents(repoId, paths, settings.depth)).length;
         });
 
       const contextFor = (
@@ -322,52 +334,65 @@ export class Reviewer extends Context.Service<
           }
           const research = yield* Effect.serviceOption(Research);
           const wantsResearch = request.config.research.mcp || request.config.research.webSearch;
-          const [bundle, learned, reviewContext, dependencies, iac, researched] = yield* Effect.all(
-            [
-              guidelines
-                .load({
-                  client: request.client,
-                  coordinates: request.coordinates,
-                  baseRef: pull.base.ref,
-                  installationId: request.installationId,
-                  repoId: request.repoId,
-                  config: request.config,
-                  changedPaths,
-                  diffText,
-                })
-                .pipe(
-                  Effect.catchTag("GitHubError", (error) =>
-                    Effect.logWarning(`Guidelines unavailable: ${error.message}`).pipe(
-                      Effect.as(emptyBundle),
-                    ),
-                  ),
-                ),
-              memories.relevant(request.installationId, request.repoId, changedPaths, diffText, 10),
-              structuredContextFor(request.repoId, files, readFile, request.config).pipe(
-                Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)),
-              ),
-              dependencyReport({
-                files: scope.success.allFiles,
-                config: request.config,
-                readHead: readFile,
-                readBase: (path) =>
-                  request.client.getFileContent(request.coordinates, path, pull.base.sha),
-              }),
-              iacFindings(files, request.config, readFile),
-              Option.isSome(research) && wantsResearch
-                ? research.value.gather({
+          const [bundle, learned, reviewContext, dependents, dependencies, iac, researched] =
+            yield* Effect.all(
+              [
+                guidelines
+                  .load({
+                    client: request.client,
+                    coordinates: request.coordinates,
+                    baseRef: pull.base.ref,
                     installationId: request.installationId,
                     repoId: request.repoId,
-                    settings: request.config.research,
-                    title: pull.title,
-                    description: pull.body ?? "",
-                    paths: changedPaths,
-                    llm: request.llm,
+                    config: request.config,
+                    changedPaths,
+                    diffText,
                   })
-                : Effect.succeed(emptyResearch),
-            ],
-            { concurrency: "unbounded" },
-          );
+                  .pipe(
+                    Effect.catchTag("GitHubError", (error) =>
+                      Effect.logWarning(`Guidelines unavailable: ${error.message}`).pipe(
+                        Effect.as(emptyBundle),
+                      ),
+                    ),
+                  ),
+                memories.relevant(
+                  request.installationId,
+                  request.repoId,
+                  changedPaths,
+                  diffText,
+                  10,
+                ),
+                structuredContextFor(request.repoId, files, readFile, request.config).pipe(
+                  Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)),
+                ),
+                // The whole pull request merges, so a small follow-up push must not lower its risk.
+                countDependents(
+                  request.repoId,
+                  impactPaths(scope.success.allFiles, request.config.reviews),
+                  request.config.codeGraph,
+                ),
+                dependencyReport({
+                  files: scope.success.allFiles,
+                  config: request.config,
+                  readHead: readFile,
+                  readBase: (path) =>
+                    request.client.getFileContent(request.coordinates, path, pull.base.sha),
+                }),
+                iacFindings(files, request.config, readFile),
+                Option.isSome(research) && wantsResearch
+                  ? research.value.gather({
+                      installationId: request.installationId,
+                      repoId: request.repoId,
+                      settings: request.config.research,
+                      title: pull.title,
+                      description: pull.body ?? "",
+                      paths: changedPaths,
+                      llm: request.llm,
+                    })
+                  : Effect.succeed(emptyResearch),
+              ],
+              { concurrency: "unbounded" },
+            );
           yield* memories.markApplied(learned.map((memory) => memory.id)).pipe(Effect.ignore);
 
           const memoriesText = renderMemories(learned);
@@ -442,7 +467,7 @@ export class Reviewer extends Context.Service<
             findings: prepared,
             secrets: secrets.length,
             dependencyFindings,
-            dependents: reviewContext.dependents.length,
+            dependents,
             dependenciesChanged: dependencies.dependenciesChanged,
           });
           const openFindings = prepared.filter((item) => item.placement !== "suppressed");
