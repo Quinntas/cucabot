@@ -33,6 +33,7 @@ import {
   addedText,
   applyReviewLimits,
   filesWithoutDiff,
+  impactPaths,
   removedFiles,
   reviewableFiles,
   unreviewedFiles,
@@ -207,11 +208,12 @@ export class Reviewer extends Context.Service<
           reviewableFiles(scope.success.files, request.config.reviews),
           request.config.reviews,
         );
-        const withoutDiff = filesWithoutDiff(scope.success.allFiles, request.config.reviews);
-        const omitted = [...overLimits, ...withoutDiff];
-        const allReviewable = reviewableFiles(scope.success.allFiles, request.config.reviews);
+        const omitted = [
+          ...overLimits,
+          ...filesWithoutDiff(scope.success.allFiles, request.config.reviews),
+        ];
         const unreviewed = unreviewedFiles({
-          files: allReviewable,
+          files: reviewableFiles(scope.success.allFiles, request.config.reviews),
           reviewed: files,
           omitted,
           earlier: scope.success.incremental
@@ -366,11 +368,7 @@ export class Reviewer extends Context.Service<
                 // The whole pull request merges, so a small follow-up push must not lower its risk.
                 countDependents(
                   request.repoId,
-                  [
-                    ...allReviewable.map((file) => file.path),
-                    ...withoutDiff.map((file) => file.path),
-                    ...deletedPaths,
-                  ],
+                  impactPaths(scope.success.allFiles, request.config.reviews),
                   request.config.codeGraph,
                 ),
                 dependencyReport({

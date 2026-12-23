@@ -669,6 +669,7 @@ const makeHarness = (
     readonly hasFiles?: boolean;
     readonly pullFiles?: ReadonlyArray<{
       readonly filename: string;
+      readonly previous_filename?: string;
       readonly status: "added" | "modified" | "removed" | "renamed";
       readonly additions: number;
       readonly deletions: number;
@@ -1189,14 +1190,28 @@ describe("Merge risk", () => {
         changedFile("src/label.ts"),
         { ...changedFile("src/deleted.ts"), status: "removed" },
         withoutDiff,
+        {
+          filename: "src/moved.ts",
+          previous_filename: "src/old.ts",
+          status: "renamed",
+          additions: 0,
+          deletions: 0,
+          changes: 0,
+        },
       ],
       initialReviewedSha: "old",
       comparisonFiles: [changedFile("src/label.ts")],
-      dependentsOf: { "src/core.ts": 30, "src/label.ts": 1, "src/deleted.ts": 5, "src/huge.ts": 7 },
+      dependentsOf: {
+        "src/core.ts": 30,
+        "src/label.ts": 1,
+        "src/deleted.ts": 5,
+        "src/huge.ts": 7,
+        "src/old.ts": 9,
+      },
       llmResponder: clean,
     });
     expect(await review.run()).toMatchObject({ _tag: "Reviewed", files: 1 });
-    expect(review.reviewPayloads[0]?.body).toContain("43 places depend on the changed code");
+    expect(review.reviewPayloads[0]?.body).toContain("52 places depend on the changed code");
   });
 });
 

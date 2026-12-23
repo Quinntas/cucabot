@@ -76,6 +76,20 @@ export const removedFiles = (
     .filter((file) => !isGeneratedFile(file.path) && !matchesAnyGlob(settings.skipFiles, file.path))
     .map((file) => file.path);
 
+/**
+ * Pure: every path other code may import a changed file by, whether or not it has a diff to
+ * review. The code graph describes the default branch, which knows a renamed file by its old path.
+ */
+export const impactPaths = (
+  files: ReadonlyArray<ChangedFile>,
+  settings: ReviewSettings,
+): ReadonlyArray<string> =>
+  files
+    .filter((file) => !isGeneratedFile(file.path) && !matchesAnyGlob(settings.skipFiles, file.path))
+    .flatMap((file) =>
+      file.previousPath === undefined ? [file.path] : [file.path, file.previousPath],
+    );
+
 /** `max-files` is no longer set, but reviews recorded before the file limit was removed still have it. */
 export type OmitReason = "max-files" | "max-file-lines" | "max-total-lines" | "no-diff";
 
