@@ -1182,15 +1182,21 @@ const blockerVerdict = (evidence: ReviewFinding["evidence"]) =>
 describe("Merge risk", () => {
   test("a small follow-up push still counts what depends on the whole pull request", async () => {
     const pull = makePull("abc123");
+    const { patch: _patch, ...withoutDiff } = changedFile("src/huge.ts");
     const review = makeHarness([pull, pull, pull, pull], {
-      pullFiles: ["src/core.ts", "src/label.ts"].map(changedFile),
+      pullFiles: [
+        changedFile("src/core.ts"),
+        changedFile("src/label.ts"),
+        { ...changedFile("src/deleted.ts"), status: "removed" },
+        withoutDiff,
+      ],
       initialReviewedSha: "old",
       comparisonFiles: [changedFile("src/label.ts")],
-      dependentsOf: { "src/core.ts": 30, "src/label.ts": 1 },
+      dependentsOf: { "src/core.ts": 30, "src/label.ts": 1, "src/deleted.ts": 5, "src/huge.ts": 7 },
       llmResponder: clean,
     });
     expect(await review.run()).toMatchObject({ _tag: "Reviewed", files: 1 });
-    expect(review.reviewPayloads[0]?.body).toContain("31 places depend on the changed code");
+    expect(review.reviewPayloads[0]?.body).toContain("43 places depend on the changed code");
   });
 });
 

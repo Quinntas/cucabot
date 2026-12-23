@@ -141,15 +141,14 @@ export class Reviewer extends Context.Service<
           }).pipe(Effect.provideService(CodeGraph, graph));
         });
 
-      /** How many files import the changed ones (zero when the repo is not indexed). */
+      /** How many files import the given ones (zero when the repo is not indexed). */
       const countDependents = (
         repoId: number,
-        files: ReadonlyArray<ChangedFile>,
+        paths: ReadonlyArray<string>,
         settings: RepoConfig["codeGraph"],
       ) =>
         Effect.gen(function* () {
           if (!settings.enabled || !(yield* graph.isIndexed(repoId))) return 0;
-          const paths = files.filter((file) => file.hunks.length > 0).map((file) => file.path);
           return (yield* graph.dependents(repoId, paths, settings.depth)).length;
         });
 
@@ -208,10 +207,8 @@ export class Reviewer extends Context.Service<
           reviewableFiles(scope.success.files, request.config.reviews),
           request.config.reviews,
         );
-        const omitted = [
-          ...overLimits,
-          ...filesWithoutDiff(scope.success.allFiles, request.config.reviews),
-        ];
+        const withoutDiff = filesWithoutDiff(scope.success.allFiles, request.config.reviews);
+        const omitted = [...overLimits, ...withoutDiff];
         const allReviewable = reviewableFiles(scope.success.allFiles, request.config.reviews);
         const unreviewed = unreviewedFiles({
           files: allReviewable,
@@ -335,52 +332,69 @@ export class Reviewer extends Context.Service<
           }
           const research = yield* Effect.serviceOption(Research);
           const wantsResearch = request.config.research.mcp || request.config.research.webSearch;
-          const [bundle, learned, reviewContext, dependencies, iac, researched] = yield* Effect.all(
-            [
-              guidelines
-                .load({
-                  client: request.client,
-                  coordinates: request.coordinates,
-                  baseRef: pull.base.ref,
-                  installationId: request.installationId,
-                  repoId: request.repoId,
-                  config: request.config,
-                  changedPaths,
-                  diffText,
-                })
-                .pipe(
-                  Effect.catchTag("GitHubError", (error) =>
-                    Effect.logWarning(`Guidelines unavailable: ${error.message}`).pipe(
-                      Effect.as(emptyBundle),
-                    ),
-                  ),
-                ),
-              memories.relevant(request.installationId, request.repoId, changedPaths, diffText, 10),
-              structuredContextFor(request.repoId, files, readFile, request.config).pipe(
-                Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)),
-              ),
-              dependencyReport({
-                files: scope.success.allFiles,
-                config: request.config,
-                readHead: readFile,
-                readBase: (path) =>
-                  request.client.getFileContent(request.coordinates, path, pull.base.sha),
-              }),
-              iacFindings(files, request.config, readFile),
-              Option.isSome(research) && wantsResearch
-                ? research.value.gather({
+          const [bundle, learned, reviewContext, dependents, dependencies, iac, researched] =
+            yield* Effect.all(
+              [
+                guidelines
+                  .load({
+                    client: request.client,
+                    coordinates: request.coordinates,
+                    baseRef: pull.base.ref,
                     installationId: request.installationId,
                     repoId: request.repoId,
-                    settings: request.config.research,
-                    title: pull.title,
-                    description: pull.body ?? "",
-                    paths: changedPaths,
-                    llm: request.llm,
+                    config: request.config,
+                    changedPaths,
+                    diffText,
                   })
-                : Effect.succeed(emptyResearch),
-            ],
-            { concurrency: "unbounded" },
-          );
+                  .pipe(
+                    Effect.catchTag("GitHubError", (error) =>
+                      Effect.logWarning(`Guidelines unavailable: ${error.message}`).pipe(
+                        Effect.as(emptyBundle),
+                      ),
+                    ),
+                  ),
+                memories.relevant(
+                  request.installationId,
+                  request.repoId,
+                  changedPaths,
+                  diffText,
+                  10,
+                ),
+                structuredContextFor(request.repoId, files, readFile, request.config).pipe(
+                  Effect.catchTag("GitHubError", () => Effect.succeed(emptyContext)),
+                ),
+                // The whole pull request merges, so a small follow-up push must not lower its risk.
+                countDependents(
+                  request.repoId,
+                  [
+                    ...allReviewable.map((file) => file.path),
+                    ...withoutDiff.map((file) => file.path),
+                    ...deletedPaths,
+                  ],
+                  request.config.codeGraph,
+                ),
+                dependencyReport({
+                  files: scope.success.allFiles,
+                  config: request.config,
+                  readHead: readFile,
+                  readBase: (path) =>
+                    request.client.getFileContent(request.coordinates, path, pull.base.sha),
+                }),
+                iacFindings(files, request.config, readFile),
+                Option.isSome(research) && wantsResearch
+                  ? research.value.gather({
+                      installationId: request.installationId,
+                      repoId: request.repoId,
+                      settings: request.config.research,
+                      title: pull.title,
+                      description: pull.body ?? "",
+                      paths: changedPaths,
+                      llm: request.llm,
+                    })
+                  : Effect.succeed(emptyResearch),
+              ],
+              { concurrency: "unbounded" },
+            );
           yield* memories.markApplied(learned.map((memory) => memory.id)).pipe(Effect.ignore);
 
           const memoriesText = renderMemories(learned);
@@ -450,12 +464,6 @@ export class Reviewer extends Context.Service<
             secrets.length > 0 || dependencyFindings.some((finding) => finding.blocking)
               ? "needs_changes"
               : decideVerdict(prepared);
-          // The whole pull request merges, so a small follow-up push must not lower its risk.
-          const dependents = yield* countDependents(
-            request.repoId,
-            allReviewable,
-            request.config.codeGraph,
-          );
           const risk = assessMergeRisk({
             files: scope.success.allFiles,
             findings: prepared,
